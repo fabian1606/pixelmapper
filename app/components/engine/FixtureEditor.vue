@@ -5,9 +5,6 @@ import { storeToRefs } from 'pinia';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import FixtureCanvas from './FixtureCanvas.vue';
-import FixtureEditorSpatialControls from './FixtureEditorSpatialControls.vue';
-import ModifierCanvasHandles from './canvas-hints/ModifierCanvasHandles.vue';
-import ModifierFieldOverlay from '~/components/plugin-host/ModifierFieldOverlay.vue';
 import { useCamera } from './composables/use-camera';
 import { useSelection } from './composables/use-selection';
 import { useSwapHandles } from './composables/use-swap-handles';
@@ -21,13 +18,10 @@ import type { EffectEngine } from '~/utils/engine/engine';
 import { useLiveBusStore } from '~/stores/live-bus-store';
 import { userColor } from '~/composables/live-ops/colors';
 import CollaboratorCursors from './CollaboratorCursors.vue';
-import { SetModifiersCommand } from '~/components/engine/commands/set-modifiers-command';
-import { cloneModifiers } from '~/utils/engine/modifiers';
-import type { ModifierInstance } from '~/utils/engine/types';
-import { useDistributionToolStore } from '~/stores/distribution-tool-store';
 import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
-import OrderTool from './distribution/OrderTool.vue';
-import DistributionOverlay from './distribution/DistributionOverlay.vue';
+import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import EffectCanvasOverlay from './canvas-tools/EffectCanvasOverlay.vue';
+import { overlayCapturesPointer } from './canvas-tools/canvas-gating';
 
 interface Props {
   fixtures: Fixture[];
@@ -67,6 +61,17 @@ const { editorWidth, editorHeight } = useEditorViewport(
 const { camera, viewportToWorld, worldToViewport, onWheel, centerOn, fitAll } = useCamera();
 const history = useHistory();
 const engineStore = useEngineStore();
+
+// Effect editor gating (rule 13): in the Motion / Texture tab — and in the
+// Steps tab while the Gradient tool is armed — the effect overlay owns the
+// pointer: fixtures get no hover, swap handles or selection.
+const effectEditor = useEffectEditorStore();
+const effectOwnsPointer = computed(() => overlayCapturesPointer(effectEditor.state));
+
+/** Fixture under a viewport point (Reassign clicks of the effect overlay). */
+function hitTestFixture(vx: number, vy: number): string | null {
+  return fixtureCanvas.value?.hitTest(vx, vy) ?? null;
+}
 
 // ─── Zoom ─────────────────────────────────────────────────────────────────────
 function zoomTo(node: SceneNode) {
@@ -135,8 +140,8 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
   worldToViewport,
   viewportToWorld,
   getScale: () => camera.scale,
-  // Hidden while another interaction or the distribution order tool owns the pointer.
-  isAvailable: () => interaction.value.type === 'idle' && !orderToolActive.value && !isSpatialDragging.value,
+  // Hidden while another interaction owns the pointer.
+  isAvailable: () => interaction.value.type === 'idle' && !effectOwnsPointer.value,
   onLayoutChange: () => {
     engineStore.triggerCanvasSync();
     fixtureCanvas.value?.sync();
@@ -232,11 +237,6 @@ watch(camera, (c) => {
   }
 }, { deep: true });
 
-const activeModifier = computed(() => effectEngine?.activeModifier.value ?? null);
-
-let modifierDragBeforeEffects: ModifierInstance[] | null = null;
-const isSpatialDragging = ref(false);
-
 watch(selectedIdsModel, (newVal) => {
   if (effectEngine && newVal.size === 0) {
     effectEngine.activeModifier.value = null;
@@ -260,45 +260,6 @@ watch(remoteSelections, (sel) => {
     }
   }
   fixtureCanvas.value?.syncRemoteSelections(entries);
-});
-
-function handleModifierChange(modifier: ModifierInstance, changes: Partial<ModifierInstance>) {
-  if (!effectEngine) return;
-  if (!modifierDragBeforeEffects) modifierDragBeforeEffects = cloneModifiers(effectEngine.modifiers);
-  Object.assign(modifier, changes);
-  engineStore.flushEngineOutput?.();
-}
-
-function handleSpatialDragStart() {
-  isSpatialDragging.value = true;
-}
-
-function handleModifierDragEnd(_modifier?: ModifierInstance, description = 'Update Spatial Handle') {
-  isSpatialDragging.value = false;
-  if (modifierDragBeforeEffects && effectEngine) {
-    const afterEffects = cloneModifiers(effectEngine.modifiers);
-    history.execute(new SetModifiersCommand(effectEngine, modifierDragBeforeEffects, afterEffects, description));
-    modifierDragBeforeEffects = null;
-  }
-}
-
-// ─── Distribution order tools (plan M4.3) ─────────────────────────────────────
-const distributionTool = useDistributionToolStore();
-/** A reassign session is on for the active modifier. */
-const orderToolActive = computed(() => !!activeModifier.value && distributionTool.modifierId === activeModifier.value.id);
-
-/** Live order change from the canvas tool. */
-function handleOrderChange(distribution: ModifierInstance['distribution']) {
-  if (!activeModifier.value) return;
-  handleModifierChange(activeModifier.value, { distribution });
-  liveBus.dispatch('modifier.update', { effectId: activeModifier.value.id, changes: { distribution } });
-}
-
-// A reassign session commits once when it ends (Esc, Done, line drawn, other modifier).
-watch(() => distributionTool.modifierId, () => handleModifierDragEnd(undefined, 'Reassign Order'));
-// Selecting another modifier ends the tool.
-watch(() => activeModifier.value?.id, (id) => {
-  if (distributionTool.modifierId && distributionTool.modifierId !== id) distributionTool.stop();
 });
 
 function rect(): DOMRect {
@@ -416,11 +377,17 @@ onBeforeUnmount(() => canvasHover.setHovered(null));
 function handleMouseMove(e: MouseEvent) {
   // Swap state first, so the hover reflects this move's partner.
   if (onSwapMouseMove(e, rect())) { updateHoveredFixture(e); updateCursor(e); return; }
-  updateHoveredFixture(e);
-  onMouseMove(e, rect());
-  const t = interaction.value.type;
-  if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync();
-  updateCursor(e);
+  if (effectOwnsPointer.value) {
+    // Rule 13: no fixture hover while the effect overlay owns the pointer.
+    canvasHover.setHovered(null);
+    cursor.value = 'default';
+  } else {
+    updateHoveredFixture(e);
+    onMouseMove(e, rect());
+    const t = interaction.value.type;
+    if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync();
+    updateCursor(e);
+  }
 
   // Broadcast cursor position (bus throttles via rAF internally)
   const r = rect();
@@ -577,78 +544,20 @@ function handleMouseUp(e?: MouseEvent) {
       />
     </svg>
 
-    <!-- Distribution of the active modifier: rank badges, group colors, head arrows -->
-    <DistributionOverlay
-      v-if="activeModifier?.distribution && !orderToolActive"
-      :fixtures="fixtures"
-      :modifier="activeModifier"
-      :world-width="WORLD_WIDTH"
-      :world-height="WORLD_HEIGHT"
-      :world-to-viewport="worldToViewport"
+    <!-- Effect editor (plan §4.3): motion glyphs, handles, tool gestures; owns the pointer in Motion/Texture -->
+    <EffectCanvasOverlay
+      :editor-width="editorWidth"
+      :editor-height="editorHeight"
       :camera="camera"
-    />
-    <OrderTool
-      v-if="orderToolActive && activeModifier"
-      :modifier="activeModifier"
-      :fixtures="fixtures"
       :world-width="WORLD_WIDTH"
       :world-height="WORLD_HEIGHT"
-      :viewport-to-world="viewportToWorld"
       :world-to-viewport="worldToViewport"
-      :hit-test="(vx, vy) => fixtureCanvas?.hitTest(vx, vy)"
-      @change="handleOrderChange"
-      @done="distributionTool.stop()"
+      :hit-test-fixture="hitTestFixture"
     />
 
     <!-- Collaborator cursors + remote selections -->
     <CollaboratorCursors :camera="camera" />
 
-    <!-- Active modifier field preview while dragging spatial handles (preview pool) -->
-    <div
-      v-if="isSpatialDragging && activeModifier"
-      class="absolute left-0 top-0 pointer-events-none"
-      :style="{
-        width: `${WORLD_WIDTH}px`,
-        height: `${WORLD_HEIGHT}px`,
-        transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.scale})`,
-        transformOrigin: '0 0',
-      }"
-    >
-      <ModifierFieldOverlay :modifier="activeModifier" :bpm="effectEngine?.globalBpm.value ?? 120" />
-    </div>
-
-    <FixtureEditorSpatialControls
-      v-if="activeModifier && !orderToolActive && activeModifier.distribution?.scope === 'across' && ['linear', 'radial', 'conical'].includes(activeModifier.distribution.mode)"
-      :viewport-el="viewportEl"
-      :editor-width="editorWidth"
-      :editor-height="editorHeight"
-      :camera="camera"
-      :active-modifier="activeModifier"
-      :world-width="WORLD_WIDTH"
-      :world-height="WORLD_HEIGHT"
-      :world-to-viewport="worldToViewport"
-      @dragStart="handleSpatialDragStart"
-      @modifierChange="handleModifierChange"
-      @modifierDragEnd="handleModifierDragEnd"
-      @redraw="() => { engineStore.flushEngineOutput?.(); fixtureCanvas?.draw(); }"
-    />
-
-    <!-- Canvas hints (plan M4): handles of the active modifier's hinted params, any distribution mode -->
-    <ModifierCanvasHandles
-      v-if="activeModifier && !orderToolActive"
-      :viewport-el="viewportEl"
-      :editor-width="editorWidth"
-      :editor-height="editorHeight"
-      :camera="camera"
-      :active-modifier="activeModifier"
-      :world-width="WORLD_WIDTH"
-      :world-height="WORLD_HEIGHT"
-      :world-to-viewport="worldToViewport"
-      @dragStart="handleSpatialDragStart"
-      @modifierChange="handleModifierChange"
-      @modifierDragEnd="handleModifierDragEnd"
-      @redraw="() => { engineStore.flushEngineOutput?.(); fixtureCanvas?.draw(); }"
-    />
   </div>
 </template>
 

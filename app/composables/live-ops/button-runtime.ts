@@ -4,13 +4,13 @@ import { useLiveBusStore } from '~/stores/live-bus-store';
 import { setActivePreset, pressFlashPreset, releaseFlashPreset, stopEverything } from '~/components/engine/composables/preset-activation';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { resolvePreset } from '~/components/engine/composables/preset-resolve';
+import { presetPassLengthMs } from '~/components/engine/composables/preset-pass';
 import { applyMapping, type DimmerState } from './apply-mapping';
 import { recordLiveStep, stepBack } from './live-history';
 import type { ButtonAction } from '~/utils/live/types';
 import {
   DOUBLE_PRESS_MS,
   beatMs,
-  cycleMs,
   durationMs,
   effectiveDuration,
   holdMs,
@@ -67,16 +67,16 @@ function currentBpm(): number {
   return useEngineStore().engine?.globalBpm?.value ?? 120;
 }
 
-/** One pass of a preset: the slowest cycle among its modifiers (1 beat if none animate). */
+/**
+ * One pass of a preset: the longest section among its effects' motion /
+ * texture layers and its channels' steps (1 beat if nothing animates).
+ */
 function presetPassMs(presetId: string | undefined): number {
   const engineStore = useEngineStore();
   const bpm = currentBpm();
   const preset = engineStore.savedPresets.find(p => p.id === presetId);
   if (!preset) return beatMs(bpm);
-  const resolved = resolvePreset(preset, engineStore.savedPresets);
-  const cycles = resolved.categories.flatMap(c => c.modifiers ?? []).map(m => cycleMs(m.speed, bpm));
-  const longest = Math.max(0, ...cycles);
-  return longest > 0 ? longest : beatMs(bpm);
+  return presetPassLengthMs(resolvePreset(preset, engineStore.savedPresets), bpm);
 }
 
 // ── Starting / stopping one action ──────────────────────────────────────────

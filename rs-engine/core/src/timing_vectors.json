@@ -1,0 +1,38 @@
+{
+  "description": "Shared timing vectors (effect-editor plan §2.3), checked by rs-engine/core/src/timing.rs and app/utils/effects/timing.test.ts.",
+  "progress": [
+    { "name": "loop mid pass", "clock": 5, "length": 2, "cycle": 0, "playback": "loop", "p": 0.5 },
+    { "name": "loop start", "clock": 0, "length": 2, "cycle": 0, "playback": "loop", "p": 0 },
+    { "name": "loop negative clock", "clock": -0.5, "length": 2, "cycle": 0, "playback": "loop", "p": 0.75 },
+    { "name": "loop time unit", "clock": 1500, "length": 1000, "cycle": 0, "playback": "loop", "p": 0.5 },
+    { "name": "zero length is static", "clock": 3, "length": 0, "cycle": 0, "playback": "loop", "p": 0 },
+    { "name": "pingpong even pass forward", "clock": 1, "length": 4, "cycle": 0, "playback": "pingpong", "p": 0.25 },
+    { "name": "pingpong odd pass backward", "clock": 5, "length": 4, "cycle": 0, "playback": "pingpong", "p": 0.75 },
+    { "name": "once-hold first pass", "clock": 3, "length": 4, "cycle": 0, "playback": "once-hold", "p": 0.75 },
+    { "name": "once-hold holds at the end", "clock": 9, "length": 4, "cycle": 0, "playback": "once-hold", "p": 1 },
+    { "name": "cycle cuts the third pass", "clock": 7.5, "length": 3, "cycle": 8, "playback": "loop", "p": 0.5 },
+    { "name": "cycle restarts", "clock": 9, "length": 3, "cycle": 8, "playback": "loop", "p": 0.333333 },
+    { "name": "once-hold restarts with the cycle", "clock": 10, "length": 4, "cycle": 8, "playback": "once-hold", "p": 0.5 },
+    { "name": "once-hold holds inside the cycle", "clock": 7, "length": 4, "cycle": 8, "playback": "once-hold", "p": 1 },
+    { "name": "pingpong restarts forward with the cycle", "clock": 13, "length": 4, "cycle": 12, "playback": "pingpong", "p": 0.25 }
+  ],
+  "layer": [
+    { "name": "beat mode with offset", "speed": { "mode": "beat", "timeMs": 500, "beatValue": 4, "beatOffset": 1 }, "playback": "loop", "cycle": 0, "beatTime": 2, "timeMs": 99999, "p": 0.75 },
+    { "name": "time mode ignores beats", "speed": { "mode": "time", "timeMs": 2000, "beatValue": 4, "beatOffset": 1 }, "playback": "loop", "cycle": 0, "beatTime": 7, "timeMs": 5000, "p": 0.5 },
+    { "name": "beat pingpong in a cycle", "speed": { "mode": "beat", "timeMs": 500, "beatValue": 2, "beatOffset": 0 }, "playback": "pingpong", "cycle": 8, "beatTime": 10.5, "timeMs": 0, "p": 0.75 },
+    { "name": "offset counts before the cycle", "speed": { "mode": "beat", "timeMs": 500, "beatValue": 4, "beatOffset": 2 }, "playback": "loop", "cycle": 8, "beatTime": 7, "timeMs": 0, "p": 0.25 },
+    { "name": "time once-hold", "speed": { "mode": "time", "timeMs": 1000, "beatValue": 1, "beatOffset": 0 }, "playback": "once-hold", "cycle": 0, "beatTime": 0, "timeMs": 2500, "p": 1 }
+  ],
+  "steps": [
+    { "name": "equal steps", "lengths": [1, 1, 1, 1], "clock": 2.5, "cycle": 0, "playback": "loop", "index": 2, "prev": 1, "inStep": 0.5 },
+    { "name": "loop wraps the fade source", "lengths": [1, 1, 1, 1], "clock": 0.25, "cycle": 0, "playback": "loop", "index": 0, "prev": 3, "inStep": 0.25 },
+    { "name": "unequal steps", "lengths": [1, 2, 1], "clock": 2, "cycle": 0, "playback": "loop", "index": 1, "prev": 0, "inStep": 1 },
+    { "name": "unequal steps second pass", "lengths": [1, 2, 1], "clock": 7.5, "cycle": 0, "playback": "loop", "index": 2, "prev": 1, "inStep": 0.5 },
+    { "name": "pingpong backward last step", "lengths": [1, 2, 1], "clock": 4.5, "cycle": 0, "playback": "pingpong", "index": 2, "prev": 2, "inStep": 0.5 },
+    { "name": "pingpong backward middle step", "lengths": [1, 2, 1], "clock": 5.5, "cycle": 0, "playback": "pingpong", "index": 1, "prev": 2, "inStep": 0.5 },
+    { "name": "pingpong forward first step has no fade source", "lengths": [1, 2, 1], "clock": 8.5, "cycle": 0, "playback": "pingpong", "index": 0, "prev": 0, "inStep": 0.5 },
+    { "name": "once-hold holds the last step", "lengths": [1, 1], "clock": 5, "cycle": 0, "playback": "once-hold", "index": 1, "prev": 0, "inStep": 1 },
+    { "name": "cycle restarts the steps", "lengths": [2, 2], "clock": 7, "cycle": 6, "playback": "loop", "index": 0, "prev": 1, "inStep": 1 },
+    { "name": "zero-length steps are skipped", "lengths": [1, 0, 1], "clock": 1.5, "cycle": 0, "playback": "loop", "index": 2, "prev": 0, "inStep": 0.5 }
+  ]
+}

@@ -14,9 +14,15 @@ const modes: { id: ViewportMode; label: string; icon: typeof SquareChartGantt; d
 </script>
 
 <template>
+  <!--
+    `data-overlay-root`: switching the view must not close the properties
+    panel (its outside-click handler ignores floating overlays), so the effect
+    editor's panel and timeline keep working in Raw/2D/3D (effect-editor plan §4.3).
+  -->
   <div
     class="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 pointer-events-auto"
     style="pointer-events: none;"
+    data-overlay-root
   >
     <div
       class="flex items-center bg-background/90 backdrop-blur-sm border border-border/60 rounded-full shadow-lg p-1 gap-0.5"

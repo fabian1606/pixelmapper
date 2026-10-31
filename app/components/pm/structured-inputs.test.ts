@@ -1,5 +1,5 @@
 /**
- * Structured pm inputs (plan M7.2, M7.3, M8.2) and canvas palette stops (M7.6).
+ * Structured pm inputs (plan M7.2, M7.3, M8.2).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
@@ -8,8 +8,6 @@ import type { GradientValue, StepsValue } from '@pixelmapper/extension-api';
 import PmGradient from './PmGradient.vue';
 import PmHueRange from './PmHueRange.vue';
 import PmSteps from './PmSteps.vue';
-import PaletteStopsOverlay from '~/components/engine/distribution/PaletteStopsOverlay.vue';
-import { BUILTIN_ALIASES, builtinHash, createModifier } from '~/utils/engine/modifiers';
 
 const rect = { left: 0, top: 0, width: 200, height: 20, right: 200, bottom: 20, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
 beforeEach(() => {
@@ -82,25 +80,5 @@ describe('pm.steps', () => {
     expect(last<StepsValue>(w)).toMatchObject({ steps: 1, cells: [[false, true]] });
     expect(w.findAll('tbody tr')[1]!.classes()).toContain('opacity-40');
     expect(w.find('[data-step-header="1"]').classes()).toContain('text-primary');
-  });
-});
-
-describe('palette stops on the canvas', () => {
-  it('dragging a stop along the handle line sets its position', async () => {
-    const m = createModifier(builtinHash(BUILTIN_ALIASES.colorAdjust), {
-      params: { mode: 'palette' },
-      distribution: { mode: 'linear', origin: { x: 0, y: 0 }, end: { x: 1, y: 0 } },
-    });
-    const viewportEl = document.createElement('div');
-    const w = mount(PaletteStopsOverlay, {
-      props: { modifier: m, worldWidth: 200, worldHeight: 20, worldToViewport: (x: number, y: number) => ({ x, y }), viewportEl, camera: { x: 0, y: 0, scale: 1 } },
-    });
-    expect(w.findAll('[data-palette-stop]')).toHaveLength(2);
-    await w.find('[data-palette-stop="1"]').trigger('mousedown', { clientX: 100, clientY: 0 });
-    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 150, clientY: 0 }));
-    window.dispatchEvent(new MouseEvent('mouseup'));
-    const params = w.emitted('change')!.at(-1)![0] as { palette: GradientValue };
-    expect(params.palette.stops[1]!.pos).toBeCloseTo(0.75);
-    expect(w.emitted('commit')).toEqual([['Move Palette Stop']]);
   });
 });

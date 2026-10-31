@@ -66,16 +66,19 @@ function renderFrame(engine: WasmEngine) {
   // Still send the DMX buffer to main for hardware connectors and UI faders.
   const dmx = new Uint8Array(view.length);
   dmx.set(view);
+  // Beat time of this frame (effect timeline playhead, plan §4.4): the
+  // engine's own clock, so the playhead never runs a second clock.
+  const beatTime = engine.beat_time(elapsed);
   if (signatureRequests.length > 0) {
     // Requested signature tuples (3 f32 each) travel with the frame.
     const values = engine.read_signatures(signatureRequests);
     (self as unknown as Worker).postMessage(
-      { type: 'frame', dmx, elapsedMs: elapsed, signatures: { generation: signatureGeneration, values } },
+      { type: 'frame', dmx, elapsedMs: elapsed, beatTime, signatures: { generation: signatureGeneration, values } },
       [dmx.buffer, values.buffer],
     );
   }
   else {
-    (self as unknown as Worker).postMessage({ type: 'frame', dmx, elapsedMs: elapsed }, [dmx.buffer]);
+    (self as unknown as Worker).postMessage({ type: 'frame', dmx, elapsedMs: elapsed, beatTime }, [dmx.buffer]);
   }
 
   try {

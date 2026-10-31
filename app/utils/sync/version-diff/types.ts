@@ -37,6 +37,8 @@ export interface SettingChange {
 export interface SnapshotDiff {
   fixtures: KindDiff;
   groups: KindDiff;
+  effects: KindDiff;
+  /** Legacy modifier list (empty for projects saved with effects). */
   modifiers: KindDiff;
   presets: KindDiff;
   livePages: KindDiff;
@@ -47,6 +49,6 @@ export interface SnapshotDiff {
 
 /** Hooks for names the snapshot does not carry. */
 export interface DiffOptions {
-  /** Display name of a modifier instance (e.g. from its plugin manifest). */
+  /** Display name of a legacy modifier instance (e.g. from its plugin manifest). */
   modifierName?: (modifier: Record<string, unknown>) => string | undefined;
 }

@@ -70,7 +70,7 @@ export interface ManifestPreset {
   label: string;
   description?: string;
   params: Record<string, ParamValue>;
-  speed?: { mode: 'time' | 'beat' | 'infinite'; timeMs?: number; beatValue?: number; beatOffset?: number };
+  speed?: { mode: 'time' | 'beat'; timeMs?: number; beatValue?: number; beatOffset?: number };
   distribution?: DistributionPatch;
   strength?: number;
   /** The recipe used when no `when` rule matches (at most one). */

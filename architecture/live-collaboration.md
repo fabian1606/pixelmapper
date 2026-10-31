@@ -140,7 +140,9 @@ This replaces per-callsite `dispatchChannelUpdate` calls in components like `Fix
 
 ### Modifier Split Sync
 
-`getSafeEffectToMutate` in `app/components/engine/composables/use-chaser-modifiers.ts` splits an effect when the user edits it with only a subset of its target fixtures selected:
+> The modifier UI and `use-chaser-modifiers.ts` were removed in effect-editor Phase 1 (D2); the effect editor's identity rules live in `app/utils/effects/effect-identity.ts`. The section below describes the former behaviour.
+
+`getSafeEffectToMutate` in the former `use-chaser-modifiers.ts` split an effect when the user edits it with only a subset of its target fixtures selected:
 
 - Original keeps the unselected target IDs
 - A clone is created via `cloneModifier` (plain JSON deep copy of the `ModifierInstance`; works on reactive proxies)
@@ -191,7 +193,6 @@ Both pushes are skipped when `isApplyingRemote()` is true (the activation came f
 | `app/components/engine/composables/use-history.ts` | `execute / executeRemote`, `lastSeenSequenceNumber`, persistence hooks, `persistChange` (persist a change without an undo entry) |
 | `app/components/engine/commands/serializable-command.ts` | Command registry, `registerCommand`, `commandFromPayload`, `ReplayContext` |
 | `app/components/engine/commands/set-modifiers-command.ts` | `SetModifiers` (before/after lists via `cloneModifiers`) |
-| `app/components/engine/composables/use-chaser-modifiers.ts` | `getSafeEffectToMutate` (split logic), `dispatchModifierUpdate` (`modifier.update` vs `modifier.sync` branching) |
 | `supabase/migrations/005_content_plugins.sql` | `content_plugins` table + bucket, RLS (public / own / project collaborators), immutable |
 | `app/utils/engine/serialize.ts` | Schema v2 snapshots (`modifiers: ModifierInstance[]`); v1 rejected |
 | `app/utils/plugins/plugin-store.ts` | Resolves plugin hashes (cache → built-ins → Supabase), verifies foreign packages, publishes |

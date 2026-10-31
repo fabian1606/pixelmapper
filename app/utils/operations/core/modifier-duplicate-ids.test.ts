@@ -1,14 +1,12 @@
 /**
- * Duplicate modifier ids (two instances sharing one id): the root-cause fix
- * in preset apply, the load-time repair in `deserializeProject`, and the
- * `modifiers.*` ops (list warns, ops addressing the id fail as ambiguous).
+ * Duplicate modifier ids (two instances sharing one id): `dedupeModifierIds`,
+ * old modifiers dropped by `deserializeProject` (effect-editor plan D10), and
+ * the `modifiers.*` ops (list warns, ops addressing the id fail as ambiguous).
  */
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ApplyRequest } from '@pixelmapper/agent-kit';
 import { useEngineStore } from '~/stores/engine-store';
-import { applyPreset } from '~/components/engine/composables/preset-apply';
-import { BUILTIN_ALIASES, builtinHash, createModifier, dedupeModifierIds, duplicateModifierIds } from '~/utils/engine/modifiers';
-import type { Preset } from '~/utils/engine/preset-types';
+import { BUILTIN_ALIASES, builtinHash, createModifier, dedupeModifierIds } from '~/utils/engine/modifiers';
 import { deserializeProject, SCHEMA_VERSION, type ProjectSnapshot } from '~/utils/engine/serialize';
 import type { ModifierInstance } from '~/utils/engine/types';
 import { applyOperations } from '../apply';
@@ -27,15 +25,6 @@ function ids(start: number, n: number): string[] {
   return Array.from({ length: n }, (_, i) => `fx-${start + i}`);
 }
 
-/** A preset with one dimmer category per entry (each holding `mod`). */
-function presetWith(mod: ModifierInstance, categories: string[][]): Preset {
-  return {
-    id: 'p1',
-    name: 'P1',
-    createdAt: '2026-01-01',
-    categories: categories.map(fixtureIds => ({ type: 'dimmer', label: 'Dimmer', fixtureIds, channels: [], modifiers: [{ ...mod, targetFixtureIds: [] }], isModifier: true })),
-  } as Preset;
-}
 
 beforeAll(stubOperationGlobals);
 beforeEach(() => {
@@ -43,53 +32,18 @@ beforeEach(() => {
   seedScene([{ id: 'fx-a', x: 0.1, y: 0.5 }, { id: 'fx-b', x: 0.9, y: 0.5 }]);
 });
 
-// ── Root cause: preset apply ────────────────────
-
-describe('applyPreset (preset → live modifiers)', () => {
-  it('gives a fresh id when a live instance outside the preset already uses the snapshot id', () => {
-    // Live "twinkle" on fixtures 13–22 survives the clear (no overlap); the
-    // preset holds the same instance id on fixtures 1–12.
-    const effects = [twinkle('twinkle', ids(13, 10))];
-    applyPreset(presetWith(twinkle('twinkle', []), [ids(1, 12)]), [], effects);
-    expect(effects).toHaveLength(2);
-    expect(duplicateModifierIds(effects).size).toBe(0);
-    expect(effects[0]!.id).toBe('twinkle');
-  });
-
-  it('gives a fresh id when one snapshot id appears in two categories', () => {
-    const effects: ModifierInstance[] = [];
-    applyPreset(presetWith(twinkle('twinkle', []), [ids(1, 12), ids(13, 10)]), [], effects);
-    expect(effects.map(e => e.targetFixtureIds?.length)).toEqual([12, 10]);
-    expect(duplicateModifierIds(effects).size).toBe(0);
-  });
-
-  it('keeps the snapshot id when it is free (preset diff matches it)', () => {
-    const effects: ModifierInstance[] = [];
-    applyPreset(presetWith(twinkle('twinkle', []), [ids(1, 12)]), [], effects);
-    expect(effects.map(e => e.id)).toEqual(['twinkle']);
-  });
-});
-
 // ── Load-time repair ────────────────────────────
 
 describe('deserializeProject', () => {
-  it('gives later duplicates fresh ids and keeps the first occurrence', () => {
+  it('drops old live modifiers on load (effect-editor plan D10)', () => {
     const snapshot: ProjectSnapshot = {
       schemaVersion: SCHEMA_VERSION,
       sceneNodes: [],
       savedPresets: [],
-      pinnedModifiers: [],
       globalBases: {},
-      modifiers: [twinkle('twinkle', ids(1, 12)), twinkle('twinkle', ids(13, 10)), twinkle('other', [])],
+      modifiers: [twinkle('twinkle', ids(1, 12)), twinkle('twinkle', ids(13, 10))],
     };
-    const { modifiers } = deserializeProject(snapshot);
-    expect(modifiers[0]!.id).toBe('twinkle');
-    expect(modifiers[0]!.targetFixtureIds).toHaveLength(12);
-    expect(modifiers[1]!.id).not.toBe('twinkle');
-    expect(modifiers[2]!.id).toBe('other');
-    expect(duplicateModifierIds(modifiers).size).toBe(0);
-    // The input snapshot is not mutated.
-    expect(snapshot.modifiers[1]!.id).toBe('twinkle');
+    expect(deserializeProject(snapshot).modifiers).toEqual([]);
   });
 
   it('dedupeModifierIds reports the number of renamed instances', () => {

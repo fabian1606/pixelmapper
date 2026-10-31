@@ -1,0 +1,223 @@
+/**
+ * Effect model of the Steps · Motion · Texture editor
+ * (architecture/effect-editor-implementation-plan.md §2.1).
+ *
+ * Steps stay on the channels (`ChannelChaserConfig`); an `Effect` holds the
+ * motion and texture layers of one channel category on a fixture set. All
+ * types are plain JSON: persisted in the project, snapshotted by presets,
+ * synced through `SetEffect` commands.
+ */
+import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
+import type { SpeedConfig } from '~/utils/engine/types';
+
+// ── Shared ────────────────────────────────────────────────────────────────────
+
+/** Normalized world position (0–1), same space as the distribution handle. */
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+/** How a layer repeats after one section (plan D5). */
+export type Playback = 'loop' | 'pingpong' | 'once-hold';
+
+/** Timing of one layer: today's `SpeedConfig` plus the playback mode. */
+export interface LayerTiming {
+  /** Mode 'beat' | 'time'; `beatValue` / `timeMs` = section length, `beatOffset` = offset. */
+  speed: SpeedConfig;
+  playback: Playback;
+}
+
+/** The three layers of an effect; also the editor tabs, in signal order. */
+export type EffectLayer = 'steps' | 'motion' | 'texture';
+
+/** Easing applied to a motion segment's local progress. */
+export type Easing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
+
+// ── Motion ────────────────────────────────────────────────────────────────────
+
+/** Kind of movement; decides how the sample's spatial position is measured. */
+export type MotionKind = 'travel' | 'expand' | 'rotate' | 'pattern';
+
+/** Shape of the moving light. */
+export type MotionFront = 'band' | 'ring' | 'spot';
+
+/**
+ * What one fixture experiences while the front passes. The four parts are
+ * relative weights, normalized to one pass by the engine.
+ */
+export interface Envelope {
+  attack: number;
+  hold: number;
+  release: number;
+  gap: number;
+  /** Passes inside the segment (≥ 1). */
+  repeat: number;
+}
+
+/**
+ * Where the order of a `pattern` segment comes from (approved UX PT-A):
+ * `drawn` = projection on the drawn line (symmetry detected when the line
+ * starts inside the rig), `patch` = fixture list order, `groups` = sidebar
+ * `FixtureGroup`s in sidebar order (a group shares one number), `random` =
+ * seeded shuffle.
+ */
+export type PatternOrder = 'drawn' | 'patch' | 'groups' | 'random';
+
+/** Fold of the order: 1 = one by one, n = every n-th (1-2-1-2 … for 2). */
+export type PatternEvery = 1 | 2 | 3 | 4;
+
+/** Order of a `pattern` segment (Phase 5, see `app/utils/effects/pattern.ts`). */
+export interface MotionPattern {
+  order: PatternOrder;
+  every: PatternEvery;
+  /** Drawn order line (normalized world); absent = the selection's main axis. */
+  line?: { from: Vec2; to: Vec2 };
+  /**
+   * Explicit ranks by fixture id (string keys) from a Reassign session;
+   * they override the order source (fixtures without one are placed by it).
+   */
+  ranks?: Record<string, number>;
+  /** Seed of the `random` order (choosing Random again draws a new one). */
+  seed?: number;
+}
+
+/** One movement section on the motion layer. */
+export interface MotionSegment {
+  id: string;
+  /** Progress 0–1 within the motion section. */
+  start: number;
+  end: number;
+  /** Timeline row; segments in different rows run at the same time and add up (rule 24). */
+  row: number;
+  kind: MotionKind;
+  origin: Vec2;
+  /** `travel`: arrow tip. */
+  target?: Vec2;
+  /** `expand`: reach; `rotate` with a spot: orbit radius (normalized world units). */
+  radius?: number;
+  /**
+   * `band` / `ring`; `spot` is derived from `width` (approved UX FR-C:
+   * no Front control). The wire front is `spot` when `width` is set on a
+   * travel or rotate segment (`effectiveFront`).
+   */
+  front: MotionFront;
+  /**
+   * Spot width in normalized world units (travel: across the arrow, rotate:
+   * across the orbit ring). Undefined = band; the host clears it when the
+   * width handle is dragged outside the rig.
+   */
+  width?: number;
+  envelope: Envelope;
+  easing: Easing;
+  pattern?: MotionPattern;
+  /** 0–1. */
+  strength: number;
+}
+
+// ── Texture ───────────────────────────────────────────────────────────────────
+
+export type TextureKind = 'noise' | 'sparkle' | 'strobe';
+
+/**
+ * What a texture hangs on (approved UX A-A): `progress` = everywhere,
+ * `front` = strength follows the summed motion mask, `space` = inside
+ * `Texture.area` with a soft edge.
+ */
+export type TextureAnchor = 'progress' | 'front' | 'space';
+
+/** Rectangle of the `space` anchor (normalized world units). */
+export interface TextureArea {
+  center: Vec2;
+  /** Full width and height. */
+  size: Vec2;
+}
+
+/** A point of a texture's strength over its own duration. */
+export interface CurvePoint {
+  /** 0–1 within the texture. */
+  pos: number;
+  /** 0–1. */
+  value: number;
+}
+
+/** One texture on the texture layer. */
+export interface Texture {
+  id: string;
+  /** Progress 0–1 within the texture section. */
+  start: number;
+  end: number;
+  /** Timeline row; overlapping textures multiply (rule 26). */
+  row: number;
+  kind: TextureKind;
+  anchor: TextureAnchor;
+  /** Strength over the texture's duration; empty = constant 1. */
+  strengthCurve: CurvePoint[];
+  /**
+   * Kind params (`TEXTURE_DEFAULT_PARAMS`): noise frequency, variation,
+   * coherence, sync, hardness (0–1) and rate; sparkle density, decay (0–1);
+   * strobe rate (period in beats, or Hz when the texture layer is in time
+   * mode — stored in the layer's unit), flash (on fraction 0–1), scatter (0–1).
+   */
+  params: Record<string, number>;
+  /** Area of the `space` anchor (kept when the anchor changes). */
+  area?: TextureArea;
+  presetId?: string;
+}
+
+// ── Step gradient ─────────────────────────────────────────────────────────────
+
+/**
+ * Values of a gradient stop by channel type (e.g. `{ RED: 255, GREEN: 0,
+ * BLUE: 0, WHITE: 0 }`), 0–255. Types a stop lacks are not baked.
+ */
+export type StopValues = Record<string, number>;
+
+/** One stop of a step gradient. */
+export interface GradientStop {
+  /** 0–1 along the line `from → to`. */
+  pos: number;
+  values: StopValues;
+}
+
+/**
+ * A spatial gradient on one step (approved UX S-B / O-B+C): the step's
+ * values of `fixtureIds` are baked from the stops by projecting every head
+ * onto `from → to` (`app/utils/effects/gradient-bake.ts`).
+ */
+export interface StepGradient {
+  stepIndex: number;
+  from: Vec2;
+  to: Vec2;
+  /** Sorted by `pos`; at least two (one left = solid again). */
+  stops: GradientStop[];
+  /** Fixtures the gradient covers (the selection when it was drawn). */
+  fixtureIds: (string | number)[];
+}
+
+// ── Effect ────────────────────────────────────────────────────────────────────
+
+export interface MotionLayerState {
+  timing: LayerTiming;
+  /** Empty = mask 1 everywhere. */
+  items: MotionSegment[];
+}
+
+export interface TextureLayerState {
+  timing: LayerTiming;
+  items: Texture[];
+}
+
+/**
+ * Motion and texture of one channel category on a fixture set. A fixture
+ * belongs to at most one effect per category (plan §2.2).
+ */
+export interface Effect {
+  id: string;
+  category: ChannelCategoryKey;
+  fixtureIds: (string | number)[];
+  motion: MotionLayerState;
+  texture: TextureLayerState;
+  /** Step gradients (at most one per step); baked into the chasers' step values. */
+  gradients?: StepGradient[];
+}

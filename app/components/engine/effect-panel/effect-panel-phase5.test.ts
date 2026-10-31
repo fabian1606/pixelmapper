@@ -1,0 +1,235 @@
+/**
+ * Phase 5 panel (plan §4.6): Motion PT-A (Pattern kind, ORDER group with
+ * Reassign/Done and Every, Order source under More, Random reshuffles, no
+ * Front control), Texture X-A / A-A (Sparkle and Strobe groups, strobe rate
+ * in Hz in time mode, anchor options, "In an area" creates the area, More
+ * opens by itself, empty-state text, a first texture adopts the longest
+ * layer length) and the gradient stop bar (S-B).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { computed, shallowRef } from 'vue';
+import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { cloneEffect, createEffect, createMotionSegment, createTexture } from '~/utils/effects/defaults';
+import type { Effect, StepGradient } from '~/utils/effects/types';
+import MotionTab from './MotionTab.vue';
+import TextureTab from './TextureTab.vue';
+import GradientStopBar from './GradientStopBar.vue';
+import PanelSelectRow from './PanelSelectRow.vue';
+
+// ── Fake active effect (the panel's only data/edit seam) ─────────────────────
+
+const fake = vi.hoisted(() => ({ state: null as unknown as { effect: { value: Effect | null } } }));
+
+vi.mock('~/composables/effects/use-active-effect', () => ({
+  useActiveEffect: () => {
+    const s = fake.state;
+    let drag: Effect | null = null;
+    return {
+      effect: computed(() => s.effect.value),
+      category: computed(() => 'color'),
+      fixtures: computed(() => []),
+      stepsChaser: computed(() => null),
+      ensureEffect: () => s.effect.value!,
+      update: (m: (e: Effect) => Effect) => { s.effect.value = m(cloneEffect(s.effect.value!)); },
+      preview: (m: (e: Effect) => Effect) => { drag = m(cloneEffect(s.effect.value!)); },
+      commitPreview: () => { if (drag) s.effect.value = drag; drag = null; },
+      cancelPreview: () => { drag = null; },
+    };
+  },
+}));
+
+/** Shows `effect` in the panel with `layer`/`id` selected. */
+function show(effect: Effect, layer: 'motion' | 'texture', id?: string) {
+  fake.state = { effect: shallowRef<Effect | null>(effect) };
+  const store = useEffectEditorStore();
+  store.openEffect(effect.id, { steps: ['0'], motion: effect.motion.items.map(s => s.id), texture: effect.texture.items.map(t => t.id) });
+  if (id) store.select(layer, id);
+  else store.selectTab(layer);
+  return store;
+}
+
+/** The labelled select row `label`. */
+function row(w: ReturnType<typeof mount>, label: string) {
+  return w.findAllComponents(PanelSelectRow).find(c => c.props('label') === label);
+}
+
+beforeEach(() => setActivePinia(createPinia()));
+afterEach(() => vi.restoreAllMocks());
+
+// ── Motion PT-A ──────────────────────────────────────────────────────────────
+
+describe('MotionTab · Pattern (PT-A)', () => {
+  function patternEffect() {
+    const e = createEffect('color', [1, 2], 'e1');
+    e.motion.items = [createMotionSegment('pattern', { id: 'p' })];
+    return e;
+  }
+
+  it('shows SEGMENT → ORDER → ENVELOPE with Reassign + Every 2nd, no Front control', () => {
+    show(patternEffect(), 'motion', 'p');
+    const w = mount(MotionTab);
+    const groups = w.findAll('[data-group]').map(g => g.attributes('data-group'));
+    expect(groups.slice(groups.indexOf('Segment'))).toEqual(['Segment', 'Order', 'Envelope']);
+    expect(w.find('[data-reassign]').text()).toContain('Reassign');
+    expect(row(w, 'Every')!.props('modelValue')).toBe('2');
+    expect(w.text()).not.toContain('Front');
+  });
+
+  it('Reassign starts the session, Done commits the ranks as the drawn order', async () => {
+    const store = show(patternEffect(), 'motion', 'p');
+    const w = mount(MotionTab);
+    await w.find('[data-reassign]').trigger('click');
+    expect(store.reassign?.segmentId).toBe('p');
+    expect(w.find('[data-reassign]').text()).toContain('Done');
+    store.assignRank(2, false);
+    store.assignRank(1, false);
+    await w.find('[data-reassign]').trigger('click');
+    expect(store.reassign).toBeNull();
+    const pattern = fake.state.effect.value!.motion.items[0]!.pattern!;
+    expect(pattern.ranks).toEqual({ 2: 0, 1: 1 });
+    expect(pattern.order).toBe('drawn');
+  });
+
+  it('Every and the Order source (Random again reshuffles) edit the pattern', async () => {
+    show(patternEffect(), 'motion', 'p');
+    const w = mount(MotionTab);
+    row(w, 'Every')!.vm.$emit('update', '3');
+    expect(fake.state.effect.value!.motion.items[0]!.pattern!.every).toBe(3);
+    await w.find('[data-more]').trigger('click');
+    row(w, 'Order')!.vm.$emit('update', 'random');
+    const seed = fake.state.effect.value!.motion.items[0]!.pattern!.seed;
+    expect(fake.state.effect.value!.motion.items[0]!.pattern!.order).toBe('random');
+    vi.spyOn(Math, 'random').mockReturnValue(0.123);
+    row(w, 'Order')!.vm.$emit('update', 'random');
+    expect(fake.state.effect.value!.motion.items[0]!.pattern!.seed).not.toBe(seed);
+  });
+
+  it('a travel segment shows no ORDER group and no Order source', async () => {
+    const e = createEffect('color', [1], 'e1');
+    e.motion.items = [createMotionSegment('travel', { id: 'a' })];
+    show(e, 'motion', 'a');
+    const w = mount(MotionTab);
+    await w.find('[data-more]').trigger('click');
+    expect(w.find('[data-group="Order"]').exists()).toBe(false);
+    expect(row(w, 'Order')).toBeUndefined();
+    expect(row(w, 'Easing')).toBeDefined();
+  });
+});
+
+// ── Texture X-A / A-A ────────────────────────────────────────────────────────
+
+describe('TextureTab · Sparkle, Strobe, Anchor', () => {
+  it('empty state names all three textures; "Add Noise" adopts the motion length', async () => {
+    const e = createEffect('color', [1], 'e1');
+    e.motion.items = [createMotionSegment('travel', { id: 'a' })];
+    e.motion.timing.speed.beatValue = 32;
+    show(e, 'texture');
+    const w = mount(TextureTab);
+    expect(w.text()).toContain('Add Noise, Sparkle or Strobe to make the value come alive.');
+    await w.find('[data-empty-layer] button').trigger('click');
+    const after = fake.state.effect.value!;
+    expect(after.texture.items.map(t => t.kind)).toEqual(['noise']);
+    expect(after.texture.timing.speed.beatValue).toBe(32);
+  });
+
+  it('Sparkle: SPARKLE (Density, Decay) → STRENGTH → More (Anchor), no preset', () => {
+    const e = createEffect('color', [1], 'e1');
+    e.texture.items = [createTexture('sparkle', { id: 's' })];
+    show(e, 'texture', 's');
+    const w = mount(TextureTab);
+    const groups = w.findAll('[data-group]').map(g => g.attributes('data-group'));
+    expect(groups.slice(groups.indexOf('Sparkle'))).toEqual(['Sparkle', 'Strength']);
+    const sparkle = w.find('[data-group="Sparkle"]').text();
+    expect(sparkle).toContain('Density');
+    expect(sparkle).toContain('Decay');
+    expect(w.find('[aria-label="Noise preset"]').exists()).toBe(false);
+    expect(w.find('[data-more-content]').exists()).toBe(false);
+  });
+
+  it('Strobe: rate in beats, Hz in time mode; picking a rate stores it', () => {
+    const e = createEffect('color', [1], 'e1');
+    e.texture.items = [createTexture('strobe', { id: 's' })];
+    show(e, 'texture', 's');
+    const w = mount(TextureTab);
+    expect(row(w, 'Rate')!.props('unit')).toBe('beat');
+    expect(row(w, 'Rate')!.props('modelValue')).toBe('0.25');
+    row(w, 'Rate')!.vm.$emit('update', '0.125');
+    expect(fake.state.effect.value!.texture.items[0]!.params.rate).toBe(0.125);
+
+    const t = createEffect('color', [1], 'e2');
+    t.texture.timing.speed.mode = 'time';
+    t.texture.items = [createTexture('strobe', { id: 's' })];
+    show(t, 'texture', 's');
+    const w2 = mount(TextureTab);
+    expect(row(w2, 'Rate')!.props('unit')).toBe('Hz');
+    expect(row(w2, 'Rate')!.props('modelValue')).toBe('10');
+  });
+
+  it('Anchor: "On the front" only with motion; "In an area" creates the area and More stays open', async () => {
+    const e = createEffect('color', [1], 'e1');
+    e.texture.items = [createTexture('noise', { id: 'n' })];
+    show(e, 'texture', 'n');
+    const w = mount(TextureTab);
+    expect(w.find('[data-more-content]').exists()).toBe(false);
+    await w.find('[data-more]').trigger('click');
+    expect(row(w, 'Anchor')!.props('options').map((o: { value: string }) => o.value)).toEqual(['progress', 'space']);
+    row(w, 'Anchor')!.vm.$emit('update', 'space');
+    expect(fake.state.effect.value!.texture.items[0]!.area).toBeDefined();
+
+    // A texture whose anchor differs from the default opens More by itself.
+    const m = createEffect('color', [1], 'e2');
+    m.motion.items = [createMotionSegment('travel', { id: 'a' })];
+    m.texture.items = [createTexture('noise', { id: 'n', anchor: 'front' })];
+    show(m, 'texture', 'n');
+    const w2 = mount(TextureTab);
+    expect(w2.find('[data-more-content]').exists()).toBe(true);
+    expect(row(w2, 'Anchor')!.props('options').map((o: { value: string }) => o.value)).toEqual(['progress', 'front', 'space']);
+  });
+});
+
+// ── Gradient stop bar (S-B) ──────────────────────────────────────────────────
+
+describe('GradientStopBar', () => {
+  const gradient: StepGradient = {
+    stepIndex: 0,
+    from: { x: 0, y: 0 },
+    to: { x: 1, y: 0 },
+    stops: [{ pos: 0, values: { RED: 255 } }, { pos: 1, values: { BLUE: 255 } }],
+    fixtureIds: [1],
+  };
+
+  beforeEach(() => {
+    // Bar: 212 px wide at x = 0 → positions map to x = 6 + p * 200.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, width: 212, height: 32, right: 212, bottom: 32, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+  });
+
+  it('a click on the bar adds a stop there', async () => {
+    const w = mount(GradientStopBar, { props: { gradient, selected: 0 } });
+    await w.find('[data-gradient-strip]').trigger('click', { clientX: 106 });
+    expect(w.emitted('add')![0]).toEqual([0.5]);
+  });
+
+  it('dragging a stop selects it, previews and commits once', async () => {
+    const w = mount(GradientStopBar, { props: { gradient, selected: 0 } });
+    await w.find('[data-stop="1"]').trigger('pointerdown', { button: 0, pointerId: 1 });
+    expect(w.emitted('select')![0]).toEqual([1]);
+    await w.find('[data-gradient-bar]').trigger('pointermove', { clientX: 156, pointerId: 1 });
+    expect(w.emitted('move-preview')!.at(-1)).toEqual([1, 0.75]);
+    await w.find('[data-gradient-bar]').trigger('pointerup', { pointerId: 1 });
+    expect(w.emitted('move-commit')).toHaveLength(1);
+  });
+
+  it('Backspace deletes the selected stop and never reaches the panel', async () => {
+    const outer = vi.fn();
+    const w = mount(GradientStopBar, { props: { gradient, selected: 1 }, attachTo: document.body });
+    w.element.parentElement!.addEventListener('keydown', outer);
+    await w.find('[data-gradient-bar]').trigger('keydown', { key: 'Backspace' });
+    expect(w.emitted('delete')![0]).toEqual([1]);
+    expect(outer).not.toHaveBeenCalled();
+    w.unmount();
+  });
+});

@@ -70,19 +70,10 @@ describe('modifiers.update speed merge', () => {
 
   it('only mode switches and keeps the stored values', async () => {
     await addWave('w', { mode: 'beat', value: 4 });
-    await one('modifiers.update', { modifierId: 'w', speed: { mode: 'infinite' } });
-    expect(readApi.modifier('w')!.speed).toMatchObject({ mode: 'infinite', beatValue: 4 });
+    await one('modifiers.update', { modifierId: 'w', speed: { mode: 'time' } });
+    expect(readApi.modifier('w')!.speed).toMatchObject({ mode: 'time', beatValue: 4 });
     await one('modifiers.update', { modifierId: 'w', speed: { mode: 'beat' } });
     expect(readApi.modifier('w')!.speed).toMatchObject({ mode: 'beat', beatValue: 4 });
-  });
-
-  it('rejects a value on a frozen (infinite) modifier and rolls back', async () => {
-    await addWave('w', { mode: 'infinite' });
-    const before = stateFingerprint();
-    const res = await one('modifiers.update', { modifierId: 'w', speed: { value: 2 } });
-    expect(res.committed).toBe(false);
-    expect(errors(res)[0]!.message).toMatch(/infinite mode.*pass speed\.mode "beat" or "time"/);
-    expect(stateFingerprint()).toBe(before);
   });
 
   it('still validates each given key', async () => {

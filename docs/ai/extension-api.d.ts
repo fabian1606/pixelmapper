@@ -1295,9 +1295,9 @@ declare module '@pixelmapper/extension-api' {
       g: number;
       b: number;
   }
-  /** Timing mode of a speed setting. */
-  export type SpeedMode = 'time' | 'beat' | 'infinite';
-  /** Speed configuration (time-, beat- or un-synced). Mirrors the core type. */
+  /** Timing mode of a speed setting (`infinite` removed, effect-editor plan D5). */
+  export type SpeedMode = 'time' | 'beat';
+  /** Speed configuration (time- or beat-synced). Mirrors the core type. */
   export interface SpeedConfig {
       mode: SpeedMode;
       /** Cycle length in milliseconds (mode `time`). */
@@ -1917,6 +1917,8 @@ declare module '@pixelmapper/extension-api' {
       showValue?: boolean;
       /** Display unit appended to the value; `'%'` shows the normalized value as percent. */
       unit?: string;
+      /** Preformatted value readout (e.g. "½×"); overrides the min/max/unit formatting. */
+      valueText?: string;
       /**
        * Presentation hint. `'track'` (default): a linear fill slider.
        * `'box'`: a compact square swatch dragged horizontally (property sidebar).

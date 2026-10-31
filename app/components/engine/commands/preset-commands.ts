@@ -3,6 +3,7 @@ import type { Preset, PresetCategory } from '~/utils/engine/preset-types';
 import type { Ref } from 'vue';
 import { type SerializableCommand, type ReplayContext, registerCommand } from './serializable-command';
 import { applyActivePreset } from '../composables/preset-activation';
+import type { EffectsHost } from './set-effect-command';
 
 /**
  * Undoable command for creating a preset.
@@ -197,11 +198,16 @@ export class SetActivePresetCommand implements SerializableCommand {
   }
 
   execute() {
+    // The effect list comes from the replay context once the engine store
+    // provides it (`getEffects` / `setEffects`, see `EffectsHost`); without
+    // it, replay restores channels only.
+    const host = this.ctx as ReplayContext & Partial<EffectsHost>;
     applyActivePreset(
       {
         savedPresets: this.ctx.savedPresets,
         flatFixtures: this.ctx.flatFixtures,
-        modifiers: this.ctx.modifiers,
+        getEffects: () => host.getEffects?.() ?? [],
+        setEffects: (next) => host.setEffects?.(next),
         getSelectedPresetId: this.ctx.getSelectedPresetId,
         setSelectedPresetId: this.ctx.setSelectedPresetId,
         triggerCanvasSync: () => {},

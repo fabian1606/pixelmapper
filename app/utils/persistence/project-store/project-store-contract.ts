@@ -40,7 +40,7 @@ function meta(id: string, overrides: Partial<LocalProjectMeta> = {}): LocalProje
 
 /** Minimal snapshot (only the shape matters to the store). */
 function snapshot(marker: string): ProjectSnapshot {
-  return { schemaVersion: 1, sceneNodes: [], savedPresets: [], pinnedModifiers: [], globalBases: { [marker]: 1 }, modifiers: [] } as unknown as ProjectSnapshot;
+  return { schemaVersion: 1, sceneNodes: [], savedPresets: [], pinnedModifiers: [], globalBases: { [marker]: 1 }, modifiers: [], effects: [] } as unknown as ProjectSnapshot;
 }
 
 /** Outbox input with sensible defaults. */

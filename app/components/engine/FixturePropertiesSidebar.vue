@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, inject, nextTick } from 'vue';
+import { ref, computed, watch, watchEffect, inject, nextTick } from 'vue';
 import { onClickOutside } from '@vueuse/core';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { OctagonX, ListOrdered } from 'lucide-vue-next';
@@ -29,6 +29,11 @@ import { provideScope } from '~/composables/extensions/provide-scope';
 import { fixtureView } from '~/utils/extensions/scope-views';
 import { modelTick } from '~/utils/extensions/model-tick';
 import type { SignatureTarget } from '@pixelmapper/extension-api';
+import { useEngineStore } from '~/stores/engine-store';
+import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useActiveEffectSync } from '~/composables/effects/use-active-effect';
+import { removeFixturesFromEffects } from '~/utils/effects/effect-identity';
+import { isEffectEmpty } from '~/utils/effects/defaults';
 interface Props {
   selectedIds: Set<string | number>;
   fixtures: Fixture[];
@@ -57,6 +62,27 @@ const { tabChannelFilter, channelSections } = useChannelSections(activeTab, getS
 
 // Category Effects Manager reference to access the active configuration
 const effectsManager = ref<InstanceType<typeof CategoryEffectsManager> | null>(null);
+
+// ── Effect editor context ─────────────────────────────────────────────────────
+// The panel's category and edited fixtures are mirrored into the effect-editor
+// store, so `useActiveEffect` (panel tabs, canvas overlay, timeline) can read
+// them; the sync keeps the store's shown effect and element ids current (D8).
+const engineStore = useEngineStore();
+const effectEditor = useEffectEditorStore();
+watchEffect(() => {
+  effectEditor.setPanelContext(activeTab.value, activeTab.value ? getSelectedFixtures() : []);
+});
+useActiveEffectSync();
+
+/**
+ * Removes fixtures from the motion/texture effects (of one category, or all)
+ * as one undo step; used by "Stop" next to the channel reset.
+ */
+function stopEffects(fixtureIds: (string | number)[], category: ChannelCategoryKey | null, description: string) {
+  const scoped = category ? engineStore.effects.filter(e => e.category === category) : engineStore.effects;
+  const { changes } = removeFixturesFromEffects(scoped, fixtureIds);
+  if (changes.length > 0) engineStore.commitEffectChanges(changes, description);
+}
 
 onClickOutside(
   sidebarRef,
@@ -137,6 +163,7 @@ function stopAllOrSelected() {
   }
 
   commitSnapshots(snapshots, 'Stop All');
+  stopEffects(targetFixtures.map(f => f.id), null, 'Stop All Effects');
 }
 
 function resetActiveTabGroup() {
@@ -177,6 +204,7 @@ function resetActiveTabGroup() {
   }
 
   commitSnapshots(snapshots, `Reset ${activeTab.value}`);
+  stopEffects(fixtures.map(f => f.id), activeTab.value, `Reset ${activeTab.value} Effects`);
 }
 
 // ─── Category sync ────────────────────────────────────────────────────────────
@@ -272,6 +300,11 @@ const modifiedCategories = computed<Set<ChannelCategoryKey>>(() => {
       }
     }
 
+    // Motion / texture effects on this fixture.
+    for (const effect of engineStore.effects) {
+      if (!isEffectEmpty(effect) && effect.fixtureIds.includes(fixture.id)) modified.add(effect.category);
+    }
+
     if (effectEngine) {
       for (const effect of effectEngine.modifiers) {
         if (effect.targetFixtureIds?.includes(fixture.id)) {
@@ -296,16 +329,12 @@ const stopAllTooltip = computed(() => {
   return 'Stop all functions';
 });
 
-// Expose openTab so parent (index.vue) can open a specific tab programmatically
-function openTab(tabKey: string, isModifier?: boolean, effectId?: string) {
+// Expose openTab so parent (index.vue) can open a specific tab programmatically.
+// `isEffect` (a preset category with motion/texture) opens the Motion tab,
+// otherwise Steps. The effect itself follows from category + selection.
+function openTab(tabKey: string, isEffect?: boolean, _effectId?: string) {
   activeTab.value = tabKey as typeof activeTab.value;
-  if (isModifier) {
-    nextTick(() => {
-      effectsManager.value?.openModifier(effectId);
-    });
-  } else {
-    nextTick(() => effectsManager.value?.openSteps());
-  }
+  nextTick(() => effectEditor.selectTab(isEffect ? 'motion' : 'steps'));
 }
 
 defineExpose({ openTab });
@@ -365,7 +394,7 @@ defineExpose({ openTab });
         </div>
 
         <div class="flex-1 min-h-0 flex flex-col">
-          <!-- Category Effects Manager (Steps & Modifiers) -->
+          <!-- Category Effects Manager (Steps · Motion · Texture) -->
           <CategoryEffectsManager
             auto-close
             ref="effectsManager"
@@ -374,7 +403,7 @@ defineExpose({ openTab });
           />
 
           <!-- Overlay Content (Faders) -->
-          <ScrollArea v-show="!effectsManager || effectsManager.layerMode !== 'modifiers'" class="flex-1 min-h-0">
+          <ScrollArea v-show="!effectsManager || effectsManager.showsChannels" class="flex-1 min-h-0">
             <div class="p-4 space-y-4">
               <component :is="Before" />
               <FixturePropertiesChannelList

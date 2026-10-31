@@ -5,16 +5,22 @@
 //   0x14 TYPE_LAYOUT_BIN     fixtures, channels, heads (v2)
 //   0x15 TYPE_CHAN_BIN       chaser configs
 //   0x16 TYPE_MODIFIERS_BIN  modifier instances (replaces TYPE_FX_BIN)
+//   0x17 TYPE_EFFECTS_BIN    effect motion + texture layers (effect editor)
 
 use crate::distribution::{Distribution, Grouping, Mode, Scope};
+use crate::effects::{EffectDef, LayerTiming};
 use crate::engine::{ChannelEntry, EffectEngine, LayoutChannelEntry, LayoutEntry, ModifierInstance};
+use crate::motion::{Easing, Envelope, Front, MotionKind, Segment};
 use crate::signatures::Signature;
-use crate::types::{BlendMode, ChaserConfig, EffectDirection, OutputMode, SpeedConfig, SpeedMode};
+use crate::texture::{Anchor, Texture, TextureKind, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
+use crate::types::{BlendMode, ChaserConfig, EffectDirection, OutputMode, Playback, SpeedConfig, SpeedMode};
 
 /// Current version byte of the modifiers packet (distribution block, ADR A20).
 pub const MODIFIERS_BIN_VERSION: u8 = 2;
 /// Legacy version byte (direction block); still parsed and mapped.
 pub const MODIFIERS_BIN_VERSION_V1: u8 = 1;
+/// Version byte of the effects packet (0x17).
+pub const EFFECTS_BIN_VERSION: u8 = 2;
 
 // ── Cursor ───────────────────────────────────────
 
@@ -38,13 +44,38 @@ impl<'a> Cursor<'a> {
     fn u32(&mut self) -> Option<u32> { self.take::<4>().map(u32::from_le_bytes) }
     fn f32(&mut self) -> Option<f32> { self.take::<4>().map(f32::from_le_bytes) }
 
+    /// `u8 mode (0 time, 1 beat); f32 timeMs, beatValue, beatOffset`. The
+    /// former `infinite` (2) and unknown ids parse as a beat length of 0,
+    /// which is static (frozen phase, chaser shows its active step).
     fn speed(&mut self) -> Option<SpeedConfig> {
-        let mode = match self.u8()? {
-            0 => SpeedMode::Time,
-            1 => SpeedMode::Beat,
-            _ => SpeedMode::Infinite,
-        };
-        Some(SpeedConfig { mode, time_ms: self.f32()?, beat_value: self.f32()?, beat_offset: self.f32()? })
+        let id = self.u8()?;
+        let (time_ms, beat_value, beat_offset) = (self.f32()?, self.f32()?, self.f32()?);
+        Some(match id {
+            0 => SpeedConfig { mode: SpeedMode::Time, time_ms, beat_value, beat_offset },
+            1 => SpeedConfig { mode: SpeedMode::Beat, time_ms, beat_value, beat_offset },
+            _ => SpeedConfig { mode: SpeedMode::Beat, time_ms, beat_value: 0.0, beat_offset },
+        })
+    }
+
+    /// Layer timing of packet 0x17: `speed; u8 playback; f32 cycle`.
+    fn layer_timing(&mut self) -> Option<LayerTiming> {
+        Some(LayerTiming { speed: self.speed()?, playback: Playback::from_id(self.u8()?), cycle: self.f32()?.max(0.0) })
+    }
+
+    /// Fixture mask: `u16 maskBytes (0 = all); u8[] mask` (bit i = group i).
+    fn fixture_mask(&mut self) -> Option<Option<Vec<bool>>> {
+        let mask_bytes = self.u16()? as usize;
+        if mask_bytes == 0 {
+            return Some(None);
+        }
+        let mut mask = Vec::with_capacity(mask_bytes * 8);
+        for _ in 0..mask_bytes {
+            let b = self.u8()?;
+            for bit in 0..8 {
+                mask.push(b & (1 << bit) != 0);
+            }
+        }
+        Some(Some(mask))
     }
 
     /// v1 direction block, mapped onto a distribution:
@@ -105,7 +136,15 @@ impl<'a> Cursor<'a> {
         for _ in 0..steps_count {
             step_values.push(self.f32()?);
         }
-        Some(ChaserConfig { step_values, steps_count, active_edit_step, is_playing, step_duration, fade_duration })
+        // v2 (ABI 2): playback, common cycle, per-step lengths.
+        let playback = Playback::from_id(self.u8()?);
+        let cycle = self.f32()?.max(0.0);
+        let length_count = self.u8()? as usize;
+        let mut step_lengths = Vec::with_capacity(length_count);
+        for _ in 0..length_count {
+            step_lengths.push(self.f32()?);
+        }
+        Some(ChaserConfig { step_values, steps_count, active_edit_step, is_playing, step_duration, fade_duration, step_lengths, playback, cycle })
     }
 }
 
@@ -155,9 +194,13 @@ pub fn parse_layout_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     }
 }
 
-// ── Channels (0x15) ──────────────────────────────
+// ── Channels (0x15, v2) ──────────────────────────
 
-/// Parses chaser configs shared by several DMX indices.
+/// Parses chaser configs shared by several DMX indices:
+/// `u16 count; { u16 n; u16[] dmx; chaser }` with `chaser = u8 steps;
+/// u8 activeEditStep; u8 isPlaying; speed stepDuration; speed fadeDuration;
+/// f32[steps] values; u8 playback; f32 cycle; u8 lengthCount;
+/// f32[lengthCount] stepLengths` (v2 appends the last four fields).
 pub fn parse_channels_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn parse(c: &mut Cursor) -> Option<Vec<ChannelEntry>> {
         let count = c.u16()? as usize;
@@ -214,19 +257,7 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
             for _ in 0..n_types {
                 channel_types.push(c.u8()?);
             }
-            let mask_bytes = c.u16()? as usize;
-            let fixture_mask = if mask_bytes == 0 {
-                None
-            } else {
-                let mut mask = Vec::with_capacity(mask_bytes * 8);
-                for _ in 0..mask_bytes {
-                    let b = c.u8()?;
-                    for bit in 0..8 {
-                        mask.push(b & (1 << bit) != 0);
-                    }
-                }
-                Some(mask)
-            };
+            let fixture_mask = c.fixture_mask()?;
             let n_params = c.u16()? as usize;
             let mut params = Vec::with_capacity(n_params);
             for _ in 0..n_params {
@@ -246,5 +277,111 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
             n
         }
         None => -1,
+    }
+}
+
+// ── Effects (0x17) ───────────────────────────────
+
+/// Parses effects (motion + texture layers of the effect editor):
+/// `u8 version(2); u16 count; { u32 key; u8 nTypes; u8[] types;
+/// u16 maskBytes; u8[] mask; timing motion; timing texture;
+/// u16 nSegments; segment[]; u16 nTextures; texture[] }` with
+/// `timing = speed; u8 playback; f32 cycle`,
+/// `segment = f32 start, end; u8 kind; u8 front; f32 originX, originY,
+/// targetX, targetY, radius, width; f32 attack, hold, release, gap;
+/// u16 repeat; u8 easing; f32 strength; u8 order; u8 every; u16 rankCount;
+/// u16 rankEntries; { u16 fixtureIndex; u16 rank }` (ranks already folded
+/// by `every` in the host) and `texture = f32 start, end; u8 kind;
+/// u8 anchor; f32 areaX, areaY, areaW, areaH; f32[32] strength LUT;
+/// f32[8] params`. Only version 2 is accepted. See
+/// architecture/binary-protocol.md.
+pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
+    fn segment(c: &mut Cursor) -> Option<Segment> {
+        let start = c.f32()?;
+        let end = c.f32()?;
+        let kind = MotionKind::from_id(c.u8()?);
+        let front = Front::from_id(c.u8()?);
+        let origin = (c.f32()?, c.f32()?);
+        let target = (c.f32()?, c.f32()?);
+        let radius = c.f32()?;
+        let width = c.f32()?.max(0.0);
+        let envelope = Envelope { attack: c.f32()?, hold: c.f32()?, release: c.f32()?, gap: c.f32()?, repeat: (c.u16()? as u32).max(1) };
+        let easing = Easing::from_id(c.u8()?);
+        let strength = c.f32()?.clamp(0.0, 1.0);
+        // Pattern: order kind and `every` are informational (the host folds
+        // the ranks); s = rank / rankCount.
+        let _order = c.u8()?;
+        let _every = c.u8()?;
+        let rank_count = c.u16()? as u32;
+        let entries = c.u16()? as usize;
+        let mut ranks: Vec<i32> = Vec::new();
+        for _ in 0..entries {
+            let index = c.u16()? as usize;
+            let rank = c.u16()? as i32;
+            if ranks.len() <= index {
+                ranks.resize(index + 1, -1);
+            }
+            ranks[index] = rank;
+        }
+        let distribution = Segment::distribution_for(kind, origin, target, radius, ranks, rank_count);
+        Some(Segment { start, end, kind, front, origin, target, radius, width, envelope, easing, strength, distribution })
+    }
+    fn texture(c: &mut Cursor, key: u32) -> Option<Texture> {
+        let start = c.f32()?;
+        let end = c.f32()?;
+        let kind = TextureKind::from_id(c.u8()?);
+        let anchor = Anchor::from_id(c.u8()?);
+        let area = (c.f32()?, c.f32()?, c.f32()?, c.f32()?);
+        let mut strength = [0.0f32; STRENGTH_LUT_SIZE];
+        for v in strength.iter_mut() {
+            *v = c.f32()?;
+        }
+        let mut params = [0.0f32; TEXTURE_PARAM_COUNT];
+        for v in params.iter_mut() {
+            *v = c.f32()?;
+        }
+        Some(Texture { start, end, kind, anchor, area, strength, params, key })
+    }
+    fn parse(c: &mut Cursor) -> Option<Vec<EffectDef>> {
+        if c.u8()? != EFFECTS_BIN_VERSION {
+            return None;
+        }
+        let count = c.u16()? as usize;
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let key = c.u32()?;
+            let n_types = c.u8()? as usize;
+            let mut channel_types = Vec::with_capacity(n_types);
+            for _ in 0..n_types {
+                channel_types.push(c.u8()?);
+            }
+            let fixture_mask = c.fixture_mask()?;
+            let motion = c.layer_timing()?;
+            let texture_timing = c.layer_timing()?;
+            let n_segments = c.u16()? as usize;
+            let mut segments = Vec::with_capacity(n_segments);
+            for _ in 0..n_segments {
+                segments.push(segment(c)?);
+            }
+            let n_textures = c.u16()? as usize;
+            let mut textures = Vec::with_capacity(n_textures);
+            for i in 0..n_textures {
+                // Seed per texture: effect key mixed with the texture index.
+                let tex_key = key ^ (i as u32 + 1).wrapping_mul(0x9e37_79b1);
+                textures.push(texture(c, tex_key)?);
+            }
+            out.push(EffectDef { key, channel_types, fixture_mask, motion, texture: texture_timing, segments, textures });
+        }
+        Some(out)
+    }
+    let mut c = Cursor::new(data);
+    match parse(&mut c) {
+        // Trailing bytes are a format mismatch, not extra effects.
+        Some(effects) if c.pos == data.len() => {
+            let n = effects.len() as i32;
+            engine.sync_effects(effects);
+            n
+        }
+        _ => -1,
     }
 }

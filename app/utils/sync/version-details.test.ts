@@ -19,6 +19,7 @@ describe('activity labels', () => {
     ['fixture.drag', 'Move fixture'],
     ['modifier.update', 'Change effect'],
     ['SetModifiers', 'Change effects'],
+    ['SetEffect', 'Change effect'],
     ['live.addPage', 'Add live page'],
     ['engine.bpm', 'Change BPM'],
     ['SomethingNew', 'SomethingNew'],
@@ -75,6 +76,17 @@ describe('buildVersionDetailsView', () => {
       { title: 'Project settings', lines: [{ kind: 'changed', text: 'BPM: 120 → 128' }], more: 0 },
     ]);
     expect(v.activity).toEqual(['Ada · 2× Move fixture']);
+  });
+
+  it('effects (and legacy modifiers) share the Effects section', () => {
+    const effect = { id: 'e1', category: 'intensity', fixtureIds: [1, 2], motion: { items: [] }, texture: { items: [] } };
+    const v = buildVersionDetailsView(details({
+      snapshot: { id: 's2', sequenceNumber: 9, label: null, createdAt: null, data: { effects: [effect], modifiers: [] } },
+      previous: { id: 's1', sequenceNumber: 4, label: null, createdAt: null, data: { modifiers: [{ id: 'm1', name: 'Old' }] } },
+    }));
+    expect(v.sections).toEqual([
+      { title: 'Effects', lines: [{ kind: 'added', text: 'Intensity · 2 fixtures' }, { kind: 'removed', text: 'Old' }], more: 0 },
+    ]);
   });
 
   it('first version, restored from label', () => {

@@ -116,11 +116,10 @@ export function holdMs(a: ButtonAction, bpm: number): number {
   return h.mode === 'beats' ? h.beats * beatMs(bpm) : h.ms;
 }
 
-/** Length of one modifier cycle in ms (0 = frozen / infinite). */
+/** Length of one modifier cycle in ms (0 = no cycle). */
 export function cycleMs(speed: SpeedConfig, bpm: number): number {
   if (speed.mode === 'time') return Math.max(0, speed.timeMs);
-  if (speed.mode === 'beat') return Math.max(0, speed.beatValue) * beatMs(bpm);
-  return 0;
+  return Math.max(0, speed.beatValue) * beatMs(bpm);
 }
 
 /**

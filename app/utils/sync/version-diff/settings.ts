@@ -9,7 +9,7 @@ import type { SettingChange } from './types';
  */
 
 /** Top-level keys handled as entity lists (see `diffSnapshots`). */
-export const ENTITY_KEYS = ['sceneNodes', 'modifiers', 'savedPresets', 'livePages'] as const;
+export const ENTITY_KEYS = ['sceneNodes', 'effects', 'modifiers', 'savedPresets', 'livePages'] as const;
 
 /**
  * Keys never reported: `clockEpoch` is rewritten on every save and has no

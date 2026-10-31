@@ -207,7 +207,9 @@ export default defineNuxtConfig({
     redirectOptions: {
       login: '/auth/login',
       callback: '/auth/confirm',
-      exclude: ['/auth/*', '/share/*'],
+      // `/dev/*`: dev-only tool pages (e.g. the effect editor preview); they
+      // answer 404 outside `nuxt dev`, so excluding them is safe in production.
+      exclude: ['/auth/*', '/share/*', '/dev/*'],
     },
   },
   colorMode: {

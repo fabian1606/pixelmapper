@@ -12,6 +12,9 @@
  */
 export const FLOATING_OVERLAY_SELECTORS = [
   '[data-overlay-root]',
+  // Effect timeline overlay + its button (effect-timeline/EffectTimelineHost.vue):
+  // clicking them must not close the properties panel they belong to.
+  '[data-effect-timeline]',
   '[data-reka-popper-content-wrapper]',
   '[data-slot="dialog-overlay"]',
   '[data-slot="dialog-content"]',

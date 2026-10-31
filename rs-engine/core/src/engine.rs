@@ -2,20 +2,23 @@
 //
 // Render pipeline per frame (ADR §6.5):
 //   1. beat time from the piecewise BPM clock,
-//   2. base values from chasers,
-//   3. for each modifier instance in list order: collect samples for its
+//   2. base values from chasers (steps, timing per effect-editor plan §2.3),
+//   3. effects: motion mask and textures on intensity channels (effects.rs),
+//   4. for each modifier instance in list order: collect samples for its
 //      signature (scalar channels / rgb heads / pan-tilt heads), compute
 //      phase and seeds, run the plugin through `ModifierRuntime`, blend,
-//   4. write the DMX buffer with per-channel range remapping.
+//   5. write the DMX buffer with per-channel range remapping.
 // Modifiers themselves live in content plugins; the core only orchestrates.
 
 use crate::beat_clock::BeatClock;
 use crate::distribution::Distribution;
+use crate::effects::{render_effects, EffectDef, EffectsFrame};
 use crate::phase::{phase_speed, speed_phase};
 use crate::room::Room;
 use crate::runtime::{ctx, sample, FrameCtx, ModifierRuntime, NullRuntime, PluginRef, Sample};
 use crate::signatures::{from_dmx16, remap_range, rgb_read, rgb_write, to_dmx16, ColorSystem, Signature};
-use crate::types::{BlendMode, ChaserConfig, OutputMode, RenderTarget, SpeedConfig, SpeedMode};
+use crate::timing::{chaser_step_position, length_in_unit};
+use crate::types::{BlendMode, ChaserConfig, OutputMode, RenderTarget, SpeedConfig};
 
 // ── Layout input ─────────────────────────────────
 
@@ -98,7 +101,7 @@ fn fmix32(mut h: u32) -> u32 {
 }
 
 /// Stable 24-bit seed of (fixture, head, instance).
-fn sample_seed(id_hash: u32, head: usize, key: u32) -> u32 {
+pub(crate) fn sample_seed(id_hash: u32, head: usize, key: u32) -> u32 {
     fmix32(id_hash ^ (head as u32).wrapping_mul(0x9e37_79b1) ^ key.wrapping_mul(0x85eb_ca6b)) & 0x00ff_ffff
 }
 
@@ -269,6 +272,10 @@ pub struct EffectEngine {
     /// Fixture id hashes by group index.
     pub fixture_hashes: Vec<u32>,
     pub instances: Vec<ModifierInstance>,
+    /// Motion/texture effects (packet 0x17, effect editor).
+    pub effects: Vec<EffectDef>,
+    /// Beat time of the last rendered frame (frame messages, timeline playhead).
+    pub last_beat_time: f32,
     /// v1.3: bounding box of all channel positions (rebuilt on layout sync).
     pub room: Room,
     /// v1.3: meters per normalized world unit (layout packet header).
@@ -308,6 +315,8 @@ impl EffectEngine {
             heads: Vec::new(),
             fixture_hashes: Vec::new(),
             instances: Vec::new(),
+            effects: Vec::new(),
+            last_beat_time: 0.0,
             room: Room::default(),
             meters_per_unit: 0.0,
             runtime,
@@ -346,6 +355,7 @@ impl EffectEngine {
             0x14 => crate::bin_protocol::parse_layout_bin(self, data),
             0x15 => crate::bin_protocol::parse_channels_bin(self, data),
             0x16 => crate::bin_protocol::parse_modifiers_bin(self, data),
+            0x17 => crate::bin_protocol::parse_effects_bin(self, data),
             _ => -1,
         }
     }
@@ -439,6 +449,16 @@ impl EffectEngine {
         self.instances = prepared;
     }
 
+    /// Replaces the effect list (packet 0x17).
+    pub fn sync_effects(&mut self, effects: Vec<EffectDef>) {
+        self.effects = effects;
+    }
+
+    /// Beat time at `time_ms` (ms since the clock epoch).
+    pub fn beat_time(&self, time_ms: f32) -> f32 {
+        self.clock.beat_time(time_ms)
+    }
+
     /// Re-enables disabled instances (e.g. after plugins were (re)loaded).
     pub fn retry_disabled(&mut self) {
         for i in 0..self.instances.len() {
@@ -452,38 +472,24 @@ impl EffectEngine {
 
     // ── Render helpers ───────────────────────────
 
-    fn resolve_speed_to_ms(speed: &SpeedConfig, bpm: f32) -> f32 {
-        match speed.mode {
-            SpeedMode::Infinite => f32::INFINITY,
-            SpeedMode::Time => speed.time_ms,
-            SpeedMode::Beat => (60000.0 / bpm) * speed.beat_value,
-        }
-    }
-
-    /// Chaser value of a target at `time_ms`.
-    fn chaser_value(chaser: &ChaserConfig, time_ms: f32, bpm: f32) -> f32 {
+    /// Chaser value of a target (effect-editor plan §2.3): the step at the
+    /// layer clock (beat time + offset, or ms) with per-step lengths,
+    /// playback and the common cycle. A step fades in from the previous step
+    /// (in play order) over the fade duration, as before; a single step, a
+    /// stopped chaser or a section without length is static.
+    pub fn chaser_value(chaser: &ChaserConfig, time_ms: f32, beat_time: f32, bpm: f32) -> f32 {
         let step = |i: usize| *chaser.step_values.get(i).unwrap_or(&0.0);
         let active = chaser.active_edit_step.min(chaser.step_values.len().saturating_sub(1));
         if !chaser.is_playing || chaser.steps_count <= 1 {
             return step(active);
         }
-        let step_ms = Self::resolve_speed_to_ms(&chaser.step_duration, bpm);
-        let fade_ms = Self::resolve_speed_to_ms(&chaser.fade_duration, bpm);
-        if step_ms.is_infinite() {
+        let Some(pos) = chaser_step_position(chaser, beat_time, time_ms) else {
             return step(active);
-        }
-        let offset_ms = if chaser.step_duration.mode == SpeedMode::Beat {
-            chaser.step_duration.beat_offset * 60000.0 / bpm
-        } else {
-            0.0
         };
-        let cycle = step_ms * chaser.steps_count as f32;
-        let t = (time_ms + offset_ms).max(0.0) % cycle;
-        let current = (t / step_ms).floor() as usize;
-        let next = (current + 1) % chaser.steps_count;
-        let in_step = t % step_ms;
-        let factor = if fade_ms > 0.0 && in_step < fade_ms { in_step / fade_ms } else { 1.0 };
-        step(current) + (step(next) - step(current)) * factor
+        // Fade length in the step unit (beats or ms).
+        let fade = length_in_unit(&chaser.fade_duration, chaser.step_duration.mode, bpm).max(0.0);
+        let factor = if fade > 0.0 && pos.in_step < fade { pos.in_step / fade } else { 1.0 };
+        step(pos.prev) + (step(pos.index) - step(pos.prev)) * factor
     }
 
     /// Normalized value of a (coarse, fine) pair in `buf`.
@@ -639,19 +645,27 @@ impl EffectEngine {
         // 1. Base values from chasers.
         for t in &self.targets {
             if t.dmx_index >= self.render_buffer.len() { continue; }
-            let v = t.chaser_config.as_ref().map(|c| Self::chaser_value(c, time_ms, bpm)).unwrap_or(0.0).clamp(0.0, 255.0);
+            let v = t.chaser_config.as_ref().map(|c| Self::chaser_value(c, time_ms, beat_time, bpm)).unwrap_or(0.0).clamp(0.0, 255.0);
             self.base_buffer[t.dmx_index] = v;
             self.render_buffer[t.dmx_index] = v;
         }
+        self.last_beat_time = beat_time;
 
-        // 2. Modifiers in list order.
+        // 2. Effects: motion mask and textures; the result is the modifiers' base.
+        if !self.effects.is_empty() {
+            let frame = EffectsFrame { targets: &self.targets, fixture_hashes: &self.fixture_hashes, beat_time, time_ms };
+            render_effects(&self.effects, &frame, &mut self.render_buffer, sample_seed);
+            self.base_buffer.copy_from_slice(&self.render_buffer);
+        }
+
+        // 3. Modifiers in list order.
         for idx in 0..self.instances.len() {
             if !self.instances[idx].disabled {
                 self.render_instance(idx, time_ms, beat_time, bpm);
             }
         }
 
-        // 3. DMX output with per-channel range remap.
+        // 4. DMX output with per-channel range remap.
         for t in &self.targets {
             if t.dmx_index >= self.dmx_buffer.len() { continue; }
             self.dmx_buffer[t.dmx_index] = remap_range(self.render_buffer[t.dmx_index], t.range_min, t.range_max) as u8;

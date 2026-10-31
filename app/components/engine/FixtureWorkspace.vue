@@ -8,17 +8,10 @@ import FixtureEditor from './FixtureEditor.vue';
 import DeleteConfirmDialog from './DeleteConfirmDialog.vue';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { useHistory } from './composables/use-history';
-import { Button } from '@/components/ui/button';
 import { useGlobalContextMenu, type ContextMenuItemOption } from '~/composables/useGlobalContextMenu';
-import {
-  Trash2,
-  AlignHorizontalDistributeCenter,
-  AlignVerticalDistributeCenter,
-  AlignCenterHorizontal,
-  AlignCenterVertical,
-  LayoutGrid,
-  Lightbulb,
-} from 'lucide-vue-next';
+import CanvasToolbar from './canvas-tools/CanvasToolbar.vue';
+import { useCanvasEffectActions } from './canvas-tools/use-canvas-effect-actions';
+import { Trash2, Lightbulb } from 'lucide-vue-next';
 
 const engineStore = useEngineStore();
 const { sceneNodes, selectedIds, flatFixtures } = storeToRefs(engineStore);
@@ -33,11 +26,13 @@ const {
 } = useWorkspaceOperations(sceneNodes, selectedIds, flatFixtures);
 
 const { selectedPresetId, getUnsavedChanges } = usePresets();
+// One-shot toolbar tools of the effect editor (Noise: added over the whole section).
+const { handleOneShotTool } = useCanvasEffectActions();
 const history = useHistory();
 
 const hasUnsavedChanges = computed(() => {
   history.version.value; // Force reactivity hook based on undo/redo command execution
-  return getUnsavedChanges(flatFixtures.value, engine.modifiers, sceneNodes.value).length > 0;
+  return getUnsavedChanges(flatFixtures.value, engineStore.effects, sceneNodes.value).length > 0;
 });
 
 const hasSelectedGroup = computed(() => {
@@ -208,29 +203,12 @@ defineExpose({
 <template>
   <div class="flex-1 relative">
     
-    <!-- Alignment Toolbar -->
-    <div
-      v-if="selectedIds.size > 1"
-      class="absolute top-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 p-1 rounded-md bg-background/80 backdrop-blur border border-border shadow-sm"
-    >
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Align Center X" @click="handleAlign('center-x')">
-        <AlignCenterVertical class="size-4" />
-      </Button>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Align Center Y" @click="handleAlign('center-y')">
-        <AlignCenterHorizontal class="size-4" />
-      </Button>
-      <div class="w-px h-4 bg-border mx-1"></div>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Distribute Horizontally" @click="handleAlign('distribute-x')">
-        <AlignHorizontalDistributeCenter class="size-4" />
-      </Button>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Distribute Vertically" @click="handleAlign('distribute-y')">
-        <AlignVerticalDistributeCenter class="size-4" />
-      </Button>
-      <div class="w-px h-4 bg-border mx-1"></div>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Smart Grid" @click="handleAlign('smart-grid')">
-        <LayoutGrid class="size-4" />
-      </Button>
-    </div>
+    <!-- Canvas toolbar (plan §4.3, 4A): tab tools while the panel shows a category, alignment tools otherwise -->
+    <CanvasToolbar
+      :selection-count="selectedIds.size"
+      @align="handleAlign"
+      @one-shot="handleOneShotTool"
+    />
 
     <FixtureEditor
       ref="fixtureEditor"

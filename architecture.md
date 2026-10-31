@@ -40,7 +40,7 @@ pixelmapper/
 │   │   ├── plugin-host/           # ParamForm (param schema → pm.* inputs), previews, iframe panels
 │   │   └── ui/                    # shadcn-vue primitives (not replaceable)
 │   ├── composables/extensions/    # provideScope/useScope, useExtensionContext, useReplaceable, useLiveValue, onFrame
-│   ├── pages/                     # projects, editor, connections, extensions, dev/slots (slot catalog)
+│   ├── pages/                     # projects, editor, connections, extensions, dev/slots (slot catalog), dev/effect-editor (editor preview)
 │   ├── plugins/                   # 00 extension host · 01 content plugins · 02 connectors · 03 bundle loader
 │   ├── stores/                    # Pinia (engine-store = render loop & project state, connections, controllers, live)
 │   └── utils/
@@ -100,6 +100,7 @@ pixelmapper/
 - `bun run build:plugins` / `bun run build:extensions` — compile built-in content plugins / build catalog extension bundles into `public/extensions/`.
 - `bun run mcp` — `pixelmapper-mcp` stdio MCP server for Claude Code / Claude Desktop (`bun run mcp token` prints the pairing token); see [packages/mcp-bridge/README.md](packages/mcp-bridge/README.md).
 - `bun run docs:ai` — regenerate `docs/ai/` (extension-API and plugin-SDK declarations, `index.json` incl. the operation catalog). The dev page `/dev/slots` lists every slot rendered in the session.
+- Dev page `/dev/effect-editor` (dev only, no login): the real project editor (`components/engine/ProjectEditor.vue`) on a seeded local project with 12 RGB+dimmer pars in two rows (`utils/dev/effect-editor-seed.ts`); persists in IndexedDB like any local project, `?reset` re-seeds. `/dev/*` is excluded from the Supabase login redirect (the pages answer 404 outside `nuxt dev`).
 
 ## Documentation Map
 
@@ -117,6 +118,7 @@ pixelmapper/
 - **Decisions:** [ADR 0004 — Offline-First Projects](architecture/adr/0004-offline-first.md) (local-first store, outbox, rebase + 3-way merge, optional account on desktop); package notes in [architecture/offline/](architecture/offline/) (`wp-p0`, `wp-merge`, `wp-store`, `wp-server`, `wp-tauri`, `wp-records`, `wp-sync`, `wp-account`)
 - [Engine & Render Loop](architecture/engine.md) *(describes the pre-migration effect pipeline until plan P3.17)*
 - [Binary Protocol](architecture/binary-protocol.md)
+- **Work plan:** [Effect editor implementation plan](architecture/effect-editor-implementation-plan.md) — Steps · Motion · Texture layers, timeline overlay, chaser v2 and effects packet 0x17 (draft)
 - **Work plan:** [Modifier UX implementation plan](architecture/modifier-ux-implementation-plan.md) — curve component, shared Distribution, recipes, Wave/Noise/Pattern/Color Shift redesign
 - **Work plan:** [Art-Net 4 & RDM implementation plan](architecture/artnet-rdm-implementation-plan.md) — Pixelmapper Node, RDM discovery/patch of XBAR500 tubes (v1 = M6: device list, add, addressing, sync, status badge — [connectors.md › RDM devices](architecture/connectors.md#rdm-devices-plan-m6-v1)); M7: node configuration in the node card, tube firmware updates (batch per node, per tube), RDM section in the fixture inspector — [connectors.md › Node configuration](architecture/connectors.md#node-configuration-plan-m73-d8), [› Tube firmware update](architecture/connectors.md#tube-firmware-update-plan-m74-d17), [› Inspector RDM section](architecture/connectors.md#inspector-rdm-section-plan-m72-d18); bridge `pmnet-bridge serve` in the browser and built into the desktop app (same Rust core, Tauri IPC instead of WebSocket), started on demand only; bridge contract (1.0.0 candidate, authoritative in `pixelmapper-hardware` `protocol/bridge-ws.md`, mirrored here and in `extensions/connector-artnet/bridge/`): [bridge WebSocket protocol](architecture/artnet-bridge-ws-protocol.md)
 - [Modifier design principles](architecture/guides/modifier-design-principles.md) — what every modifier must satisfy (for people and automated agents)
@@ -136,7 +138,11 @@ pixelmapper/
 
 | Term | Meaning |
 |---|---|
-| **Modifier** | A content plugin that changes channel values over time/space (`ModifierInstance` in code; formerly `Effect`). |
+| **Effect** | What the user programs for one channel category on a fixture set: three layers Steps · Motion · Texture (`Effect` in `app/utils/effects/types.ts`). Keyed by `(category, fixture set)`; a fixture belongs to at most one effect per category. Steps live on the channels (`ChannelChaserConfig`), motion and texture on the `Effect`. Project state `engineStore.effects`, edited with `SetEffect`, engine packet 0x17. Phase 5 data: step gradients `Effect.gradients` (pure edits `effects/gradient.ts`, baked into the step values by `effects/gradient-bake.ts` from `engineStore.bakeEffectGradients`, the one bake point), pattern order `MotionSegment.pattern` (ranks resolved and folded in `effects/pattern.ts`), spot `width`, texture `area` and sparkle/strobe params. Canvas (`components/engine/canvas-tools/`): Gradient tool + ribbon overlay (Steps), Pattern tool, numbers and Reassign session (Motion), spot width handle, texture areas; edits that change baked step values commit through `composables/effects/use-baked-effect-edit.ts` (SetEffect + channel snapshot as one undo step). Plan: [effect-editor-implementation-plan.md](architecture/effect-editor-implementation-plan.md). |
+| **Layer** | One of `steps`, `motion`, `texture` (`EffectLayer`), each with its own `LayerTiming` (today's `SpeedConfig` + playback loop / pingpong / once-hold) and editor tab. Layers with the same unit restart together (`ChannelChaserConfig.cycle`). |
+| **Motion segment** | Element of the motion layer (`MotionSegment`): a travel / expand / rotate / pattern movement with an envelope over `start..end` of the section; it masks the intensity channels (gap = no light, empty layer = full light). |
+| **Texture** | Element of the texture layer (`Texture`, first kind: native noise) that modulates the masked values over its `start..end` with a strength curve. |
+| **Modifier** | A content plugin that changes channel values over time/space (`ModifierInstance`). Engine concept only since the effect editor (plan D2): out of the UI, old live modifiers are dropped on load, agent mutation ops are parked (D3). Phase 1 removed the modifier UI (modifier list and cards, Distribution section and canvas overlays, add/new-modifier and plugin-library dialogs, recipe bar/thumbnails, pinned modifiers incl. the snapshot field `pinnedModifiers`, and the `modifiers:*` extension slots); the plugin runtime, `TYPE_MODIFIERS_BIN`, `effectEngine.modifiers` and the operations layer remain. |
 | **Signature** | The typed value tuple a modifier reads/writes: `scalar`, `rgb`, `panTilt`. Mapped to DMX channels by the core. |
 | **Extension** | Trusted, installable feature package (Nuxt layer / ES bundle). |
 | **Content plugin** | Sandboxed AssemblyScript/WASM package identified by content hash. |
@@ -152,13 +158,13 @@ pixelmapper/
 | **Profile / Motion** | Curves of Wave and Color Shift: what is lit over the distance / where it is during one pass. |
 | **Curve shape** | Programmatic curve generator with args (each arg is a handle in `pm.curve`); extensions can contribute more. |
 | **Composite editor** | One `pm.*` input bound to several params (e.g. the hue strip binds hue shift + range). |
-| **Canvas hint** | `ui: { canvas: 'point' \| 'radius' }` on a param: a draggable dot (point param) or ring (number param around an anchor point) on the 2D canvas for the selected modifier, in any distribution mode (`canvas-hints/ModifierCanvasHandles.vue`; guide: authoring-content-plugins.md "Canvas handles"). |
+| **Canvas hint** | `ui: { canvas: 'point' \| 'radius' }` on a param: a draggable dot (point param) or ring (number param around an anchor point) on the 2D canvas for the selected modifier, in any distribution mode (geometry in `canvas-hints/canvas-hint-geometry.ts`; the modifier handles component was removed with the modifier UI in effect-editor Phase 1, D2; guide: authoring-content-plugins.md "Canvas handles"). |
 | **Endless strip** | Animated preview of a modifier on "infinitely many pixels", independent of the fixture count. |
 
 
 ## Presets, Variants & Groups
 
-- **Presets** are snapshots of programmed channel values and modifier instances for a set of fixtures, grouped into `PresetCategory` (color, movement, …) for display.
+- **Presets** are snapshots of programmed channel values (incl. the steps' chaser timing) and effects for a set of fixtures, grouped into `PresetCategory` (color, movement, …) for display. A row with `effect` holds the motion + texture snapshot of one effect (`channels: []`, targets = the row's `fixtureIds`); applying a preset gives those fixtures that effect and takes them out of other effects of the category (`preset-effects.ts`). "One pass" of a preset in live mode = its longest effect or steps section (`preset-pass.ts`).
 - **Preset variants** depend on a `basePresetId` and store only their *differences* (overrides). Applying a variant merges the base state with the overrides at apply time, so base edits propagate to all variants. Diffing and merging are pure functions.
 - **Groups** (`SceneNode`s) organize fixtures hierarchically for selection and for applying modifiers to many fixtures at once.
 

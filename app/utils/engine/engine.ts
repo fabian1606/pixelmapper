@@ -12,6 +12,9 @@ import type { ModifierInstance } from './types';
 import type { SignatureFrame } from '~/utils/extensions/live-hub';
 import { ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
 
+/** Effects packet type (= `TYPE_EFFECTS_BIN` in binary-encoder.ts; kept local to avoid importing the encoder here). */
+const EFFECTS_PACKET_TYPE = 0x17;
+
 /** Events reported by the worker's plugin bridge. */
 export type PluginEvent =
   | { type: 'plugin-error'; instance: number; hash: string; message: string; reason: string }
@@ -29,12 +32,18 @@ export class EffectEngine {
   public dmxBuffer: Uint8Array = new Uint8Array(512);
   /** Wall-clock time (ms) of the latest frame; 0 before the first one. */
   public lastFrameAt = 0;
+  /** Engine clock of the latest frame: ms since the clock epoch and beat time. */
+  public lastElapsedMs = 0;
+  public lastBeatTime = 0;
 
   /** Resolves when the (first) worker WASM engine is ready. */
   public readonly ready: Promise<void>;
 
-  /** Called for every rendered frame (engine store). */
-  public onFrame: ((dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => void) | null = null;
+  /**
+   * Called for every rendered frame (engine store). `beatTime` is the
+   * engine's beat time of the frame (effect timeline playhead, plan §4.4).
+   */
+  public onFrame: ((dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame, beatTime?: number) => void) | null = null;
 
   /** Called for plugin errors/logs from the worker. */
   public onPluginEvent: ((event: PluginEvent) => void) | null = null;
@@ -92,7 +101,7 @@ export class EffectEngine {
   private spawn(): void {
     const worker = new Worker(new URL('./engine-worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = (e: MessageEvent) => {
-      const m = e.data as { type: string; dmx?: Uint8Array; elapsedMs?: number; signatures?: SignatureFrame };
+      const m = e.data as { type: string; dmx?: Uint8Array; elapsedMs?: number; beatTime?: number; signatures?: SignatureFrame };
       if (m.type === 'ready') {
         this.readyResolve();
         this.watchdog?.beat();
@@ -101,7 +110,9 @@ export class EffectEngine {
         this.watchdog?.beat();
         this.dmxBuffer = m.dmx;
         this.lastFrameAt = Date.now();
-        this.onFrame?.(m.dmx, m.elapsedMs, m.signatures);
+        this.lastElapsedMs = m.elapsedMs;
+        this.lastBeatTime = m.beatTime ?? 0;
+        this.onFrame?.(m.dmx, m.elapsedMs, m.signatures, m.beatTime);
       }
       else if (m.type === 'canvas.captured') {
         this.settleCapture(e.data as { requestId: number; png?: ArrayBuffer; error?: string });
@@ -184,6 +195,14 @@ export class EffectEngine {
     this.packets.set(packetType, data.slice());
     this.postPacket(packetType, data);
     return 0;
+  }
+
+  /**
+   * Sends the effects packet (`buildEffectsBin`, framed; the 5-byte header is
+   * stripped here). Cached and replayed after a respawn like every packet.
+   */
+  public syncEffects(packet: Uint8Array): number {
+    return this.dispatch(EFFECTS_PACKET_TYPE, packet.subarray(5));
   }
 
   public postBpm(bpm: number): void {

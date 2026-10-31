@@ -45,10 +45,17 @@ impl WasmEngine {
     }
 
     /// Dispatches a binary packet payload (0x14 layout, 0x15 channels,
-    /// 0x16 modifiers). Returns the item count, or -1 on error.
+    /// 0x16 modifiers, 0x17 effects). Returns the item count, or -1 on error.
     #[wasm_bindgen]
     pub fn dispatch(&mut self, packet_type: u8, data: &[u8]) -> i32 {
         self.engine.dispatch_bin(packet_type, data)
+    }
+
+    /// Beat time at `time_ms` since the clock epoch (ABI 2: frame messages
+    /// carry it for the effect timeline's playhead).
+    #[wasm_bindgen]
+    pub fn beat_time(&self, time_ms: f32) -> f32 {
+        self.engine.beat_time(time_ms)
     }
 
     /// Re-prepares disabled modifier instances (after plugins were loaded).

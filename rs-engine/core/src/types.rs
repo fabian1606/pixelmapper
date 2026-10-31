@@ -50,14 +50,37 @@ impl OutputMode {
     }
 }
 
+/// Unit of a layer's length (`infinite` was removed with ABI 2; the wire id
+/// 2 is parsed as a beat length of 0 = static, see `bin_protocol.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpeedMode {
     #[serde(rename = "time")]
     Time,
     #[serde(rename = "beat")]
     Beat,
-    #[serde(rename = "infinite")]
-    Infinite,
+}
+
+/// How a layer repeats after one section (effect-editor plan §2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Playback {
+    #[default]
+    #[serde(rename = "loop")]
+    Loop,
+    #[serde(rename = "pingpong")]
+    PingPong,
+    #[serde(rename = "once-hold")]
+    OnceHold,
+}
+
+impl Playback {
+    /// Wire id → playback (0 loop, 1 pingpong, 2 once-hold; unknown → loop).
+    pub fn from_id(id: u8) -> Self {
+        match id {
+            1 => Playback::PingPong,
+            2 => Playback::OnceHold,
+            _ => Playback::Loop,
+        }
+    }
 }
 
 /// Speed of a chaser step or modifier cycle.
@@ -87,6 +110,17 @@ pub struct ChaserConfig {
     pub step_duration: SpeedConfig,
     #[serde(rename = "fadeDuration")]
     pub fade_duration: SpeedConfig,
+    /// v2: own length per step in `step_duration`'s unit (missing entries =
+    /// `step_duration`'s length).
+    #[serde(rename = "stepLengths", default)]
+    pub step_lengths: Vec<f32>,
+    /// v2: how the steps repeat.
+    #[serde(default)]
+    pub playback: Playback,
+    /// v2: common restart length of the owning effect in `step_duration`'s
+    /// unit (0 = none).
+    #[serde(default)]
+    pub cycle: f32,
 }
 
 /// One DMX channel slot known to the engine (from the layout packet).

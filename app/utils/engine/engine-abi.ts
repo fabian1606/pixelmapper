@@ -12,11 +12,13 @@
  * `rs-engine/core/src/lib.rs` (checked by `engine-abi.test.ts`). Bump both
  * on every incompatible change to the `WasmEngine` API or a packet format.
  */
-export const ENGINE_ABI_VERSION = 1;
+export const ENGINE_ABI_VERSION = 3;
+// 2: chaser packet 0x15 v2, effects packet 0x17 (TYPE_EFFECTS_BIN), `WasmEngine.beat_time`.
+// 3: effects packet 0x17 v2 (spot width, pattern rank count, texture area).
 
 /** `WasmEngine` methods the worker and previews call. */
 export const REQUIRED_ENGINE_METHODS = [
-  'set_bpm_at', 'reset_clock', 'render', 'dispatch', 'retry_disabled',
+  'set_bpm_at', 'reset_clock', 'render', 'dispatch', 'retry_disabled', 'beat_time',
   'read_signatures', 'read_head_signatures', 'get_dmx_view',
 ] as const;
 

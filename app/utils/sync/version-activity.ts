@@ -33,6 +33,7 @@ export const COMMAND_LABELS: Readonly<Record<string, string>> = {
   SetExtensionData: 'Change extension data',
   'color.override': 'Override color',
   // Effects
+  SetEffect: 'Change effect',
   SetModifiers: 'Change effects',
   'modifier.update': 'Change effect',
   'modifier.sync': 'Sync effects',

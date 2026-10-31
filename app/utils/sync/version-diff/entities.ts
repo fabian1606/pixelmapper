@@ -1,16 +1,34 @@
 import { deepEqual, isPlainObject } from '~/utils/sync/merge/values';
 import { type Entity, type EntitySpec, humanize } from './compare';
 import type { DiffOptions } from './types';
+import { effectDisplayName } from '~/utils/sync/effect-label';
 
 /**
- * Comparison specs of the flat entity lists of a snapshot: modifiers
- * (effects), saved presets and live pages.
+ * Comparison specs of the flat entity lists of a snapshot: effects, legacy
+ * modifiers, saved presets and live pages.
  */
 
 /** Name field as a string. */
 const nameOf = (e: Entity) => (typeof e.name === 'string' ? e.name : undefined);
 
-// ── Modifiers ────────────────────────────────────────────────────────────────
+// ── Effects ──────────────────────────────────────────────────────────────────
+
+/**
+ * Effect spec (`ProjectSnapshot.effects`). Effects have no name; they are
+ * shown as "Intensity · 3 fixtures". Layers are reported as a whole.
+ */
+export const EFFECT_SPEC: EntitySpec = {
+  name: e => effectDisplayName(e),
+  fields: {
+    category: 'category',
+    fixtureIds: 'fixtures',
+    motion: 'motion',
+    texture: 'texture',
+  },
+  ignore: ['id'],
+};
+
+// ── Modifiers (legacy) ────────────────────────────────────────────────────────────
 
 /** Changed plugin params, one label per param key ("color", "wave shape"). */
 function paramLabels(prev: Entity, next: Entity): string[] {

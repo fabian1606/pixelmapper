@@ -5,10 +5,11 @@ import type { MotionRange } from './core/motion-range'
 import { Beam } from './core/beam'
 import type { Preset } from './preset-types'
 import type { ModifierInstance } from './types'
-import type { PinnedModifier } from '~/stores/pinned-modifiers-store'
 import type { LivePage, MovingHeadPosition } from '~/utils/live/types'
 import { reactive } from 'vue'
-import { cloneModifiers, dedupeModifierIds } from './modifiers'
+import type { Effect } from '~/utils/effects/types'
+import { cloneEffects } from '~/utils/effects/defaults'
+import { dedupeEffects } from '~/utils/effects/effect-list'
 import { cloneJson, rebuildKindFixture } from '~/utils/kinds/kind-host'
 import type { ProjectRequirement } from '~/utils/extensions/requires'
 import { migrateModifiersDeep } from '~/utils/persistence/migrations/v3-distribution'
@@ -104,7 +105,6 @@ export interface ProjectSnapshot {
   schemaVersion: number
   sceneNodes: SerializedNode[]
   savedPresets: Preset[]
-  pinnedModifiers: PinnedModifier[]
   globalBases: Record<string, number>
   modifiers: ModifierInstance[]
   livePages?: LivePage[]
@@ -127,6 +127,11 @@ export interface ProjectSnapshot {
   requires?: ProjectRequirement[]
   /** Project-level namespaced extension data (ADR §5.8). */
   extensionData?: Record<string, Record<string, unknown>>
+  /**
+   * Motion + texture per category and fixture set (effect-editor plan §2.1).
+   * Absent in snapshots written before the effect editor.
+   */
+  effects?: Effect[]
 }
 
 // ─── Serialization ────────────────────────────────────────────────────────────
@@ -196,11 +201,10 @@ export function serializeNode(node: SceneNode): SerializedNode {
 export function serializeProject(
   sceneNodes: SceneNode[],
   savedPresets: Preset[],
-  pinnedModifiers: PinnedModifier[],
   globalBases: Record<string, number>,
   modifiers: ModifierInstance[],
   livePages: LivePage[] = [],
-  liveControllers: string[] = [],
+  liveControllers: import('~/utils/live/types').LiveControllerInstance[] = [],
   selectedPresetId: string | null = null,
   globalBpm: number = 120,
   clockEpoch: number = Date.now(),
@@ -208,12 +212,12 @@ export function serializeProject(
   savedPositions: MovingHeadPosition[] = [],
   requires: ProjectRequirement[] = [],
   extensionData: Record<string, Record<string, unknown>> | undefined = undefined,
+  effects: readonly Effect[] = [],
 ): ProjectSnapshot {
   return {
     schemaVersion: SCHEMA_VERSION,
     sceneNodes: sceneNodes.map(serializeNode),
     savedPresets: JSON.parse(JSON.stringify(savedPresets)),
-    pinnedModifiers: JSON.parse(JSON.stringify(pinnedModifiers)),
     globalBases: { ...globalBases },
     modifiers: JSON.parse(JSON.stringify(modifiers)),
     livePages: JSON.parse(JSON.stringify(livePages)),
@@ -225,6 +229,7 @@ export function serializeProject(
     activeSectionMembers,
     requires: requires.map(r => ({ ...r })),
     extensionData: extensionData ? cloneJson(extensionData) : undefined,
+    effects: cloneEffects(effects),
   }
 }
 
@@ -317,25 +322,27 @@ function deserializeNode(data: SerializedNode, parent: FixtureGroup | null = nul
 
 /**
  * Brings a snapshot to `SCHEMA_VERSION`: v2 → v3 migrates every modifier
- * instance (live list, presets, pinned modifiers), and former built-in
- * hashes are redirected. Throws `IncompatibleProjectError` for other versions.
+ * instance (live list, presets), and former built-in hashes are redirected.
+ * The legacy `pinnedModifiers` field (pinned-modifier UI, removed with the
+ * modifier UI in effect-editor Phase 1, D2) is dropped. Throws
+ * `IncompatibleProjectError` for other versions.
  */
 export function migrateSnapshot(snapshot: ProjectSnapshot): ProjectSnapshot {
   if (snapshot?.schemaVersion !== SCHEMA_VERSION && snapshot?.schemaVersion !== 2) throw new IncompatibleProjectError(snapshot?.schemaVersion)
+  // Legacy pinned modifiers are discarded (no UI uses them any more).
+  const { pinnedModifiers: _legacyPinned, ...rest } = snapshot as ProjectSnapshot & { pinnedModifiers?: unknown }
   // Deep and idempotent: also redirects former built-in hashes in v3 snapshots (plan M6.5).
   return {
-    ...snapshot,
+    ...rest,
     schemaVersion: SCHEMA_VERSION,
     modifiers: migrateModifiersDeep(snapshot.modifiers ?? []),
     savedPresets: migrateModifiersDeep(snapshot.savedPresets ?? []),
-    pinnedModifiers: migrateModifiersDeep(snapshot.pinnedModifiers ?? []),
   }
 }
 
 export function deserializeProject(snapshot: ProjectSnapshot): {
   sceneNodes: SceneNode[]
   savedPresets: Preset[]
-  pinnedModifiers: PinnedModifier[]
   globalBases: Record<string, number>
   modifiers: ModifierInstance[]
   livePages: LivePage[]
@@ -346,16 +353,18 @@ export function deserializeProject(snapshot: ProjectSnapshot): {
   savedPositions: MovingHeadPosition[]
   requires: ProjectRequirement[]
   extensionData: Record<string, Record<string, unknown>> | undefined
+  effects: Effect[]
 } {
   snapshot = migrateSnapshot(snapshot)
-  // Load-time repair: a live list where instances share an id (older preset
-  // applies reused snapshot ids) gets fresh ids for the later occurrences.
-  const modifiers = cloneModifiers(snapshot.modifiers ?? [])
-  dedupeModifierIds(modifiers)
+  // Old live modifiers are dropped on load (effect-editor plan D10): the
+  // effect editor replaces them, no migration. Duplicate effect ids (two
+  // clients creating the same id is impossible, but a broken merge is not)
+  // keep the first occurrence.
+  const modifiers: ModifierInstance[] = []
+  const effects = dedupeEffects(cloneEffects(snapshot.effects ?? []))
   return {
     sceneNodes: snapshot.sceneNodes.map(n => deserializeNode(n, null)),
     savedPresets: JSON.parse(JSON.stringify(snapshot.savedPresets)),
-    pinnedModifiers: JSON.parse(JSON.stringify(snapshot.pinnedModifiers)),
     // Dimmers always start off; ignore any persisted DIMMER base from older projects.
     globalBases: { ...snapshot.globalBases, DIMMER: 0 },
     modifiers,
@@ -367,5 +376,6 @@ export function deserializeProject(snapshot: ProjectSnapshot): {
     savedPositions: JSON.parse(JSON.stringify(snapshot.savedPositions ?? [])),
     requires: (snapshot.requires ?? []).map(r => ({ ...r })),
     extensionData: snapshot.extensionData ? cloneJson(snapshot.extensionData) : undefined,
+    effects,
   }
 }

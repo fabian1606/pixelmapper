@@ -1,0 +1,176 @@
+/**
+ * Pure drag math of the effect timeline (design rules 23–27, plan Phase 4).
+ *
+ * A drag is computed from its start snapshot on every pointer move: the
+ * pointer's axis delta is applied to the dragged edge(s) as they were drawn
+ * at the start, snapped (1/16-beat grid + element edges, Alt disables) and
+ * converted back to layer progress through the original pass the drag began
+ * on. The result is an edit of the effect (motion/texture) or a chaser patch
+ * factory (steps); the caller previews it and commits it once on release
+ * (rule 30). Edits are functions of the base effect because the first edit
+ * of a sub-selection runs on a split-off copy (same element ids).
+ */
+import type { ChannelChaserConfig } from '~/utils/engine/types';
+import { moveElement, resizeElement } from '~/utils/effects/effect-edits';
+import type { ItemLayer } from '~/utils/effects/effect-edits';
+import { dragStepBoundary, resizeStep } from '~/utils/effects/step-edits';
+import type { ChaserPatch } from '~/utils/effects/step-edits';
+import { axisToProgress, progressToAxis, snap } from '~/utils/effects/timeline-layout';
+import type { LayerPass, SnapTarget, TimelineLayer, TimelineLayout } from '~/utils/effects/timeline-layout';
+import { chaserStepLengths, stepStarts } from '~/utils/effects/timing';
+import { gridStep } from '~/utils/effects/timeline-units';
+import type { Effect, EffectLayer } from '~/utils/effects/types';
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+/** What is being dragged. */
+export type DragTarget =
+  /** Body of a motion segment or texture (rule 23). */
+  | { kind: 'move'; layer: ItemLayer; id: string }
+  /** Start or end edge of a motion segment or texture (rule 23). */
+  | { kind: 'edge'; layer: ItemLayer; id: string; edge: 'start' | 'end' }
+  /** Shared boundary between step `boundary − 1` and step `boundary` (rule 25). */
+  | { kind: 'step-boundary'; boundary: number }
+  /** End of the last step: changes its length and the section (D6). */
+  | { kind: 'step-end'; index: number };
+
+/** Snapshot taken when the drag starts. */
+export interface DragStart {
+  target: DragTarget;
+  /** Layout at drag start (positions are converted through it). */
+  layout: TimelineLayout;
+  /** Original pass the drag started on. */
+  pass: LayerPass;
+  /** Pointer axis position at drag start. */
+  axis0: number;
+  /** Effect at drag start (motion/texture drags). */
+  effect: Effect;
+  /** Representative steps chaser at drag start (steps drags). */
+  steps: ChannelChaserConfig | null;
+}
+
+/** One pointer frame of a drag. */
+export interface DragFrame {
+  /** Pointer axis position (unclamped). */
+  axis: number;
+  /** Alt held: no snapping (rule 27). */
+  altKey: boolean;
+  /** Snap distance in axis units. */
+  threshold: number;
+  /** Display row under the pointer (moves only). */
+  row?: number;
+}
+
+/** Result of one drag frame. */
+export interface DragResult {
+  /** Edit of the effect (motion/texture drags), applied to the effect being edited. */
+  edit?: (base: Effect) => Effect;
+  /** Patch per steps chaser (steps drags); values differ per channel, lengths do not. */
+  stepPatch?: (chaser: ChannelChaserConfig) => ChaserPatch;
+  /** Axis position of the snap guide (element edges only), or null. */
+  guide: number | null;
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+/** Layer of a drag target. */
+export function dragLayer(target: DragTarget): EffectLayer {
+  return target.kind === 'step-boundary' || target.kind === 'step-end' ? 'steps' : target.layer;
+}
+
+/** Timeline group of a layer in a layout. */
+function groupOf(layout: TimelineLayout, layer: EffectLayer): TimelineLayer {
+  return layout.layers.find(l => l.layer === layer)!;
+}
+
+/**
+ * Snap targets usable by this drag: without the dragged element's own
+ * edges, and for steps without any steps edge (all of them move together).
+ */
+export function dragSnapTargets(targets: readonly SnapTarget[], target: DragTarget): SnapTarget[] {
+  if (dragLayer(target) === 'steps') return targets.filter(t => t.layer !== 'steps');
+  const id = (target as { id: string }).id;
+  return targets.filter(t => !(t.layer === dragLayer(target) && t.id === id));
+}
+
+/** Shortest element in progress units: the 1/16-beat grid of the layer's section. */
+function minProgress(layout: TimelineLayout, group: TimelineLayer): number | undefined {
+  if (!(group.length > 0)) return undefined;
+  return gridStep(group.unit, layout.bpm) / group.length;
+}
+
+/**
+ * Snaps an axis position; returns the value and the guide (element targets
+ * only). Element edges within the threshold win over the 1/16-beat grid:
+ * the grid is finer than the threshold at normal zoom, so a plain
+ * nearest-target search would almost never land on an element edge.
+ */
+function snapAxis(value: number, targets: readonly SnapTarget[], frame: DragFrame): { value: number; guide: number | null } {
+  const elements = targets.filter(t => t.kind === 'element');
+  const onElement = snap(value, elements, frame.threshold, frame.altKey);
+  if (onElement.target) return { value: onElement.value, guide: onElement.value };
+  const grid = targets.filter(t => t.kind === 'grid');
+  return { value: snap(value, grid, frame.threshold, frame.altKey).value, guide: null };
+}
+
+// ── Drag ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Applies one pointer frame to the drag-start snapshot. `targets` are the
+ * snap targets of the drag-start layout (see `dragSnapTargets`).
+ */
+export function computeDrag(start: DragStart, frame: DragFrame, targets: readonly SnapTarget[]): DragResult {
+  const { target, layout, pass } = start;
+  const delta = frame.axis - start.axis0;
+  const group = groupOf(layout, dragLayer(target));
+
+  if (target.kind === 'move' || target.kind === 'edge') {
+    const el = start.effect[target.layer].items.find(it => it.id === target.id);
+    if (!el) return { guide: null };
+    if (target.kind === 'edge') {
+      const raw = progressToAxis(pass, el[target.edge]) + delta;
+      const s = snapAxis(raw, targets, frame);
+      const value = axisToProgress(pass, s.value);
+      const minLength = minProgress(layout, group);
+      return { edit: base => resizeElement(base, target.layer, target.id, target.edge, value, { minLength }), guide: s.guide };
+    }
+    // Move: snap whichever edge lands on a target; an element edge beats the
+    // grid (it is what the user aims at), then the closer one wins.
+    const a0 = progressToAxis(pass, el.start) + delta;
+    const a1 = progressToAxis(pass, el.end) + delta;
+    const sa = snapAxis(a0, targets, frame);
+    const sb = snapAxis(a1, targets, frame);
+    const da = Math.abs(sa.value - a0);
+    const db = Math.abs(sb.value - a1);
+    const elementA = sa.guide !== null;
+    const elementB = sb.guide !== null;
+    const useEnd = sb.value !== a1 && (
+      sa.value === a0
+      || (elementB && !elementA)
+      || (elementA === elementB && db < da)
+    );
+    const shift = useEnd ? sb.value - a1 : sa.value - a0;
+    const guide = useEnd ? sb.guide : sa.value !== a0 ? sa.guide : null;
+    const to = axisToProgress(pass, a0 + shift);
+    const row = frame.row;
+    return { edit: base => moveElement(base, target.layer, target.id, to, { row }), guide };
+  }
+
+  // Steps: positions in the chaser unit from the section start.
+  const steps = start.steps;
+  if (!steps) return { guide: null };
+  const lengths = chaserStepLengths(steps);
+  const { starts, total } = stepStarts(lengths);
+  if (!(total > 0)) return { guide: null };
+  if (target.kind === 'step-boundary') {
+    const raw = progressToAxis(pass, starts[target.boundary]! / total) + delta;
+    const s = snapAxis(raw, targets, frame);
+    const position = axisToProgress(pass, s.value) * total;
+    return { stepPatch: c => dragStepBoundary(c, target.boundary, position), guide: s.guide };
+  }
+  const end = starts[target.index]! + lengths[target.index]!;
+  const raw = progressToAxis(pass, end / total) + delta;
+  const s = snapAxis(raw, targets, frame);
+  const length = axisToProgress(pass, s.value) * total - starts[target.index]!;
+  return { stepPatch: c => resizeStep(c, target.index, length), guide: s.guide };
+}

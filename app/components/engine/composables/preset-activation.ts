@@ -1,5 +1,5 @@
 import type { Fixture } from '~/utils/engine/core/fixture';
-import type { ModifierInstance } from '~/utils/engine/types';
+import type { Effect } from '~/utils/effects/types';
 import type { Preset } from '~/utils/engine/preset-types';
 import { applyPreset as _applyPreset, stopPreset as _stopPreset } from './preset-apply';
 import { resolvePreset } from './preset-resolve';
@@ -17,7 +17,10 @@ import { mark, measure, trace } from '~/utils/perf';
 export interface PresetActivationContext {
   savedPresets: Preset[];
   flatFixtures: Fixture[];
-  modifiers: ModifierInstance[];
+  /** The project's effect list (read before each transition). */
+  getEffects: () => readonly Effect[];
+  /** Replaces the effect list (no history; the engine store rebuilds its packet). */
+  setEffects: (next: Effect[]) => void;
   getSelectedPresetId: () => string | null;
   setSelectedPresetId: (id: string | null) => void;
   triggerCanvasSync: () => void;
@@ -34,21 +37,28 @@ export function applyActivePreset(ctx: PresetActivationContext, presetId: string
   const presets = ctx.savedPresets;
   const current = ctx.getSelectedPresetId();
 
+  // Stop and apply chain on one effect list; it is written once below, so
+  // the engine store rebuilds its effect packet only once per transition.
+  let effects = ctx.getEffects();
   if (current && current !== presetId) {
     const cur = presets.find((p) => p.id === current);
-    if (cur) trace('preset.stop', () =>
-      _stopPreset(resolvePreset(cur, presets), ctx.flatFixtures, ctx.modifiers),
+    if (cur) effects = trace('preset.stop', () =>
+      _stopPreset(resolvePreset(cur, presets), ctx.flatFixtures, effects),
     );
   }
 
   if (presetId) {
     const target = presets.find((p) => p.id === presetId);
-    if (!target) return;
+    if (!target) {
+      if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
+      return;
+    }
     forgetColorOverride(presetId);
-    trace('preset.apply', () =>
-      _applyPreset(resolvePreset(target, presets), ctx.flatFixtures, ctx.modifiers),
+    effects = trace('preset.apply', () =>
+      _applyPreset(resolvePreset(target, presets), ctx.flatFixtures, effects),
     );
   }
+  if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
   mark('preset.apply.done');
 
   // Engine-flush ZUERST → DMX raus, bevor der Vue-Render-Cascade beginnt.
@@ -72,7 +82,8 @@ function engineActivationContext(): PresetActivationContext {
   return {
     savedPresets: engineStore.savedPresets,
     flatFixtures: engineStore.flatFixtures,
-    modifiers: engineStore.modifiers,
+    getEffects: () => engineStore.effects,
+    setEffects: (next) => engineStore.setEffects(next),
     getSelectedPresetId: () => engineStore.selectedPresetId,
     setSelectedPresetId: (id) => { engineStore.selectedPresetId = id; },
     triggerCanvasSync: () => engineStore.triggerCanvasSync(),
@@ -122,15 +133,18 @@ export function toggleActivePreset(presetId: string): void {
 function _transitionFlash(prevId: string | null, nextId: string | null): void {
   const ctx = engineActivationContext();
   const presets = ctx.savedPresets;
+  let effects = ctx.getEffects();
   if (prevId && prevId !== nextId) {
     const cur = presets.find(p => p.id === prevId);
-    if (cur) _stopPreset(resolvePreset(cur, presets), ctx.flatFixtures, ctx.modifiers);
+    if (cur) effects = _stopPreset(resolvePreset(cur, presets), ctx.flatFixtures, effects);
   }
   if (nextId) {
     const target = presets.find(p => p.id === nextId);
     forgetColorOverride(nextId);
-    if (target) _applyPreset(resolvePreset(target, presets), ctx.flatFixtures, ctx.modifiers);
+    if (target) effects = _applyPreset(resolvePreset(target, presets), ctx.flatFixtures, effects);
   }
+  // One write for the whole transition (one packet rebuild).
+  if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
   ctx.triggerCanvasSync();
 }
 
@@ -184,11 +198,13 @@ export function stopEverything(opts: { fromRemote?: boolean } = {}): void {
   engineStore.clearOverwriteStack({ flush: false });
   const ids = new Set([engineStore.flashStack.at(-1)?.presetId ?? null, engineStore.selectedPresetId]);
   engineStore.flashStack = [];
+  let effects = ctx.getEffects();
   for (const id of ids) {
     const preset = id ? ctx.savedPresets.find(p => p.id === id) : undefined;
-    if (preset) _stopPreset(resolvePreset(preset, ctx.savedPresets), ctx.flatFixtures, ctx.modifiers);
+    if (preset) effects = _stopPreset(resolvePreset(preset, ctx.savedPresets), ctx.flatFixtures, effects);
     forgetColorOverride(id);
   }
+  if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
   ctx.setSelectedPresetId(null);
   // The single frame: everything stopped.
   ctx.triggerCanvasSync();

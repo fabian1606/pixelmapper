@@ -28,8 +28,9 @@ The ESP32 strips the header via a state-machine parser (`processByte` in `main.c
 | `TYPE_BPM` | `0x10` | Global BPM (f32 LE) |
 | `TYPE_TIMESYNC` | `0x13` | Clock alignment for ESP32 (f32 LE, elapsed ms) |
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
-| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel |
+| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v2 since ABI 3) |
 
 Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives plugin modules (`plugin-load`) and, next to each modifiers packet, the plugin table (index → content hash); these are worker messages, not framed packets.
 
@@ -85,7 +86,7 @@ Per fixture 8 bytes, per channel 24 bytes. Example: 20 fixtures × 4 channels = 
 
 v3 (ABI 1.3) added `meters_per_unit` and `world_z`. The engine derives the *room* (bounding box of all channel x/y) from the layout and passes it to plugins as `Frame.worldAspect`/`worldDepth`/`metersPerUnit` and per-sample `Sample.z`/`u`/`v` (see `architecture/adr/0001-*.md`, ABI 1.3).
 
-### TYPE_CHAN_BIN (0x15)
+### TYPE_CHAN_BIN (0x15, v2)
 ```
 [entry_count: u16 LE]
 for each entry:
@@ -102,17 +103,23 @@ for each entry:
 [step_duration: SpeedConfig]
 [fade_duration: SpeedConfig]
 [step_values: f32 LE] × steps_count
+[playback: u8]             // v2: 0 loop, 1 pingpong, 2 once-hold
+[cycle: f32 LE]            // v2: common restart length of the effect, step_duration's unit (0 = none)
+[length_count: u8]         // v2: own step lengths (0 = all steps last step_duration)
+[step_length: f32 LE] × length_count   // step_duration's unit; missing entries = step_duration
 ```
+
+v2 (ABI 2, effect-editor plan §3.1) appends the last four fields; there is no version byte, the ABI handshake guarantees both sides agree. The steps section is the sum of the step lengths; timing in [engine.md](engine.md#effect-timing-abi-2).
 
 **SpeedConfig encoding:**
 ```
-[mode: u8]                 // 0=Time, 1=Beat, 2=Infinite
+[mode: u8]                 // 0=Time, 1=Beat (2 = former Infinite: parsed as beat length 0 = static)
 [time_ms: f32 LE]
 [beat_value: f32 LE]
 [beat_offset: f32 LE]
 ```
 
-Channels with identical `chaserConfig` objects are grouped into a single entry by `buildChannelsBin`. This is critical for packet size: if all 80 channels have the same value (common case), the packet contains just **1 entry** regardless of fixture count.
+Channels with identical `chaserConfig` objects (all encoded fields, v2 fields included) are grouped into a single entry by `buildChannelsBin`. This is critical for packet size: if all 80 channels have the same value (common case), the packet contains just **1 entry** regardless of fixture count.
 
 ### TYPE_MODIFIERS_BIN (0x16)
 ```
@@ -148,6 +155,53 @@ Instances whose plugin manifest is unknown to the client are skipped until the p
 
 **Size budget:** the u16 frame length caps the payload at 64 KB (the encoder throws beyond). Example: 8 ordered Wave instances on 200 fixtures (two curves each) stay below 16 KB.
 
+### TYPE_EFFECTS_BIN (0x17)
+
+Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the `groups` pattern order).
+
+Version 2 (ABI 3, Phase 5) adds the segment `width` and `rank_count` and the texture `area`; the engine accepts only version 2.
+
+```
+[version: u8]              // 2
+[count: u16 LE]
+for each effect:
+  [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
+  [type_count: u8]
+  [channel_type_id: u8] × type_count     // the category's channel types (CHANNEL_CATEGORIES)
+  [mask_bytes: u16 LE]                   // always sent by the encoder (0 = all fixtures)
+  [mask: u8] × mask_bytes                // bit i → fixture with group_index i
+  [motion timing]                        // timing = SpeedConfig, [playback: u8], [cycle: f32 LE]
+  [texture timing]                       //   cycle: common restart in the layer's unit (0 = none)
+  [segment_count: u16 LE]
+  for each segment:
+    [start: f32][end: f32]               // window on the motion progress (0–1)
+    [kind: u8]                           // 0 travel, 1 expand, 2 rotate, 3 pattern
+    [front: u8]                          // 0 band, 1 ring, 2 spot (encoder: spot ⇔ width set on travel/rotate)
+    [origin_x, origin_y, target_x, target_y: f32]   // normalized world; no target → origin
+    [radius: f32]                        // expand; rotate spot: orbit radius (0 → |target − origin|, else 0.25)
+    [width: f32]                         // v2: spot width (world units), 0 = no spot
+    [attack, hold, release, gap: f32]    // envelope weights (normalized by the engine)
+    [repeat: u16]                        // ≥ 1
+    [easing: u8]                         // 0 linear, 1 ease-in, 2 ease-out, 3 ease-in-out
+    [strength: f32]                      // 0–1
+    [pattern_order: u8][pattern_every: u8]   // 0 drawn, 1 patch, 2 groups, 3 random; every 1–4 (informational)
+    [rank_count: u16 LE]                 // v2: distinct folded ranks (s = rank / rank_count)
+    [rank_entries: u16 LE]               // pattern only: ranks folded by `every` in TS (effects/pattern.ts)
+    ([fixture_index: u16 LE][rank: u16 LE]) × rank_entries   // fixtures without a rank stay dark
+  [texture_count: u16 LE]
+  for each texture:
+    [start: f32][end: f32]               // window on the texture progress (0–1)
+    [kind: u8]                           // 0 noise, 1 sparkle, 2 strobe
+    [anchor: u8]                         // 0 progress, 1 front (× summed motion mask), 2 space (× area weight)
+    [area_x, area_y, area_w, area_h: f32] // v2: center + full size of the space anchor (zeros otherwise)
+    [strength: f32 LE] × 32              // strength curve sampled at i / 31 (empty curve = 1)
+    [param: f32 LE] × 8                  // noise: frequency, variation, coherence, sync, hardness, rate (steps per beat, default 8), 0, 0
+                                         // sparkle: density (0–1 per 1/8-beat slot), decay (0–1 → 0.05–2 beats), 0…
+                                         // strobe: rate (period in beats, or Hz in a time-mode texture layer; 0 = 1/4 beat / 10 Hz), flash (on fraction), scatter (0–1), 0…
+```
+
+Sizes: 47 bytes per effect + types + mask, 63 per segment (+ 4 per rank), 186 per texture. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
+
 ## Channel Type IDs
 
 ```
@@ -175,4 +229,4 @@ At 921,600 baud = **115,200 bytes/sec**:
 | 40 fixtures, 4ch, 8 steps (grouped) | layout ~3,527B + channels ~300B + modifiers ~800B | ~39 ms |
 | 40 fixtures, 4ch, 8 steps (all unique) | layout ~3,527B + channels ~9,600B + modifiers ~800B | ~120 ms |
 
-After the initial sync, only changed packets are sent. Moving a single fixture → only `TYPE_LAYOUT_BIN` + `TYPE_CHAN_BIN` resent. Changing a modifier → only `TYPE_MODIFIERS_BIN` resent.
+After the initial sync, only changed packets are sent. Moving a single fixture → only `TYPE_LAYOUT_BIN` + `TYPE_CHAN_BIN` resent. Changing a modifier → only `TYPE_MODIFIERS_BIN` resent. Changing an effect's motion or texture → only `TYPE_EFFECTS_BIN` resent.

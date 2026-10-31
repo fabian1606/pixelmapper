@@ -1,6 +1,8 @@
 import { vi } from 'vitest';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import type { ModifierInstance } from '~/utils/engine/types';
+import { applyEffectSnapshot } from '~/utils/effects/effect-list';
+import type { Effect } from '~/utils/effects/types';
 import type { LocalProjectMeta, OutboxEntry, ProjectStore } from '~/utils/persistence/project-store';
 import type { ProjectStatePort, ReplayableChange } from '~/utils/sync/project-state-port';
 import type { OutboxAccess, SyncDeps } from '~/utils/sync/sync-context';
@@ -48,6 +50,12 @@ export class FakePort implements ProjectStatePort {
       case 'SetModifiers':
         this.state.modifiers = clone(p.after);
         return true;
+      case 'SetEffect': {
+        // Same list operation as `SetEffectCommand` (null after = delete).
+        const effects = ((this.state as { effects?: Effect[] }).effects ?? []);
+        (this.state as { effects?: Effect[] }).effects = applyEffectSnapshot(effects, p.effectId, p.after ?? null);
+        return true;
+      }
       case 'engine.bpm':
         this.state.globalBpm = p.bpm;
         return true;
@@ -98,6 +106,11 @@ export function cloudMeta(id: string, over: Partial<LocalProjectMeta> = {}): Loc
 /** `SetModifiers` payload. */
 export function setModifiers(before: ModifierInstance[], after: ModifierInstance[]) {
   return { before: clone(before), after: clone(after) };
+}
+
+/** `SetEffect` payload (null = absent). */
+export function setEffect(effectId: string, before: Effect | null, after: Effect | null) {
+  return { effectId, before: clone(before), after: clone(after), description: 'Edit Effect' };
 }
 
 /** Append one outbox row to the store (order assigned by the store). */

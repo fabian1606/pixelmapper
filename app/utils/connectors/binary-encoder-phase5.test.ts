@@ -1,0 +1,176 @@
+// @vitest-environment node
+/**
+ * Effects packet 0x17 v2 (effect-editor Phase 5): spot width, pattern ranks
+ * folded by `every`, texture area and sparkle / strobe params, decoded back
+ * and run through the real engine when `rs-engine/core/pkg` is built.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { enginePkgDir } from '~~/scripts/engine-packages';
+import type { Fixture } from '~/utils/engine/core/fixture';
+import type { ChannelChaserConfig, SpeedConfig } from '~/utils/engine/types';
+import type { Effect, MotionSegment, Texture } from '~/utils/effects/types';
+import {
+  buildChannelsBin, buildEffectsBin, buildLayoutBin, effectiveFront, TYPE_CHAN_BIN, TYPE_EFFECTS_BIN,
+} from './binary-encoder';
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+/** Little-endian reader. */
+class Reader {
+  private dv: DataView;
+  pos = 0;
+  constructor(bytes: Uint8Array) {
+    this.dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  u8(): number { return this.dv.getUint8(this.pos++); }
+  u16(): number { const v = this.dv.getUint16(this.pos, true); this.pos += 2; return v; }
+  f32(): number { const v = this.dv.getFloat32(this.pos, true); this.pos += 4; return v; }
+  skip(n: number): void { this.pos += n; }
+}
+
+const beats = (beatValue: number): SpeedConfig => ({ mode: 'beat', timeMs: 500, beatValue, beatOffset: 0 });
+
+/** A static dimmer chaser. */
+function dimmer(v: number): ChannelChaserConfig {
+  return { stepValues: [v], stepsCount: 1, activeEditStep: 0, isPlaying: false, stepDuration: beats(1), fadeDuration: beats(0) };
+}
+
+/** Dimmer fixtures at (x, y), one channel each, consecutive addresses. */
+function rig(points: [number, number][]): Fixture[] {
+  return points.map(([x, y], i) => ({
+    id: `f${i}`, startAddress: 1 + i, beams: [], fixturePosition: { x, y }, positionZ: 0,
+    channels: [{ type: 'DIMMER', addressOffset: 0, chaserConfig: dimmer(200) }],
+  }) as unknown as Fixture);
+}
+
+/** A segment over the whole motion with a hold-only envelope. */
+function segment(extra: Partial<MotionSegment> = {}): MotionSegment {
+  return {
+    id: 's', start: 0, end: 1, row: 0, kind: 'travel', origin: { x: 0, y: 0.5 }, target: { x: 1, y: 0.5 },
+    front: 'band', envelope: { attack: 0, hold: 1, release: 0, gap: 0, repeat: 1 }, easing: 'linear', strength: 1,
+    ...extra,
+  };
+}
+
+/** A texture over the whole section. */
+function texture(extra: Partial<Texture> = {}): Texture {
+  return { id: 't', start: 0, end: 1, row: 0, kind: 'strobe', anchor: 'progress', strengthCurve: [], params: {}, ...extra };
+}
+
+/** An intensity effect on `fixtures` (4-beat layers). */
+function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Texture[] = []): Effect {
+  return {
+    id: 'fx', category: 'intensity', fixtureIds: fixtures.map(f => f.id),
+    motion: { timing: { speed: beats(4), playback: 'loop' }, items: segments },
+    texture: { timing: { speed: beats(4), playback: 'loop' }, items: textures },
+  };
+}
+
+/** Reader positioned at the first segment of a one-effect packet (1 type, 1 mask byte). */
+function atSegments(packet: Uint8Array): Reader {
+  const r = new Reader(packet.subarray(5));
+  expect(r.u8()).toBe(2);
+  r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4));
+  return r;
+}
+
+// ── Encoding ─────────────────────────────────────────────────────────────────
+
+describe('buildEffectsBin v2', () => {
+  it('derives the spot front from the width', () => {
+    expect(effectiveFront(segment({ width: 0.2 }))).toBe('spot');
+    expect(effectiveFront(segment({ kind: 'rotate', width: 0.2 }))).toBe('spot');
+    expect(effectiveFront(segment({ kind: 'expand', front: 'ring', width: 0.2 }))).toBe('ring');
+    expect(effectiveFront(segment({ front: 'spot' }))).toBe('band');
+    const fixtures = rig([[0, 0.5]]);
+    const r = atSegments(buildEffectsBin([effect(fixtures, [segment({ width: 0.2 })])], fixtures));
+    expect(r.u16()).toBe(1);
+    r.skip(8);
+    expect([r.u8(), r.u8()]).toEqual([0, 2]); // travel, spot
+    r.skip(20);
+    expect(r.f32()).toBeCloseTo(0.2);
+  });
+
+  it('sends folded pattern ranks by layout index', () => {
+    const fixtures = rig([[0.9, 0.5], [0.1, 0.5], [0.5, 0.5]]);
+    const seg = segment({ kind: 'pattern', pattern: { order: 'drawn', every: 2, line: { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } } } });
+    const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
+    r.skip(2 + 4 + 4 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
+    expect([r.u8(), r.u8()]).toEqual([0, 2]); // drawn, every 2
+    expect(r.u16()).toBe(2); // rank count
+    const n = r.u16();
+    const ranks: Record<number, number> = {};
+    for (let i = 0; i < n; i++) ranks[r.u16()] = r.u16();
+    // Order by x: f1 (0.1) → 0, f2 (0.5) → 1, f0 (0.9) → 2 → folded 0.
+    expect(ranks).toEqual({ 0: 0, 1: 0, 2: 1 });
+  });
+
+  it('sends the area and the sparkle / strobe params', () => {
+    const fixtures = rig([[0, 0.5]]);
+    const tex = texture({ anchor: 'space', area: { center: { x: 0.3, y: 0.4 }, size: { x: 0.2, y: 0.1 } }, params: { rate: 0.5, flash: 0.1 } });
+    const r = atSegments(buildEffectsBin([effect(fixtures, [], [tex])], fixtures));
+    expect(r.u16()).toBe(0); // no segments
+    expect(r.u16()).toBe(1);
+    r.skip(8);
+    expect([r.u8(), r.u8()]).toEqual([2, 2]); // strobe, space
+    expect([r.f32(), r.f32(), r.f32(), r.f32()].map(v => Math.round(v * 100) / 100)).toEqual([0.3, 0.4, 0.2, 0.1]);
+    r.skip(32 * 4);
+    expect([r.f32(), r.f32(), r.f32()].map(v => Math.round(v * 100) / 100)).toEqual([0.5, 0.1, 0]);
+  });
+});
+
+// ── Round trip through the engine ────────────────────────────────────────────
+
+const corePkg = enginePkgDir('rs-engine-core');
+
+describe.skipIf(!existsSync(join(corePkg, 'rs_engine_core_bg.wasm')))('engine round trip v2', () => {
+  /** Loads the engine with `fixtures` and `fx`, returns a renderer of DMX values at a beat. */
+  async function engineWith(fixtures: Fixture[], fx: Effect) {
+    const mod = await import(join(corePkg, 'rs_engine_core.js'));
+    await mod.default({ module_or_path: readFileSync(join(corePkg, 'rs_engine_core_bg.wasm')) });
+    const engine = new mod.WasmEngine();
+    engine.reset_clock(120);
+    expect(engine.dispatch(0x14, buildLayoutBin(fixtures).subarray(5))).toBe(fixtures.length);
+    expect(engine.dispatch(TYPE_CHAN_BIN, buildChannelsBin(fixtures).subarray(5))).toBeGreaterThan(0);
+    expect(engine.dispatch(TYPE_EFFECTS_BIN, buildEffectsBin([fx], fixtures).subarray(5))).toBe(1);
+    return {
+      at(beat: number): number[] {
+        engine.render(beat * 500, 16);
+        return [...engine.get_dmx_view().slice(0, fixtures.length)];
+      },
+      free: () => engine.free(),
+    };
+  }
+
+  it('renders a spot: only fixtures near the arrow light', async () => {
+    const fixtures = rig([[0.5, 0.5], [0.5, 0.9]]);
+    const e = await engineWith(fixtures, effect(fixtures, [segment({ width: 0.2 })]));
+    expect(e.at(2)).toEqual([200, 0]);
+    e.free();
+  });
+
+  it('renders a pattern 1-2-1-2', async () => {
+    const fixtures = rig([[0.1, 0.5], [0.3, 0.5], [0.5, 0.5], [0.7, 0.5]]);
+    const seg = segment({
+      kind: 'pattern',
+      envelope: { attack: 0, hold: 0.5, release: 0, gap: 0.5, repeat: 1 },
+      pattern: { order: 'patch', every: 2 },
+    });
+    const e = await engineWith(fixtures, effect(fixtures, [seg]));
+    expect(e.at(1)).toEqual([200, 0, 200, 0]);
+    expect(e.at(3)).toEqual([0, 200, 0, 200]);
+    e.free();
+  });
+
+  it('limits a texture to its area', async () => {
+    const fixtures = rig([[0.2, 0.5], [0.8, 0.5]]);
+    // Strobe with flash 0 = always off: blacks out wherever it applies.
+    const tex = texture({ anchor: 'space', area: { center: { x: 0.2, y: 0.5 }, size: { x: 0.2, y: 0.2 } }, params: { flash: 0 } });
+    const e = await engineWith(fixtures, effect(fixtures, [], [tex]));
+    expect(e.at(1)).toEqual([0, 200]);
+    e.free();
+  });
+});

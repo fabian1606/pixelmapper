@@ -4,6 +4,8 @@ import type { EffectEngine } from '~/utils/engine/engine';
 import type { ChannelChaserConfig, ChannelType, SpeedConfig } from '~/utils/engine/types';
 import { extractTabChannelFilter, syncCategoryBeforeEdit } from '~/utils/engine/composables/use-category-sync';
 import type { useChaserHistory } from './use-chaser-history';
+import { chaserStepLengths } from '~/utils/effects/timing';
+import type { Playback } from '~/utils/effects/types';
 
 export function useChaserSteps(
   props: { fixtures: Fixture[]; activeTab: string },
@@ -20,6 +22,8 @@ export function useChaserSteps(
     let isPlaying = true;
     let stepDuration: SpeedConfig = { mode: 'beat', timeMs: 1000, beatValue: 1, beatOffset: 0 };
     let fadeDuration: SpeedConfig = { mode: 'beat', timeMs: 0, beatValue: 1, beatOffset: 0 };
+    let stepLengths: number[] | undefined;
+    let playback: Playback = 'loop';
     let found = false;
 
     for (const f of props.fixtures) {
@@ -29,6 +33,8 @@ export function useChaserSteps(
             isPlaying = c.chaserConfig.isPlaying;
             stepDuration = c.chaserConfig.stepDuration;
             fadeDuration = c.chaserConfig.fadeDuration;
+            stepLengths = c.chaserConfig.stepLengths;
+            playback = c.chaserConfig.playback ?? 'loop';
             found = true;
           }
           if (c.chaserConfig.stepsCount > maxSteps) maxSteps = c.chaserConfig.stepsCount;
@@ -43,7 +49,9 @@ export function useChaserSteps(
       activeEditStep: Math.min(maxActiveStep, maxSteps - 1),
       isPlaying,
       stepDuration,
-      fadeDuration
+      fadeDuration,
+      stepLengths,
+      playback,
     };
   });
 
@@ -83,6 +91,11 @@ export function useChaserSteps(
             channel.chaserConfig.stepValues.push(channel.chaserConfig.stepValues[channel.chaserConfig.stepValues.length - 1] ?? 0);
           }
           channel.chaserConfig.stepValues[newIndex] = channel.chaserConfig.stepValues[target.activeEditStep] ?? channel.chaserConfig.stepValues[channel.chaserConfig.stepValues.length - 1] ?? 0;
+          // Own step lengths (D6): the new step gets the default step length.
+          if (channel.chaserConfig.stepLengths) {
+            const lengths = chaserStepLengths({ ...channel.chaserConfig, stepsCount: newIndex });
+            channel.chaserConfig.stepLengths = [...lengths, channel.chaserConfig.stepDuration.mode === 'time' ? channel.chaserConfig.stepDuration.timeMs : channel.chaserConfig.stepDuration.beatValue];
+          }
         }
       }
     }
@@ -90,34 +103,17 @@ export function useChaserSteps(
     commitChannels(snaps, 'Add Step');
   }
 
-  function deleteActiveStep() {
+  /** Playback of the steps (D5) on every edited chaser. One undo step. */
+  function setPlayback(playback: Playback) {
     const snaps = captureChannels();
     syncCategoryBeforeEdit(props.fixtures, tabChannelFilter as any, effectEngine, 'steps');
-    const target = activeChaserConfig.value;
-    if (target.stepsCount <= 1) return;
-
-    const toDelete = target.activeEditStep;
     for (const fixture of props.fixtures) {
       for (const channel of fixture.channels) {
-        if (tabChannelFilter(channel.type, channel.role)) {
-          while (channel.chaserConfig.stepValues.length < target.stepsCount) {
-            channel.chaserConfig.stepValues.push(channel.chaserConfig.stepValues[channel.chaserConfig.stepValues.length - 1] ?? 0);
-          }
-          channel.chaserConfig.stepValues.splice(toDelete, 1);
-
-          channel.chaserConfig.stepsCount = target.stepsCount - 1;
-          if (toDelete === target.stepsCount - 1 && target.activeEditStep === toDelete) {
-            channel.chaserConfig.activeEditStep = toDelete - 1;
-          } else if (target.activeEditStep > toDelete) {
-            channel.chaserConfig.activeEditStep = target.activeEditStep - 1;
-          } else {
-            channel.chaserConfig.activeEditStep = target.activeEditStep;
-          }
-        }
+        if (tabChannelFilter(channel.type, channel.role)) channel.chaserConfig.playback = playback;
       }
     }
     emit('change');
-    commitChannels(snaps, 'Delete Step');
+    commitChannels(snaps, 'Set Playback');
   }
 
   function updateTiming(key: 'stepDuration' | 'fadeDuration', value: SpeedConfig) {
@@ -127,7 +123,12 @@ export function useChaserSteps(
     for (const fixture of props.fixtures) {
       for (const channel of fixture.channels) {
         if (tabChannelFilter(channel.type, channel.role)) {
+          const prev = channel.chaserConfig[key];
           channel.chaserConfig[key] = value;
+          // "Step length" is the length of every step (D6): changing the length
+          // or unit drops own step lengths; an offset change keeps them.
+          const lengthChanged = prev.mode !== value.mode || prev.beatValue !== value.beatValue || prev.timeMs !== value.timeMs;
+          if (key === 'stepDuration' && lengthChanged) delete channel.chaserConfig.stepLengths;
         }
       }
     }
@@ -160,7 +161,7 @@ export function useChaserSteps(
     tabChannelFilter,
     setActiveStep,
     addStep,
-    deleteActiveStep,
+    setPlayback,
     updateTiming,
     removeChaser
   };

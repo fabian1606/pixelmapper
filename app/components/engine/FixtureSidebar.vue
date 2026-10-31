@@ -2,7 +2,6 @@
 import { ref, computed } from 'vue';
 import type { SceneNode, FixtureGroup } from '~/utils/engine/core/group';
 import type { Fixture } from '~/utils/engine/core/fixture';
-import type { ModifierInstance } from '~/utils/engine/types';
 import FixtureSidebarNode from './FixtureSidebarNode.vue';
 import PresetsSidebar from './PresetsSidebar.vue';
 import SelectionInfoSection from './SelectionInfoSection.vue';
@@ -22,7 +21,6 @@ const props = defineProps<{
   nodes: SceneNode[];
   selectedIds: Set<string | number>;
   fixtures: Fixture[];
-  effects: ModifierInstance[];
 }>();
 
 const emit = defineEmits<{
@@ -139,7 +137,6 @@ const selectedFixtures = computed(() =>
           <PresetsSidebar
             ref="presetsSidebarRef"
             :fixtures="fixtures"
-            :effects="effects"
             :nodes="nodes"
             @select-fixtures="ids => emit('selectFixtures', ids)"
             @open-properties-tab="(tab, isMod, effId) => emit('openPropertiesTab', tab, isMod, effId)"

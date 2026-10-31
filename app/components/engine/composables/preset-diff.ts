@@ -1,5 +1,7 @@
 import type { Fixture } from '~/utils/engine/core/fixture';
-import type { ModifierInstance } from '~/utils/engine/types';
+import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
+import { createEffect, isEffectEmpty } from '~/utils/effects/defaults';
+import type { Effect } from '~/utils/effects/types';
 import type {
   Preset,
   PresetCategory,
@@ -9,13 +11,16 @@ import type {
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import {
   getCategoryType,
-  getEffectCategoryType,
   getChannelFingerprint,
-  getModifierFingerprint,
-  getModifierIdentity,
   isChannelProgrammed,
-  snapshotEffect,
 } from './preset-helpers';
+import {
+  chaserConfigDiffers,
+  effectContentFingerprint,
+  snapshotChaserConfig,
+  presetTypeForEffectCategory,
+  snapshotEffectForPreset,
+} from './preset-effects';
 
 // ─── Internal types ───────────────────────────────────────────────────────────
 
@@ -24,9 +29,8 @@ interface GroupEntry {
   fixtureIds: (string | number)[];
   fixtureNames: string[];
   channels: PresetChannelSnapshot[];
-  modifiers: ModifierInstance[];
-  /** Tracks the current identity-keyed modifier for later replacement */
-  modifierIdentity?: string;
+  /** Effect snapshot of an effect row (channel rows have none). */
+  effect?: Effect;
 }
 
 // ─── Group label resolution ───────────────────────────────────────────────────
@@ -77,27 +81,33 @@ function resolveGroupLabel(
 
 // ─── Preset flattening ────────────────────────────────────────────────────────
 
+/** One effect row of the active preset. */
+interface PresetEffectEntry {
+  effect: Effect;
+  fixtureIds: (string | number)[];
+}
+
 function buildPresetIndex(activePreset: Preset): {
   channels: Map<string, PresetChannelSnapshot>;
-  modifiers: Map<string, ModifierInstance>;
+  effects: Map<string, PresetEffectEntry>;
 } {
   // key: `${fixtureId}:${channelIndex}` → snapshot
   const channels = new Map<string, PresetChannelSnapshot>();
-  const modifiers = new Map<string, ModifierInstance>();
+  // key: `${fixtureId}:${effectCategory}` → effect row (empty "no effect" markers skipped)
+  const effects = new Map<string, PresetEffectEntry>();
 
   for (const cat of activePreset.categories) {
+    const effect = cat.effect && !isEffectEmpty(cat.effect) ? cat.effect : null;
+    const entry = effect ? { effect, fixtureIds: cat.fixtureIds } : null;
     for (const fixId of cat.fixtureIds) {
       for (const ch of cat.channels) {
         channels.set(`${fixId}:${ch.channelIndex}`, ch);
       }
-      for (const mod of cat.modifiers) {
-        const identity = getModifierIdentity(mod);
-        modifiers.set(`${fixId}:${identity}`, mod);
-      }
+      if (entry) effects.set(`${fixId}:${entry.effect.category}`, entry);
     }
   }
 
-  return { channels, modifiers };
+  return { channels, effects };
 }
 
 // ─── Channel diffing ──────────────────────────────────────────────────────────
@@ -125,22 +135,19 @@ function diffChannels(
           channelIndex: i,
           channelType: ch.type,
           stepValues: [...ch.chaserConfig.stepValues],
-          chaserConfig: { ...ch.chaserConfig },
+          chaserConfig: snapshotChaserConfig(ch.chaserConfig),
         };
 
         if (activePreset) {
           let differs = !presetSnap;
           if (presetSnap) {
             if (snap.stepValues.join(',') !== presetSnap.stepValues.join(',')) differs = true;
-            
-            // Only consider it a diff if the actual programmed properties change (ignore activeEditStep which is UI state)
+
+            // Only the programmed properties count (activeEditStep is UI state).
             const a = snap.chaserConfig;
             const b = presetSnap.chaserConfig;
             if (a && b) {
-              if (a.stepsCount !== b.stepsCount) differs = true;
-              if (a.isPlaying !== b.isPlaying) differs = true;
-              if (JSON.stringify(a.fadeDuration || {}) !== JSON.stringify(b.fadeDuration || {})) differs = true;
-              if (JSON.stringify(a.stepDuration || {}) !== JSON.stringify(b.stepDuration || {})) differs = true;
+              if (chaserConfigDiffers(a, b)) differs = true;
             } else if (a !== b) {
               differs = true;
             }
@@ -188,135 +195,137 @@ function diffChannels(
           fixtureIds: [fixture.id],
           fixtureNames: [fixture.name],
           channels: snapshots,
-          modifiers: [],
         });
       }
     }
   }
 }
 
-// ─── Modifier diffing ─────────────────────────────────────────────────────────
+
+// ─── Effect diffing ───────────────────────────────────────────────────────────
 
 /**
- * Adds or updates a modifier-change row in the groupMap.
- * Keyed by *identity* (type + channels) so parameter tweaks update the
- * existing row rather than creating a second one.
+ * Adds one effect row (one per effect id and kind; a second hit only adds
+ * fixtures). `removed` rows are "no effect" markers, kept apart from a live
+ * row of the same id.
  */
-function upsertModifierChange(
+function upsertEffectRow(
   groupMap: Map<string, GroupEntry>,
   fixtureMap: Map<string | number, string>,
-  fixtureId: string | number,
-  cat: PresetCategoryType,
-  snap: ModifierInstance
+  fixtureIds: (string | number)[],
+  snap: Effect,
+  kind: 'live' | 'removed' = 'live',
 ): void {
-  const identity = getModifierIdentity(snap);
-  const key = `modifier__${cat}__${identity}`;
-
-  if (groupMap.has(key)) {
-    const entry = groupMap.get(key)!;
-    // Update the modifier snapshot in-place (replace with latest values)
-    entry.modifiers[0] = { ...snap, targetFixtureIds: [] };
-    if (!entry.fixtureIds.includes(fixtureId)) {
-      entry.fixtureIds.push(fixtureId);
-      entry.fixtureNames.push(fixtureMap.get(fixtureId) ?? String(fixtureId));
-    }
-  } else {
-    groupMap.set(key, {
-      type: cat,
-      fixtureIds: [fixtureId],
-      fixtureNames: [fixtureMap.get(fixtureId) ?? String(fixtureId)],
-      channels: [],
-      modifiers: [{ ...snap, targetFixtureIds: [] }],
-    });
+  const key = `effect__${kind}__${snap.category}__${snap.id}`;
+  let entry = groupMap.get(key);
+  if (!entry) {
+    entry = { type: presetTypeForEffectCategory(snap.category), fixtureIds: [], fixtureNames: [], channels: [], effect: snap };
+    groupMap.set(key, entry);
+  }
+  for (const id of fixtureIds) {
+    if (entry.fixtureIds.includes(id)) continue;
+    entry.fixtureIds.push(id);
+    entry.fixtureNames.push(fixtureMap.get(id) ?? String(id));
   }
 }
 
-function diffModifiers(
-  effects: ModifierInstance[],
+/** True when two fixture lists hold the same ids (order ignored). */
+function sameFixtureSet(a: readonly (string | number)[], b: readonly (string | number)[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every(id => set.has(id));
+}
+
+/**
+ * Effect rows. Without `activePreset` every non-empty live effect touching
+ * the fixtures becomes one row (capture). With it, only differences:
+ * - a live effect counts as unchanged when all its (relevant) fixtures map to
+ *   one preset effect of the same category with equal content and exactly
+ *   the same fixture set — any other case emits the whole live effect, since
+ *   motion is spatial over the effect's fixture set;
+ * - fixtures whose preset effect is no longer covered by any live effect of
+ *   that category get an empty "no effect" marker row.
+ */
+function diffEffects(
+  effects: readonly Effect[],
   fixtureMap: Map<string | number, string>,
-  presetModifiers: Map<string, ModifierInstance>,
+  presetEffects: Map<string, PresetEffectEntry>,
   activePreset: Preset | null,
-  groupMap: Map<string, GroupEntry>
+  groupMap: Map<string, GroupEntry>,
 ): void {
-  const seenKeys = new Set<string>(); // `${fixtureId}:${identity}`
+  // `${fixtureId}:${category}` keys covered by a live, non-empty effect.
+  const covered = new Set<string>();
 
   for (const effect of effects) {
-    if (!effect.targetFixtureIds?.length) continue;
+    if (isEffectEmpty(effect)) continue;
+    const relevant = effect.fixtureIds.filter(id => fixtureMap.has(id));
+    if (relevant.length === 0) continue;
+    for (const id of relevant) covered.add(`${id}:${effect.category}`);
 
-    const cat = getEffectCategoryType(effect);
-    const fp = getModifierFingerprint(effect);
-    const identity = getModifierIdentity(effect);
-    const relevantIds = effect.targetFixtureIds.filter((id) => fixtureMap.has(id));
-    if (relevantIds.length === 0) continue;
-
-    const snap = snapshotEffect(effect);
-
-    for (const fId of relevantIds) {
-      const pKey = `${fId}:${identity}`;
-      seenKeys.add(pKey);
-
-      if (activePreset) {
-        const presetSnap = presetModifiers.get(pKey);
-        if (!presetSnap) {
-          // Newly added effect not in preset
-          upsertModifierChange(groupMap, fixtureMap, fId, cat, snap);
-        } else if (getModifierFingerprint(presetSnap) !== fp) {
-          // Same effect, but parameters changed
-          upsertModifierChange(groupMap, fixtureMap, fId, cat, snap);
-        }
-        // If fingerprints match, no change — don't add to groupMap
-      } else {
-        upsertModifierChange(groupMap, fixtureMap, fId, cat, snap);
-      }
+    if (activePreset) {
+      const entries = new Set(relevant.map(id => presetEffects.get(`${id}:${effect.category}`)));
+      const [only] = entries;
+      const unchanged = entries.size === 1 && !!only
+        && sameFixtureSet(only.fixtureIds.filter(id => fixtureMap.has(id)), relevant)
+        && effectContentFingerprint(only.effect) === effectContentFingerprint(effect);
+      if (unchanged) continue;
     }
+    upsertEffectRow(groupMap, fixtureMap, relevant, snapshotEffectForPreset(effect));
   }
 
-  // Check for removed modifiers (in preset but no longer active)
-  if (activePreset) {
-    for (const [pKey, modSnap] of presetModifiers.entries()) {
-      if (!seenKeys.has(pKey)) {
-        // pKey format: `${fixtureId}:${identity}` — split on first colon only
-        const colonIdx = pKey.indexOf(':');
-        const rawId = pKey.slice(0, colonIdx);
-        const fId = isNaN(Number(rawId)) ? rawId : Number(rawId);
-        const cat = getCategoryType(modSnap.targetChannels[0] ?? 'PAN');
-        upsertModifierChange(groupMap, fixtureMap, fId, cat, { ...modSnap, strength: 0 });
-      }
-    }
+  if (!activePreset) return;
+
+  // Removed: preset effects whose fixtures lost their effect in that category.
+  const removed = new Map<PresetEffectEntry, (string | number)[]>();
+  for (const [key, entry] of presetEffects) {
+    if (covered.has(key)) continue;
+    const fId = key.slice(0, key.lastIndexOf(':'));
+    const id = entry.fixtureIds.find(f => String(f) === fId);
+    if (id === undefined || !fixtureMap.has(id)) continue;
+    if (!removed.has(entry)) removed.set(entry, []);
+    removed.get(entry)!.push(id);
+  }
+  for (const [entry, ids] of removed) {
+    const category: ChannelCategoryKey = entry.effect.category;
+    upsertEffectRow(groupMap, fixtureMap, ids, createEffect(category, [], entry.effect.id), 'removed');
   }
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * Extracts programmed channel state AND active modifiers from the given
- * fixtures / effects and groups them into PresetCategory entries.
+ * Extracts programmed channel state AND the effects (motion + texture) of the
+ * given fixtures and groups them into PresetCategory entries: channel rows
+ * grouped by identical values, one effect row per effect.
  *
  * When `activePreset` is provided the result only contains rows that *differ*
- * from the preset, making it suitable for the "unsaved changes" UI.
+ * from the preset, making it suitable for the "unsaved changes" UI and for
+ * variants.
  */
 export function extractCategories(
   fixtures: Fixture[],
-  effects: ModifierInstance[] = [],
+  effects: readonly Effect[] = [],
   activePreset: Preset | null = null,
   nodes?: SceneNode[]
 ): PresetCategory[] {
   const groupMap = new Map<string, GroupEntry>();
   const fixtureMap = new Map<string | number, string>(fixtures.map((f) => [f.id, f.name]));
 
-  const { channels: presetChannels, modifiers: presetModifiers } = activePreset
+  const { channels: presetChannels, effects: presetEffects } = activePreset
     ? buildPresetIndex(activePreset)
-    : { channels: new Map(), modifiers: new Map() };
+    : { channels: new Map(), effects: new Map() };
 
   diffChannels(fixtures, fixtureMap, presetChannels, activePreset, groupMap);
-  diffModifiers(effects, fixtureMap, presetModifiers, activePreset, groupMap);
+  diffEffects(effects, fixtureMap, presetEffects, activePreset, groupMap);
 
-  return Array.from(groupMap.values()).map(({ type, fixtureIds, fixtureNames, channels, modifiers }) => ({
-    type,
-    label: resolveGroupLabel(fixtureIds, fixtureNames, nodes),
-    fixtureIds,
-    channels,
-    modifiers,
-    isModifier: channels.length === 0 && modifiers.length > 0,
-  }));
+  return Array.from(groupMap.values()).map(({ type, fixtureIds, fixtureNames, channels, effect }) => {
+    const row: PresetCategory = {
+      type,
+      label: resolveGroupLabel(fixtureIds, fixtureNames, nodes),
+      fixtureIds,
+      channels,
+    };
+    if (effect) row.effect = effect;
+    return row;
+  });
 }

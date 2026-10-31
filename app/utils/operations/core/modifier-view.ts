@@ -88,9 +88,8 @@ function spreadDirection(m: ModifierInstance): string {
   return d.order.mirror ? 'center-out' : flip(line.a, line.b);
 }
 
-/** Speed in words (`8 beats/cycle`, `2 s/cycle`, `frozen`). */
+/** Speed in words (`8 beats/cycle`, `2 s/cycle`). */
 function speedWords(view: ModifierView): string {
-  if (view.speed.mode === 'infinite') return 'frozen';
   return view.speed.mode === 'beat' ? `${view.speed.value} beat${view.speed.value === 1 ? '' : 's'}/cycle` : `${view.speed.value} s/cycle`;
 }
 

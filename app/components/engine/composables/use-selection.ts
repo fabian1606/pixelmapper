@@ -16,7 +16,6 @@ import {
   WORLD_WIDTH,
   STAGE_SIZE_METERS,
 } from '~/utils/engine/constants';
-import { useDistributionToolStore } from '~/stores/distribution-tool-store';
 import { useEngineStore } from '~/stores/engine-store';
 import {
   isAdditiveModifier,
@@ -181,8 +180,6 @@ export function useSelection(
   }
 
   function onViewportMouseDown(event: MouseEvent, rect: DOMRect) {
-    // A distribution order tool owns the pointer (plan M4.5): no selection or drags.
-    if (useDistributionToolStore().modifierId) return;
     if (event.button === 2) {
       const vx = event.clientX - rect.left;
       const vy = event.clientY - rect.top;

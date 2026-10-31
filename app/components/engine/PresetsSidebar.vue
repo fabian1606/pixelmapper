@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
-import type { ModifierInstance } from '~/utils/engine/types';
 import { usePresets, extractCategories } from '~/components/engine/composables/use-presets';
 import { resolvePreset } from '~/components/engine/composables/preset-resolve';
+import { isEffectCategory } from '~/components/engine/composables/preset-effects';
 import { setActivePreset, toggleActivePreset } from '~/components/engine/composables/preset-activation';
 import { useHistory } from '~/components/engine/composables/use-history';
 import type { SceneNode } from '~/utils/engine/core/group';
@@ -54,8 +54,6 @@ import { Input } from '@/components/ui/input';
 
 const props = defineProps<{
   fixtures: Fixture[];
-  /** Live reactive effects array from EffectEngine.effects */
-  effects: ModifierInstance[];
   nodes?: SceneNode[];
 }>();
 
@@ -99,7 +97,7 @@ useShortcuts([
 // Remove the channelWriteVersion since we are relying on deep reactivity now.
 const unsavedChanges = computed(() => {
   history.version.value;         // Re-evaluate on undo/redo
-  return getUnsavedChanges(props.fixtures, props.effects, props.nodes);
+  return getUnsavedChanges(props.fixtures, engineStore.effects, props.nodes);
 });
 const hasUnsaved = computed(() => unsavedChanges.value.length > 0);
 
@@ -122,7 +120,7 @@ const activeBaseId = computed(() => {
 function quickSave() {
   const name = `Preset ${savedPresets.value.length + 1}`;
   // Capture ALL currently programmed channels (null = no diff, full snapshot)
-  const categories = extractCategories(props.fixtures, props.effects, null, props.nodes);
+  const categories = extractCategories(props.fixtures, engineStore.effects, null, props.nodes);
   const id = newPrefixedId('preset'); // UUID (ADR 0004 D6)
   const preset: Preset = {
     id,
@@ -152,7 +150,7 @@ function handleOverwrite(preset: Preset) {
     }
   }
 
-  const newCats = extractCategories(props.fixtures, props.effects, diffBase, props.nodes);
+  const newCats = extractCategories(props.fixtures, engineStore.effects, diffBase, props.nodes);
   
   history.execute(new OverwritePresetCommand(
     preset.id,
@@ -169,7 +167,7 @@ function quickSaveVariant(basePreset: Preset) {
   const existingVariants = getVariants(basePreset.id || basePreset.basePresetId!);
   const name = `Variant ${existingVariants.length + 1}`;
   const resolvedBase = resolvePreset(basePreset, savedPresets.value);
-  const categories = extractCategories(props.fixtures, props.effects, resolvedBase, props.nodes);
+  const categories = extractCategories(props.fixtures, engineStore.effects, resolvedBase, props.nodes);
   const id = newPrefixedId('preset'); // UUID (ADR 0004 D6)
   const preset: Preset = {
     id,
@@ -354,14 +352,14 @@ function handleCategoryClick(category: PresetCategory, preset: Preset) {
     setActivePreset(preset.id);
   }
   emit('selectFixtures', category.fixtureIds);
-  const effectId = category.isModifier && category.modifiers.length > 0 ? category.modifiers[0]?.id : undefined;
-  emit('openPropertiesTab', categoryTypeToTab[category.type] ?? 'control', category.isModifier, effectId);
+  const effectId = isEffectCategory(category) ? category.effect?.id : undefined;
+  emit('openPropertiesTab', categoryTypeToTab[category.type] ?? 'control', isEffectCategory(category), effectId);
 }
 
 function handleUnsavedCategoryClick(category: PresetCategory) {
   emit('selectFixtures', category.fixtureIds);
-  const effectId = category.isModifier && category.modifiers.length > 0 ? category.modifiers[0]?.id : undefined;
-  emit('openPropertiesTab', categoryTypeToTab[category.type] ?? 'control', category.isModifier, effectId);
+  const effectId = isEffectCategory(category) ? category.effect?.id : undefined;
+  emit('openPropertiesTab', categoryTypeToTab[category.type] ?? 'control', isEffectCategory(category), effectId);
 }
 
 function overwriteActivePreset() {
@@ -376,7 +374,7 @@ function createPresetFromSelection(selectedIds: Set<string | number>) {
   if (selectedFixtures.length === 0) return;
 
   const name = `Preset ${savedPresets.value.length + 1}`;
-  const categories = extractCategories(selectedFixtures, props.effects, null, props.nodes);
+  const categories = extractCategories(selectedFixtures, engineStore.effects, null, props.nodes);
   const id = newPrefixedId('preset'); // UUID (ADR 0004 D6)
   const preset: Preset = {
     id,
@@ -460,19 +458,19 @@ defineExpose({
               <component
                 :is="getCategoryIcon(category.type)"
                 class="size-3.5 shrink-0 transition-colors"
-                :class="category.isModifier ? 'text-modifier' : 'text-foreground'"
+                :class="isEffectCategory(category) ? 'text-modifier' : 'text-foreground'"
               />
               <span 
                 class="flex-1 truncate transition-colors"
-                :class="category.isModifier ? 'text-modifier font-medium' : 'text-foreground'"
+                :class="isEffectCategory(category) ? 'text-modifier font-medium' : 'text-foreground'"
               >
                 {{ category.label }}
               </span>
               <span 
                 class="opacity-0 group-hover/ucat:opacity-70 transition-opacity text-[10px] shrink-0"
-                :class="category.isModifier ? 'text-modifier' : 'text-foreground'"
+                :class="isEffectCategory(category) ? 'text-modifier' : 'text-foreground'"
               >
-                {{ category.isModifier ? '(Effect)' : '(Value)' }}
+                {{ isEffectCategory(category) ? '(Effect)' : '(Value)' }}
               </span>
             </button>
           </div>
@@ -667,11 +665,11 @@ defineExpose({
                     <component
                       :is="getCategoryIcon(category.type)"
                       class="size-3.5 shrink-0 transition-colors"
-                      :class="category.isModifier ? 'text-modifier' : 'text-muted-foreground group-hover/cat:text-foreground'"
+                      :class="isEffectCategory(category) ? 'text-modifier' : 'text-muted-foreground group-hover/cat:text-foreground'"
                     />
                     <span 
                       class="flex-1 truncate transition-colors"
-                      :class="category.isModifier ? 'text-modifier font-medium' : 'text-muted-foreground group-hover/cat:text-foreground'"
+                      :class="isEffectCategory(category) ? 'text-modifier font-medium' : 'text-muted-foreground group-hover/cat:text-foreground'"
                     >
                       {{ category.label }}
                     </span>
@@ -681,9 +679,9 @@ defineExpose({
                       </span>
                       <span 
                         class="opacity-0 group-hover/cat:opacity-70 transition-opacity text-[10px] tabular-nums text-right w-full"
-                        :class="category.isModifier ? 'text-modifier' : 'text-muted-foreground group-hover/cat:text-foreground'"
+                        :class="isEffectCategory(category) ? 'text-modifier' : 'text-muted-foreground group-hover/cat:text-foreground'"
                       >
-                        {{ category.isModifier ? '(Effect)' : '(Value)' }}
+                        {{ isEffectCategory(category) ? '(Effect)' : '(Value)' }}
                       </span>
                     </div>
                   </button>
@@ -788,14 +786,14 @@ defineExpose({
                   <!-- Variant Categories -->
                   <div class="pl-6 pb-2 relative">
                     <button v-for="(cat, vIdx) in variant.categories" :key="vIdx" class="flex items-center gap-2 w-full px-2 py-1.5 rounded-sm text-xs hover:bg-accent/60 transition-colors text-left group/vcat" @click="handleCategoryClick(cat, variant)">
-                        <component :is="getCategoryIcon(cat.type)" class="size-3.5 shrink-0 transition-colors" :class="cat.isModifier ? 'text-modifier' : 'text-muted-foreground group-hover/vcat:text-foreground'" />
-                        <span class="flex-1 truncate transition-colors" :class="cat.isModifier ? 'text-modifier font-medium' : 'text-muted-foreground group-hover/vcat:text-foreground'">{{ cat.label }}</span>
+                        <component :is="getCategoryIcon(cat.type)" class="size-3.5 shrink-0 transition-colors" :class="isEffectCategory(cat) ? 'text-modifier' : 'text-muted-foreground group-hover/vcat:text-foreground'" />
+                        <span class="flex-1 truncate transition-colors" :class="isEffectCategory(cat) ? 'text-modifier font-medium' : 'text-muted-foreground group-hover/vcat:text-foreground'">{{ cat.label }}</span>
                         <!-- Variant category info -->
                         <span 
                           class="opacity-0 group-hover/vcat:opacity-70 transition-opacity text-[10px] shrink-0"
-                          :class="cat.isModifier ? 'text-modifier' : 'text-muted-foreground group-hover/vcat:text-foreground'"
+                          :class="isEffectCategory(cat) ? 'text-modifier' : 'text-muted-foreground group-hover/vcat:text-foreground'"
                         >
-                          {{ cat.isModifier ? '(Effect)' : '(Value)' }}
+                          {{ isEffectCategory(cat) ? '(Effect)' : '(Value)' }}
                         </span>
                     </button>
                   </div>

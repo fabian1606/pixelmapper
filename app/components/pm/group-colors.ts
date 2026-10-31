@@ -1,6 +1,7 @@
 /**
- * Group colors shared by the canvas overlay, the Distribution section and
- * the `pm.steps` grid rows (plan M4.3, M8.2): 8 distinguishable hues.
+ * Group colors of the `pm.steps` grid rows (plan M8.2): 8 distinguishable
+ * hues. Formerly shared with the modifier Distribution UI (removed in
+ * effect-editor Phase 1, D2).
  */
 export const GROUP_COLORS: readonly string[] = [
   '#f97316', // A orange

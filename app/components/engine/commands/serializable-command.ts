@@ -4,6 +4,7 @@ import type { SceneNode } from '~/utils/engine/core/group'
 import type { Fixture } from '~/utils/engine/core/fixture'
 import type { ModifierInstance } from '~/utils/engine/types'
 import type { Preset } from '~/utils/engine/preset-types'
+import type { Effect } from '~/utils/effects/types'
 
 /**
  * Extended Command that can be persisted to Supabase project_changes.
@@ -27,6 +28,10 @@ export interface ReplayContext {
   sceneNodes: SceneNode[]
   flatFixtures: Fixture[]
   modifiers: ModifierInstance[]
+  /** Live effect list (effect-editor plan §2.1); optional for minimal test contexts. */
+  getEffects?: () => readonly Effect[]
+  /** Replaces the effect list without history (e.g. preset activation replay). */
+  setEffects?: (next: Effect[]) => void
   savedPresets: Preset[]
   setSavedPresets: (p: Preset[]) => void
   getSelectedPresetId: () => string | null

@@ -63,7 +63,7 @@ export function useModifierPhase(m: () => ModifierInstance | null | undefined): 
     const c = sampleClock();
     clock.value = c;
     timePhase.value = speedPhase(inst.speed, c.timeMs, c.beatTime);
-    position.value = inst.speed.mode === 'infinite' ? null : timePhase.value - Math.floor(timePhase.value);
+    position.value = timePhase.value - Math.floor(timePhase.value);
   }
 
   onMounted(() => { raf = requestAnimationFrame(tick); });

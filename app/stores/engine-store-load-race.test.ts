@@ -96,7 +96,7 @@ async function projectSnapshot(): Promise<ProjectSnapshot> {
   a.name = 'Stage A';
   const b = Fixture.createRGBFixture('fx-b');
   b.name = 'Stage B';
-  return serializeProject([a, b], [], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [], [], null, 128);
+  return serializeProject([a, b], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [], [], null, 128);
 }
 
 /** Fixture ids of a stored/serialized snapshot (flattened). */

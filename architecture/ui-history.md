@@ -8,6 +8,7 @@
 - Supports drag-and-drop to update `fixture.fixturePosition`.
 - Positions are normalized (0–1), making them resolution-independent.
 - Updated positions are immediately encoded into the next `layoutPacket` rebuild (via the `watch(flatFixtures)` watcher in engine-store).
+- **Modifier overlays removed**: the modifier canvas overlays (distribution handle, order tool, rank badges, palette stops, canvas-hint handles, field preview) were removed with the modifier UI in Phase 1 of the effect editor (plan D2). Modifiers stay an engine concept (plugin runtime, `effectEngine.modifiers`, operations); the pure canvas-hint geometry (`canvas-hints/canvas-hint-geometry.ts`) is kept for reuse.
 - **Swap handles (Figma-style)**: with ≥2 fixtures selected (groups count via their members, max 400), an SVG overlay draws a small grey dot at each selected fixture's visual center. Dragging a dot drags that fixture with the pointer. Every fixture's pre-drag footprint is frozen at drag start as its hover zone (`pointInFootprint`, +4 px). Hovering another fixture's zone moves that fixture into the dragged fixture's original place and shows a ghost outline (`fixtureFootprint`) of the dragged fixture where the partner stood. Leaving the zone sends the partner back. Releasing on a partner snaps into the ghost; both changes are one `MoveFixtureCommand` (x/y only; z and rotation stay). Releasing elsewhere or leaving the viewport returns everything to the original positions. Code: `composables/use-swap-handles.ts` (pointer, live placement, ghost) and `utils/engine/swap-positions.ts` (pure math — kind fixtures swap by AABB center, not origin).
 
 ### 60 fps Rendering Optimizations
@@ -52,6 +53,21 @@ watch(() => history.version.value, () => {
     }
 })
 ```
+
+## Modifier UI (removed)
+
+Phase 1 of the effect editor (plan D2, [effect-editor-implementation-plan.md](effect-editor-implementation-plan.md)) removed the modifier UI: `ChaserModifiersList`, `modifier-card/`, `ModifierGenericFields`, the `distribution/` section and overlays, `ModifierCanvasHandles`, `use-chaser-modifiers.ts`, the pinned-modifiers and distribution-tool stores, and the modifier-only plugin-host pieces (`RecipeBar`, `RecipeThumb`, `EndlessStrip`, `ModifierPreview`, `ModifierFieldOverlay`, `NewModifierDialog`, `PluginLibraryDialog`, `DesignPrinciplesDialog`, `PluginIframePanel`, `use-plugin-draft`). The `modifiers:*` extension slots are gone with it. `ParamForm` / `ParamFormGroups` stay (fixture kinds). Engine modifiers remain.
+
+## Effect panel (Steps · Motion · Texture)
+
+`CategoryEffectsManager.vue` is the effect section of the properties panel (approved UX 1A, plan §4.5): the mode switch Steps | Motion | Texture at the very top (counter from two elements), then one tab component from `app/components/engine/effect-panel/`:
+
+- `StepsTab` — TIMING (`LayerTimingRow`: Step Length | Fade Length, offset | playback; only from two steps), step chips with color swatches; the channel faders follow below as before. Steps live on the chasers (`use-chaser-steps.ts`; deleting a step goes through the timeline's `use-timeline-steps.ts`).
+- `MotionTab` (2B) — TIMING, segment chips ("+" arms the Arrow tool), SEGMENT (kind, Strength), ENVELOPE (`EnvelopeEditor`: preset + repeat, four draggable points), More (Easing).
+- `TextureTab` (3B) — TIMING, texture chips ("+" adds Noise over the whole section), NOISE preset, STRENGTH (`StrengthCurveEditor`), SHAPE, More (Coherence, Sync).
+- Empty layers show `EmptyLayerState` (E-B: "Draw Arrow" / "Add Noise").
+
+`LayerTimingRow` builds on `SpeedControl.vue` (mode toggle + length combobox: type "32" / "1/4" or pick). Every edit goes through `useActiveEffect()` (`app/composables/effects/use-active-effect.ts`): `update` = one undo step (split/create on the first edit included), `preview` → `commitPreview` / `cancelPreview` for drags. Tab, selection and tools live in `effect-editor-store`; `FixturePropertiesSidebar` mirrors its category and fixtures into the store (`setPanelContext`) and installs `useActiveEffectSync()`, which opens/re-keys the shown effect and reports the element ids per layer (auto-open of the timeline, D8). Delete/Backspace inside the panel deletes the selected element (last step protected); hidden until Phase 5: Front, Anchor, Pattern, Sparkle, Strobe.
 
 ## Context Menu System
 

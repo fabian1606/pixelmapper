@@ -17,10 +17,11 @@ main thread                                  engine worker (engine-worker.ts)
 ───────────                                  ────────────────────────────────
 engine-store.ts                              WasmEngine (rs-engine-core)
   build packets on change ──dispatch──────►    dispatch_bin(0x14 / 0x15)
+  buildEffectsBin ──syncEffects/dispatch──►    dispatch_bin(0x17)
   buildModifiersBin ──modifiers-sync──────►    WorkerPluginBridge.setTable + dispatch_bin(0x16)
   plugin-store loadWasm ──plugin-load─────►    WorkerPluginBridge.load (PluginInstance per instance)
                                                setInterval(16 ms): render → canvas.draw
-  onFrame(dmx, elapsed, signatures) ◄─frame─   DMX copy (+ requested signature tuples)
+  onFrame(dmx, elapsed, signatures, beatTime) ◄─frame─  DMX copy, beat time (+ signature tuples)
   → connectors, live hub, UI
   Watchdog: no frame for 1 s → respawn worker, replay packets/plugins,
             suspend non-built-in plugins (toast)
@@ -39,9 +40,13 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 | Module | Role |
 |--------|------|
 | `engine.rs` | `EffectEngine`: targets, heads, instances, `render`, blending, signature readback |
-| `bin_protocol.rs` | Payload parsers for 0x14 / 0x15 / 0x16 (see [binary-protocol.md](binary-protocol.md)) |
+| `bin_protocol.rs` | Payload parsers for 0x14 / 0x15 / 0x16 / 0x17 (see [binary-protocol.md](binary-protocol.md)) |
+| `timing.rs` | Layer timing of the effect editor: clock, common cycle, playback, per-step positions (§ Effect timing); mirrored in `app/utils/effects/timing.ts`, parity-tested on `timing_vectors.json` |
+| `effects.rs` | Effects stage: targets of an effect, mask + textures on intensity channels |
+| `motion.rs` | Motion segments: spatial position, easing, envelope, mask |
+| `texture.rs` | Textures: strength LUT, native Noise (port of `plugins/noise`), Sparkle, Strobe, anchor weights (front / space area) |
 | `signatures.rs` | `Signature` (scalar / rgb / panTilt), color-system read/write (RGB, RGBW, RGBA, CMY), 16-bit pairs, range remap |
-| `phase.rs` | Speed phase (time / beat / infinite) and phase speed |
+| `phase.rs` | Speed phase (time / beat; a length of 0 is frozen) and phase speed |
 | `distribution.rs` | Per-sample `spatial`, `rank`, `distGroup` of an instance's distribution (ADR A20); mirrored in `app/utils/engine/distribution/sample.ts`, parity-tested on `distribution_table.json` |
 | `beat_clock.rs` | Piecewise BPM integral (`set_bpm_at`) so beat time is continuous across tempo changes |
 | `runtime.rs` | `ModifierRuntime` trait, `FrameCtx` / `Sample` (16 f32 each), `NullRuntime` |
@@ -50,8 +55,12 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 
 ### Render pipeline (`EffectEngine::render`)
 
-1. **Base values** — every target's chaser value (0–255) into `base_buffer` and `render_buffer`.
-2. **Modifiers, in list order** — for each enabled instance:
+1. **Base values** — every target's chaser value (0–255) into `base_buffer` and `render_buffer` (step at the layer clock, see Effect timing; a step fades in from the previous step in play order over `fadeDuration`).
+2. **Effects** (packet 0x17, `effects.rs`) — for each effect, every coarse channel of its category types on its fixtures that is an *intensity* channel (color types RED…INDIGO and DIMMER, ids 0–13; others pass through, plan D7) is multiplied by:
+   - the **motion mask** at the motion progress: 1 without segments; else the sum of the active segments clamped to 0–1, 0 outside every segment. Segment value = `strength × envelope(frac(phase))` with `q` = eased local progress in the segment window and `s` = the sample's spatial position (`distribution.rs`: travel = linear origin→target, expand = radial with the radius as handle length, rotate = conical, pattern = folded rank / rank count). Travel/expand: `phase = q × (repeat + 1) − s`, 0 outside `0..repeat` (every sample with s in 0–1 gets `repeat` full passes inside the segment); rotate and pattern: `phase = q × repeat − s`, cyclic (pattern = one round through the ranks per repeat; ranks resolved and folded by `every` in TS, `app/utils/effects/pattern.ts`; fixtures without a rank stay dark). `front: spot` (width > 0, travel/rotate) multiplies the segment value by `1 − smoothstep(w/4, w/2, d)`: travel `d` = distance from the arrow line, rotate `d` = distance from the orbit ring (radius, else |target − origin|, else 0.25) — an orbiting spot. The envelope normalizes attack/hold/release/gap to one pass (linear ramps; all 0 = hold);
+   - every active **texture** (window on the texture progress): `v ← v × (1 − k × (1 − n))`, `k` = strength LUT at the texture's local progress, `n` = texture value. Noise is keyed per fixture head (fixture hash, head, texture seed) and steps `rate` times per beat (default 8); coherence uses Perlin patches at the sample position. Sparkle (per head, seeded): 8 slots per beat, a slot flashes with probability `density` at a random point inside it, the flash decays as `(1 − age/decay)²` over 0.05–2 beats; `n` = flash level (0 between flashes). Strobe: `n = frac(phase + scatter × hash(head)) < flash ? 1 : 0`, phase = beat time / rate (beats) or `time_ms / 1000 × rate` (Hz) when the texture layer is in time mode. Anchors weight `k`: `progress` × 1, `front` × the summed motion mask of the sample, `space` × the area weight (1 inside the rectangle, smoothstep to 0 over a soft edge of 15 % of its smaller side, min 0.01).
+   The result also becomes the modifiers' base (`base_buffer`).
+3. **Modifiers, in list order** — for each enabled instance:
    1. *Collect samples* by signature: `scalar` → one sample per targeted channel (filtered by channel types and fixture mask); `rgb` → one per head with a color system; `panTilt` → one per head with pan + tilt.
    2. *Fill `FrameCtx`*: time, beat time, BPM, phase speed, arity, instance seed, strength, and (v1.1) `timePhase`, `rankCount`, `distGroupCount`, (v1.2) `spread` and the handle.
    3. *Fill samples*:
@@ -66,7 +75,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
       - `scale` (A20): `factor = 1 − strength + strength × out`, `mapped = base × factor`; `add` applies `prev + (mapped − base)`, `multiply` `prev × factor`, others combine `prev` and `mapped`.
       - `absolute`: `mixed = blendOp(prev, out)`, then `prev + (mixed − prev) × strength`.
       - rgb heads write through their color system (RGBW white = min(r, g, b), CMY inverted); pan/tilt write 16-bit pairs when a fine channel exists.
-3. **DMX** — `render_buffer` remapped to each channel's `[rangeMin, rangeMax]` into `dmx_buffer`.
+4. **DMX** — `render_buffer` remapped to each channel's `[rangeMin, rangeMax]` into `dmx_buffer`.
 
 ### Signature readback (live values)
 
@@ -85,8 +94,27 @@ pub fn retry_disabled(&mut self)                                   // after plug
 pub fn read_signatures(&self, requests: &[u32]) -> Vec<f32>
 pub fn read_head_signatures(&self, requests: &[u32]) -> Vec<f32>
 pub fn get_dmx_view(&self) -> js_sys::Uint8Array                   // zero-copy
+pub fn beat_time(&self, time_ms: f32) -> f32                       // ABI 2: beat time of a frame
 pub fn engine_abi_version() -> u32                                  // free function: host handshake
 ```
+
+The worker sends `beatTime` (`engine.beat_time(elapsed)`) with every frame message; `EffectEngine` keeps `lastElapsedMs` / `lastBeatTime` and passes it as the 4th `onFrame` argument (effect timeline playhead, plan §4.4).
+
+## Effect timing (ABI 2)
+
+Steps (chasers), motion and texture share one timing model (`timing.rs` ⇄ `app/utils/effects/timing.ts`, effect-editor plan §2.3):
+
+```
+clock  = beatTime + beatOffset (beat mode) or timeMs (time mode)
+length = speed length (beatValue / timeMs); steps: sum of the step lengths
+c      = clock mod cycle                     (cycle 0 = no common restart)
+n, p   = floor(c / length), frac(c / length)
+loop → p   pingpong → n odd ? 1 − p : p   once-hold → n ≥ 1 ? 1 : p
+```
+
+`cycle` is the effect's common restart length per unit: the longest *non-empty* layer of that unit (steps only while playing with ≥ 2 steps, motion/texture only with elements; `effectCycle` in timing.ts). The host writes it into `ChannelChaserConfig.cycle` (unit of `stepDuration`); `buildEffectsBin` computes it for the motion and texture timings (steps read from the chaser of the effect's first category channel). Layers of different units run separately.
+
+Chasers: `stepLengths[i]` (in `stepDuration`'s unit; missing = `stepDuration`) give each step its own length; the step at `p × total` is shown, fading in from the previous step in play order (loop wraps; pingpong/once-hold have no fade source at the section edge; steps without length are skipped). Beat-mode chasers now count on the beat clock (`beatTime`, continuous across tempo changes) instead of `timeMs × bpm`, and step 0 starts at beat 0 (before ABI 2 the fade-in target was the *next* step, i.e. every step was shown one slot early). Elements (segments, textures) map `start..end` onto `p` (half-open, a window ending at 1 includes 1). `infinite` is gone: the wire id 2 parses as a beat length of 0 (static).
 
 ## Plugin runtime
 
@@ -134,6 +162,7 @@ The store builds binary packets when the model changes and dispatches only chang
 | Watcher | Rebuilds |
 |---------|----------|
 | fixtures (deep) | layout (0x14) + channels (0x15) |
+| effects | effects (0x17) via `buildEffectsBin(effects, flatFixtures)` → `engine.syncEffects(packet)` (framed packet; cached and replayed on respawn) |
 | global bases | channels |
 | `modifiers` (deep) | modifiers (0x16) + plugin table; ensures the referenced plugins are loaded into the worker |
 
@@ -141,7 +170,7 @@ A light rAF loop forwards changed packets to the worker (`subarray(5)` strips th
 
 ## Modifier instances (TS model)
 
-`ModifierInstance` (`app/utils/engine/types.ts`, ADR §6.3/A20): `id`, `plugin` (hash), `signature`, `targetChannels`, `targetFixtureIds?`, `blendMode`, `strength` (0–1), `speed`, `distribution`, `params`. Instances are plain JSON (cloned with `cloneModifier`); `createModifier(hash)` fills manifest defaults (params and `distribution.default`). On add, the recipe matching the selection is applied and placed on it (`use-chaser-modifiers.ts`, `recipes.ts`). Cards (`modifier-card/ModifierCard.vue`) render recipes, `ParamForm` v2 (composite editors, tiers, `when`), the tempo row, the shared `DistributionSection` and "More" (blend mode).
+`ModifierInstance` (`app/utils/engine/types.ts`, ADR §6.3/A20): `id`, `plugin` (hash), `signature`, `targetChannels`, `targetFixtureIds?`, `blendMode`, `strength` (0–1), `speed`, `distribution`, `params`. Instances are plain JSON (cloned with `cloneModifier`); `createModifier(hash)` fills manifest defaults (params and `distribution.default`). On add (operations layer), the recipe matching the selection is applied and placed on it (`recipes.ts`). The modifier card UI (cards, recipe bar, Distribution section, canvas overlays) was removed in effect-editor Phase 1 (D2); modifiers remain an engine concept.
 
 ### Distribution
 
@@ -161,7 +190,7 @@ Grouping (recipes only) maps ranks to groups (`spatial = group / n`); `reverse` 
 ### SpeedConfig
 
 ```ts
-{ mode: 'time' | 'beat' | 'infinite'; timeMs: number; beatValue: number; beatOffset: number }
+{ mode: 'time' | 'beat'; timeMs: number; beatValue: number; beatOffset: number }
 ```
 
-`time`: phase = timeMs / speed.timeMs. `beat`: phase = (beatTime + beatOffset) / beatValue. `infinite`: phase 0 (frozen).
+`time`: phase = timeMs / speed.timeMs. `beat`: phase = (beatTime + beatOffset) / beatValue. A length of 0 (and the former `infinite`, wire id 2) is frozen at phase 0.

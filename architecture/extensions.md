@@ -61,7 +61,7 @@ Scopes (`ScopeMap` in `packages/extension-api/src/scopes.ts`) are readonly views
 
 - Views are **fresh plain objects** built by projections in `app/utils/extensions/scope-views.ts` (`fixtureView`, `channelView`, `signatureTargetFor`, `modifierView`, …). In dev they are deep-frozen: mutating one throws a `TypeError`.
 - Projections are lazy (`computed`): they only run when something reads the scope, e.g. a slot contribution with a `when` predicate.
-- For `v-for` items use `<ScopeProvider name="modifier" :get="() => modifierView(m, blend)">` (no DOM).
+- For `v-for` items use `<ScopeProvider name="preset" :get="() => presetView(p)">` (no DOM).
 - A component cannot inject what it provides itself; to capture its own scopes (e.g. for a context menu) pass them: `useScopeSnapshot({ fixture: fixtureScopeRef })`.
 
 | Scope | Provided by |
@@ -69,7 +69,7 @@ Scopes (`ScopeMap` in `packages/extension-api/src/scopes.ts`) are readonly views
 | `project`, `selection`, `viewport` | `app.vue` via `provideRootScopes()` (`viewport` mirrors the project page's 2D/3D/raw switch and the live route) |
 | `fixture` | scene rows (`FixtureSidebarNode`), properties sidebar and selection inspector (`SelectionInfoSection`; single selection) |
 | `channel`, `signature` | channel controls (`FixturePropertyControl`) |
-| `modifier` | modifier cards (`ChaserModifiersList`) |
+| `modifier` | none since effect-editor Phase 1 (D2): the modifier card UI that provided it was removed; the scope type stays in the API |
 | `preset` | preset rows (`PresetsSidebar`) |
 | `liveWidget`, `livePage` | `LiveWidget.vue`, live page |
 
@@ -99,7 +99,6 @@ Current slot ids (run `PM_DEBUG_SLOTS=1 bun run dev:nuxt` to see them labelled i
 - `scene:header`, `scene/fixture:badges|actions`, `scene/group:badges|actions`
 - `selection:after` — the selection inspector at the bottom of the scene sidebar (`SelectionInfoSection`): below the fields of a **single** selected fixture (DMX address, mode, kind config), with `fixture`; multi-selections render no slot. For per-fixture sections that belong next to address/mode, e.g. the RDM section of `connector-artnet`. The inspector is capped at 60 % of the sidebar and scrolls, so contributions should stay compact (sidebar width ≈ 230 px).
 - `properties:header|before|after`, `properties/<category>:actions|before|after|items` (`intensity`, `color`, `position`, `beam`, `shaping`, `effects`, `control`), `properties/<category>/channel:badges|actions` — the panel-level `properties:*` slots render only while a category is open: header/before above the category, `after` below it in its own scroll area (at most half the panel); `fixture` is provided for a single selection only
-- `modifiers:*`, `modifiers/modifier:badges|actions`, `modifiers/add:items`
 - `presets:header|before|after`, `presets/preset:badges|actions`
 - `library:*`, `library/categories:items`, `library/<manufacturer>:items`, `add-fixture/sources:items`
 - `header:start|end` (app header), `live:start|end` (live mode toolbar)

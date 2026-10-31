@@ -8,7 +8,8 @@ The single source of truth for the workspace. Owns:
 
 - **`sceneNodes`** (`shallowRef<SceneNode[]>`) — The fixture/group tree
 - **`flatFixtures`** (`computed`) — All fixtures flattened, used by watchers and the render loop
-- **`activeEffects`** (`ref<Effect[]>`) — Currently active effects
+- **`effects`** (`shallowRef<Effect[]>`) — Motion + texture of each effect (effect-editor plan §2.1). Replaced immutably through `setEffects` (no history), which rewrites the chasers' common `cycle` (`applyEffectCycles`) and rebuilds the effects packet (0x17, `buildEffectsBin`, `effectLayersRevision`, dispatched by the render loop via `engine.syncEffects`; also rebuilt on every fixture/layout flush). User edits go through `SetEffectCommand` (snapshot `{ effectId, before, after }`, null = create/delete; split/create flows from `effect-identity.ts` run as one `CompositeCommand` via `commitEffectChanges`). Drags preview with `previewEffect` and commit one `SetEffect` on release. Saved in `ProjectSnapshot.effects`; synced by the `SetEffect` merge adapter (list keyed by id).
+- **`modifiers`** (`ref<ModifierInstance[]>`) — Legacy modifier list (plan D2): still rendered by the engine, always `[]` after a load (D10)
 - **`globalBases`** (`ref<Record<string, number>>`) — Default channel values (DIMMER=255, RGB=0, etc.)
 - **`selectedIds`** (`shallowRef<Set>`) — Currently selected fixture/group IDs
 - **`engine`** (`markRaw(EffectEngine)`) — The WASM wrapper, entirely outside Vue's tracking
@@ -77,12 +78,13 @@ const currentChannelValue = computed(() => {
 
 ## Preset System
 
-Presets store a snapshot of channel states (and modifier effects) for specific fixtures:
+Presets store a snapshot of channel states (with the chaser timing `stepLengths` / `playback` / `cycle`) and of effects (`PresetCategory.effect`, motion + texture) for specific fixtures:
 
 - **Selective application**: Each preset stores `fixtureIds` indicating which fixtures it covers. Loading a preset does not affect fixtures not listed in it.
 - **Diffing**: The engine compares live programmer state against a preset's snapshot (filtered by `fixtureIds`) to detect unsaved changes. Editing a non-preset fixture doesn't mark the preset as modified.
 - **Save / delete / overwrite** go through the command system (`preset-commands.ts`), so they are fully undoable.
-- **Modifier ids**: applying a preset recreates its modifier snapshots with their saved ids (so the diff matches them), except when an id is already live (a surviving instance outside the preset, or the same id in two categories of a resolved preset): then the copy gets a fresh id (`reconstructEffect(snap, takenIds)` in `preset-apply.ts`). Pinned modifiers and card splits always get fresh ids. Two live instances must never share an id; `deserializeProject` repairs older projects in place (`dedupeModifierIds`: the first occurrence keeps its id, so live widget mappings stay on it).
+- **Effect ids**: applying a preset re-adds each effect snapshot with its saved id (a fresh one only when that id is already live), so re-applying keeps ids stable and the diff matches.
+- **Modifier ids** (legacy, pinned modifiers only): applying a preset recreates its modifier snapshots with their saved ids (so the diff matches them), except when an id is already live (a surviving instance outside the preset, or the same id in two categories of a resolved preset): then the copy gets a fresh id (`reconstructEffect(snap, takenIds)` in `preset-apply.ts`). Pinned modifiers and card splits always get fresh ids. Two live instances must never share an id; `deserializeProject` repairs older projects in place (`dedupeModifierIds`: the first occurrence keeps its id, so live widget mappings stay on it).
 
 ### Active preset — single source of truth
 
@@ -107,3 +109,7 @@ Preset activation is **persisted but not undoable** — it must survive a reload
 
 - `selectedPresetId` is part of `ProjectSnapshot` (`serialize.ts`), restored by `applyProjectSnapshot`.
 - Activations *after* the last snapshot are replayed from the tail via the `SetActivePreset` command (`preset-commands.ts`), whose `execute()` re-runs `applyActivePreset` so the restored fixture state matches the restored `selectedPresetId`. It is registered with `registerCommand` for replay but pushed via `persistChange()` — i.e. it bypasses the undo stack. See [Live Collaboration → Preset Activation](live-collaboration.md) for the broadcast + persist flow.
+
+## Effect editor state (`effect-editor-store.ts`)
+
+Session-only UI state of the effect panel (not persisted, no undo — rule 30), a Pinia wrapper around the pure reducer `app/utils/effects/editor-state.ts`: shown effect, active tab (steps / motion / texture), the single selection `{ layer, id } | null` (Grundgesetz: a selection is always on the active tab's layer), remembered selection and tool per tab (a tool falls back to Select after creating an element), timeline open, and `manuallyClosed` per effect (D8: auto-open when a layer grows 1→2 or on opening/switching to a layer with ≥ 2 elements, unless the user closed it for that effect; never auto-close). Callers report the element ids per layer (`elementsChanged`; steps = indices from the chaser `stepsCount`).

@@ -9,8 +9,20 @@ import { useHistory, setPersistenceHooks, lastSeenSequenceNumber, clearHistory }
 import { useConnectionsStore } from '~/stores/connections-store';
 import {
   TYPE_LAYOUT_BIN, TYPE_CHAN_BIN,
-  buildLayoutBin, buildChannelsBin, buildModifiersBin,
+  buildLayoutBin, buildChannelsBin, buildModifiersBin, buildEffectsBin,
 } from '~/utils/connectors/binary-encoder';
+import type { Effect } from '~/utils/effects/types';
+import { cloneEffect, cloneEffects } from '~/utils/effects/defaults';
+import { applyEffectCycles } from '~/utils/effects/effect-cycles';
+import { applyEffectGradients } from '~/utils/effects/gradient-bake';
+import { sidebarPatternGroups } from '~/utils/effects/pattern';
+import type { EffectChange } from '~/utils/effects/effect-identity';
+import {
+  SET_EFFECT_COMMAND_TYPE,
+  buildEffectEditCommand,
+  setEffectCommandFromPayload,
+  type EffectsHost,
+} from '~/components/engine/commands/set-effect-command';
 import {
   serializeProject,
   deserializeProject,
@@ -63,7 +75,6 @@ import { dropForeignCopyForOpen } from '~/utils/account/foreign-cache';
 import { getAccountPolicy } from '#platform';
 import type { GlobalFunctionType, GlobalFunctionConfig, StrobeConfig, BlindConfig } from '~/utils/live/types';
 import { parseHexColor } from '~/utils/engine/color-math';
-import { usePinnedModifiersStore } from '~/stores/pinned-modifiers-store';
 import { trace } from '~/utils/perf';
 import { getProjectStore } from '~/utils/persistence/project-store';
 import { saveSnapshot as saveServerSnapshot, type RemoteClient } from '~/utils/sync/remote-api';
@@ -121,7 +132,8 @@ export const useEngineStore = defineStore('engine', () => {
    */
   type ChannelSnap = { stepValues: number[]; stepsCount: number; isPlaying: boolean };
   let baseSnapshot: Map<string, ChannelSnap> | null = null;
-  let baseModifiersSnapshot: import('~/utils/engine/types').ModifierInstance[] | null = null;
+  /** Effects at the moment the overwrite stack became non-empty. */
+  let baseEffectsSnapshot: Effect[] | null = null;
 
   /** Strobe needs a timer to alternate dimmer values. Only the top-of-stack strobe is active. */
   let strobeTimer: ReturnType<typeof setInterval> | null = null;
@@ -148,10 +160,9 @@ export const useEngineStore = defineStore('engine', () => {
     return snap;
   }
 
-  function _restoreModifiersSnapshot(snap: import('~/utils/engine/types').ModifierInstance[]) {
-    const cloned = cloneModifiers(snap);
-    modifiers.value.splice(0, modifiers.value.length, ...cloned);
-    engine.modifiers = modifiers.value;
+  /** Puts the effects back to the state before the overwrites. */
+  function _restoreEffectsSnapshot(snap: Effect[]) {
+    setEffects(cloneEffects(snap));
   }
 
   function _restoreBaseSnapshot(snap: Map<string, ChannelSnap>) {
@@ -220,15 +231,12 @@ export const useEngineStore = defineStore('engine', () => {
           ch.chaserConfig.stepsCount = 1;
           ch.chaserConfig.activeEditStep = 0;
           ch.chaserConfig.isPlaying = false;
-          ch.currentBaseValue = 0;
         }
       }
-      modifiers.value.splice(0, modifiers.value.length);
       // Use the exact same code path as the preset Play button so the result
       // matches what the user programmed (type-checks snapshots, sets base
-      // values, reconstructs modifiers).
-      applyPreset(overwritePreset, fixtures, modifiers.value);
-      engine.modifiers = modifiers.value;
+      // values, rebuilds the effects); the overwrite starts without effects.
+      setEffects(applyPreset(overwritePreset, fixtures, []));
       return;
     }
 
@@ -283,11 +291,11 @@ export const useEngineStore = defineStore('engine', () => {
     if (existingIdx !== -1) overwriteStack.value.splice(existingIdx, 1);
     if (wasEmpty) {
       baseSnapshot = _captureBaseSnapshot();
-      baseModifiersSnapshot = cloneModifiers(modifiers.value);
+      baseEffectsSnapshot = cloneEffects(effects.value);
     }
     overwriteStack.value.push({ key, type, config });
     if (baseSnapshot) _restoreBaseSnapshot(baseSnapshot);
-    if (baseModifiersSnapshot) _restoreModifiersSnapshot(baseModifiersSnapshot);
+    if (baseEffectsSnapshot) _restoreEffectsSnapshot(baseEffectsSnapshot);
     _applyTopOverwrite();
     flushEngineOutput();
   }
@@ -299,14 +307,14 @@ export const useEngineStore = defineStore('engine', () => {
     _stopStrobeTimer();
     if (overwriteStack.value.length === 0) {
       if (baseSnapshot) _restoreBaseSnapshot(baseSnapshot);
-      if (baseModifiersSnapshot) _restoreModifiersSnapshot(baseModifiersSnapshot);
+      if (baseEffectsSnapshot) _restoreEffectsSnapshot(baseEffectsSnapshot);
       baseSnapshot = null;
-      baseModifiersSnapshot = null;
+      baseEffectsSnapshot = null;
     } else {
       // Restore base first so a different overwrite type (e.g. strobe → blind)
       // doesn't leak the previous overwrite's values into untouched channels.
       if (baseSnapshot) _restoreBaseSnapshot(baseSnapshot);
-      if (baseModifiersSnapshot) _restoreModifiersSnapshot(baseModifiersSnapshot);
+      if (baseEffectsSnapshot) _restoreEffectsSnapshot(baseEffectsSnapshot);
       _applyTopOverwrite();
     }
     flushEngineOutput();
@@ -322,11 +330,11 @@ export const useEngineStore = defineStore('engine', () => {
     _stopStrobeTimer();
     if (overwriteStack.value.length > 0) {
       if (baseSnapshot) _restoreBaseSnapshot(baseSnapshot);
-      if (baseModifiersSnapshot) _restoreModifiersSnapshot(baseModifiersSnapshot);
+      if (baseEffectsSnapshot) _restoreEffectsSnapshot(baseEffectsSnapshot);
     }
     overwriteStack.value.splice(0);
     baseSnapshot = null;
-    baseModifiersSnapshot = null;
+    baseEffectsSnapshot = null;
     if (opts.flush !== false) flushEngineOutput();
   }
 
@@ -340,9 +348,70 @@ export const useEngineStore = defineStore('engine', () => {
     speedMultiplier.value = m;
   }
 
-  // Create a reactive array for effects that the UI can track,
-  // and bind it into the engine so the render loop uses it.
+  // Legacy modifier list (plan D2): still rendered by the engine, but always
+  // empty after a load (D10) and no longer edited by the UI.
   const modifiers = ref<import('~/utils/engine/types').ModifierInstance[]>([]);
+
+  // ── Effects (effect-editor plan §2.1) ─────────────────────────────────────
+  /**
+   * Motion + texture per category and fixture set. Replaced immutably (never
+   * mutated in place): every write goes through `setEffects`, which rebuilds
+   * the effects packet.
+   */
+  const effects = shallowRef<Effect[]>([]);
+  /** Bumped whenever the effects packet changes (render loop dispatch). */
+  const effectLayersRevision = ref(0);
+  /** Editor drag preview (one effect swapped in the packet only; no history, not saved). */
+  let effectPreview: Effect | null = null;
+
+  /** Replaces the effect list (no history) and refreshes the engine packets. */
+  function setEffects(next: Effect[]): void {
+    effects.value = next;
+    // Layer lengths may have changed: the chasers' common cycle follows.
+    const cyclesChanged = applyEffectCycles(effects.value, flatFixtures.value);
+    if (bakeEffectGradients() || cyclesChanged) markChannelsDirty();
+    rebuildEffectsPacket();
+    markEngineDirty();
+  }
+
+  /** Read/write port for `SetEffectCommand` (local edits and replay). */
+  const effectsHost: EffectsHost = {
+    getEffects: () => effects.value,
+    setEffects,
+  };
+
+  /**
+   * Shows `effect` in place of the effect with its id while a drag runs (null
+   * ends the preview). Commit the drag with one `SetEffect` on release
+   * (`commitEffectChanges`) using the drag-start snapshot as `before`.
+   */
+  function previewEffect(effect: Effect | null): void {
+    if (!effect && !effectPreview) return;
+    effectPreview = effect ? cloneEffect(effect) : null;
+    // A dragged gradient line / stop shows live.
+    if (bakeEffectGradients()) markChannelsDirty();
+    rebuildEffectsPacket();
+  }
+
+  /**
+   * The one place step gradients are baked into the chasers' step values
+   * (with the drag preview swapped in). Called when effects change and on
+   * every layout/channels rebuild (fixtures moved). True = values changed.
+   */
+  function bakeEffectGradients(): boolean {
+    return applyEffectGradients(engineEffects(), flatFixtures.value);
+  }
+
+  /**
+   * Executes the changes of one finished action (e.g. a split from
+   * `resolveEffectForEdit` plus the edit) as one undo step.
+   */
+  function commitEffectChanges(changes: readonly EffectChange[], description = 'Edit Effect'): void {
+    effectPreview = null;
+    const cmd = buildEffectEditCommand(effectsHost, changes, description);
+    if (cmd) useHistory().execute(cmd);
+    else rebuildEffectsPacket();
+  }
 
   // ── Extensions: project dependencies + project-level data (ADR D20, §5.8) ──
   /** Extensions the project cannot be opened without. */
@@ -450,6 +519,8 @@ export const useEngineStore = defineStore('engine', () => {
   let layoutPacket:   Uint8Array = buildLayoutBin([]);
   let channelsPacket: Uint8Array = buildChannelsBin([]);
   let modifiersPacket: Uint8Array = new Uint8Array(0);
+  /** Effects packet (0x17), framed; empty list until the first rebuild. */
+  let effectsPacket: Uint8Array = buildEffectsBin([], []);
   /** Plugin table (index → hash) of the current modifiers packet. */
   let modifierPlugins: string[] = [];
 
@@ -474,6 +545,18 @@ export const useEngineStore = defineStore('engine', () => {
     ({ packet: modifiersPacket, plugins: modifierPlugins } = trace('packet.modifiers', () =>
       buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest)));
     effectsRevision.value++;
+  }
+
+  /** The effects the engine renders (with the drag preview swapped in). */
+  function engineEffects(): Effect[] {
+    const p = effectPreview;
+    return p ? effects.value.map(e => (e.id === p.id ? p : e)) : effects.value;
+  }
+
+  /** Rebuilds the effects packet (the render loop dispatches it). */
+  function rebuildEffectsPacket(): void {
+    effectsPacket = trace('packet.effects', () => buildEffectsBin(engineEffects(), flatFixtures.value, sidebarPatternGroups(sceneNodes.value)));
+    effectLayersRevision.value++;
   }
 
   /** Shows `m` on the fixtures in place of the instance with its id (null ends the preview). */
@@ -621,12 +704,10 @@ export const useEngineStore = defineStore('engine', () => {
     overrideMap.value = new Map();
     clearHighlight();
     resetFixtureChannels(flatFixtures.value);
-    // Route effects clear through history so it's pushed to the Supabase tail
-    // and survives page reloads. Without this, the tail still contains the
-    // SetModifiers command that added the effect, which gets replayed on load.
-    const before = cloneModifiers(modifiers.value);
-    const history = useHistory();
-    history.execute(new SetModifiersCommand(engine, before, [], 'Clear all'));
+    // Route the effects clear through history so it's pushed to the change
+    // log and survives reloads (otherwise the SetEffect that created an
+    // effect would be replayed on load). One undo step for all effects.
+    commitEffectChanges(effects.value.map(e => ({ effectId: e.id, before: e, after: null })), 'Clear all');
   }
 
   function clearUniverseOverrides(universe: number) {
@@ -682,6 +763,7 @@ export const useEngineStore = defineStore('engine', () => {
   let lastDispatchedLayout   = -1;
   let lastDispatchedChannels = -1;
   let lastDispatchedEffects  = -1;
+  let lastDispatchedEffectLayers = -1;
   /** Cheap fingerprint of layout-relevant fixture data — used to skip buildLayoutBin
    *  when only channel values changed (the common case during preset/flash transitions).
    *  `null` = no layout packet built yet: an empty project's fingerprint is
@@ -719,8 +801,12 @@ export const useEngineStore = defineStore('engine', () => {
       layoutPacket = trace('packet.layout', () => buildLayoutBin(flatFixtures.value));
       layoutRevision.value++;
     }
+    // Fixtures or steps may have changed: refresh the chasers' common cycle first.
+    applyEffectCycles(effects.value, flatFixtures.value);
+    bakeEffectGradients();
     channelsPacket = trace('packet.channels', () => buildChannelsBin(flatFixtures.value));
     channelsRevision.value++;
+    rebuildEffectsPacket();
     ({ packet: modifiersPacket, plugins: modifierPlugins } = trace('packet.modifiers', () =>
       buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest)));
     ensurePluginsLoaded(modifierPlugins);
@@ -952,6 +1038,8 @@ export const useEngineStore = defineStore('engine', () => {
       if (lr !== lastDispatchedLayout)   { engine.dispatch(TYPE_LAYOUT_BIN,  layoutPacket.subarray(5));  lastDispatchedLayout   = lr; }
       if (cr !== lastDispatchedChannels) { engine.dispatch(TYPE_CHAN_BIN,     channelsPacket.subarray(5)); lastDispatchedChannels = cr; }
       if (er !== lastDispatchedEffects)  { engine.syncModifiers(modifiersPacket.subarray(5), modifierPlugins); lastDispatchedEffects = er; }
+      const xr = effectLayersRevision.value;
+      if (xr !== lastDispatchedEffectLayers) { engine.syncEffects(effectsPacket); lastDispatchedEffectLayers = xr; }
       animFrameId = requestAnimationFrame(renderLoop);
     };
 
@@ -973,6 +1061,8 @@ export const useEngineStore = defineStore('engine', () => {
       lastDispatchedChannels = channelsRevision.value;
       engine.syncModifiers(modifiersPacket.subarray(5), modifierPlugins);
       lastDispatchedEffects  = effectsRevision.value;
+      engine.syncEffects(effectsPacket);
+      lastDispatchedEffectLayers = effectLayersRevision.value;
     });
   }
 
@@ -1033,11 +1123,16 @@ export const useEngineStore = defineStore('engine', () => {
     return new SetModifiersCommand(engine, before, after, 'SetModifiers (replay)');
   });
 
+  // SetEffect replay needs the live effect list (same reason as SetModifiers).
+  registerCommand(SET_EFFECT_COMMAND_TYPE, (payload, _ctx) => setEffectCommandFromPayload(effectsHost, payload));
+
   function getReplayContext(): ReplayContext {
     return {
       sceneNodes: sceneNodes.value,
       flatFixtures: flatFixtures.value,
       modifiers: modifiers.value,
+      getEffects: () => effects.value,
+      setEffects,
       savedPresets: savedPresets.value,
       setSavedPresets: (p) => { savedPresets.value = p; },
       getSelectedPresetId: () => selectedPresetId.value,
@@ -1047,12 +1142,15 @@ export const useEngineStore = defineStore('engine', () => {
 
   function applyProjectSnapshot(snapshot: ProjectSnapshot) {
     const restored = deserializeProject(snapshot);
-    const { sceneNodes: nodes, savedPresets: presets, globalBases: bases, modifiers: effects, livePages, selectedPresetId: restoredPresetId, globalBpm: restoredBpm, clockEpoch: restoredEpoch, activeSectionMembers: restoredSectionMembers, savedPositions: restoredPositions } = restored;
+    const { sceneNodes: nodes, savedPresets: presets, globalBases: bases, modifiers: legacyModifiers, effects: restoredEffects, livePages, selectedPresetId: restoredPresetId, globalBpm: restoredBpm, clockEpoch: restoredEpoch, activeSectionMembers: restoredSectionMembers, savedPositions: restoredPositions } = restored;
     sceneNodes.value = nodes;
     savedPresets.value = presets;
     globalBases.value = bases;
-    modifiers.value = effects;
+    // Old modifiers are dropped on load (plan D10): `legacyModifiers` is always [].
+    modifiers.value = legacyModifiers;
     engine.modifiers = modifiers.value;
+    effectPreview = null;
+    effects.value = restoredEffects;
     selectedPresetId.value = restoredPresetId;
     // Restore global engine state captured in the snapshot (BPM + shared clock).
     // Snapshot stores the effective BPM at save time; treat it as the base.
@@ -1103,12 +1201,10 @@ export const useEngineStore = defineStore('engine', () => {
     // change log after it contains none of their commands (ADR §5.8).
     const removed = recomputeRequires();
     if (removed.length > 0) console.info('[engine] extensions no longer required:', removed.join(', '));
-    const pinnedStore = usePinnedModifiersStore();
     const liveStore = useLiveModeStore();
     return serializeProject(
       sceneNodes.value,
       savedPresets.value,
-      pinnedStore.pinnedModifiers,
       globalBases.value,
       modifiers.value,
       liveStore.pages,
@@ -1122,6 +1218,7 @@ export const useEngineStore = defineStore('engine', () => {
       liveStore.savedPositions,
       requires.value,
       projectExtension.extensionData,
+      effects.value,
     );
   }
 
@@ -1488,6 +1585,12 @@ export const useEngineStore = defineStore('engine', () => {
     setSpeedMultiplier,
     engine,
     modifiers,
+    effects,
+    effectLayersRevision,
+    setEffects,
+    effectsHost,
+    previewEffect,
+    commitEffectChanges,
     sceneNodes,
     requires,
     projectExtension,

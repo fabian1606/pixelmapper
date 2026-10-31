@@ -74,6 +74,7 @@ fn channels(values: &[(u16, f32)]) -> Vec<u8> {
         w.u16(1).u16(dmx).u8(1).u8(0).u8(0);
         for _ in 0..2 { w.u8(2).f32(0.0).f32(1.0).f32(0.0); }
         w.f32(v);
+        w.u8(0).f32(0.0).u8(0); // v2: loop, no cycle, no own lengths
     }
     w.0
 }
