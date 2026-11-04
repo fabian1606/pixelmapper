@@ -1,10 +1,9 @@
 /**
  * Live playhead of the effect timeline (plan §4.4, Phase 3 item 1).
  *
- * Reads the engine's clock from the last frame message
- * (`EffectEngine.lastBeatTime` / `lastElapsedMs`, set before `onFrame`
- * runs), extrapolates it to the current animation frame at the global BPM
- * and recomputes the playhead at most once per animation frame. It never
+ * Reads the engine's tempo layers via `EffectEngine.clockAt()` (the last
+ * frame's clock, extrapolated incl. the speed multiplier) and recomputes the
+ * playhead at most once per animation frame. It never
  * runs its own clock and does not take over `engine.onFrame` (the engine
  * store owns that callback). Pauses while the document is hidden. All math
  * lives in `~/utils/effects/timeline-playhead.ts`.
@@ -14,7 +13,7 @@ import type { ShallowRef } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
 import type { ChannelChaserConfig } from '~/utils/engine/types';
 import type { TimelineLayout } from '~/utils/effects/timeline-layout';
-import { computePlayhead, extrapolateClock } from '~/utils/effects/timeline-playhead';
+import { computePlayhead } from '~/utils/effects/timeline-playhead';
 import type { ClockReading, TimelinePlayhead } from '~/utils/effects/timeline-playhead';
 import type { Effect } from '~/utils/effects/types';
 
@@ -33,12 +32,9 @@ export function useEffectClock(source: () => EffectClockSource | null): { playhe
   const store = useEngineStore();
   const playhead = shallowRef<TimelinePlayhead | null>(null);
   let raf = 0;
-  // Last engine frame seen and when it arrived (main-thread time).
-  let frame: ClockReading = { beatTime: 0, timeMs: 0 };
-  let frameAt = 0;
 
   /** One animation frame: sample, extrapolate, recompute. */
-  function tick(now: number) {
+  function tick() {
     raf = requestAnimationFrame(tick);
     if (typeof document !== 'undefined' && document.hidden) return;
     const src = source();
@@ -46,12 +42,11 @@ export function useEffectClock(source: () => EffectClockSource | null): { playhe
       playhead.value = null;
       return;
     }
-    const { engine } = store;
-    if (engine.lastBeatTime !== frame.beatTime || engine.lastElapsedMs !== frame.timeMs) {
-      frame = { beatTime: engine.lastBeatTime, timeMs: engine.lastElapsedMs };
-      frameAt = now;
-    }
-    const clock = extrapolateClock(frame, now - frameAt, engine.globalBpm.value);
+    // Engine tempo layers, extrapolated from the last frame (incl. speed
+    // multiplier): beat-unit layers follow the effective beat, ms-unit
+    // layers the speed time — exactly what the engine renders effects with.
+    const c = store.engine.clockAt();
+    const clock: ClockReading = { beatTime: c.beatTime, timeMs: c.speedTimeMs };
     playhead.value = computePlayhead(src.layout, src.effect, src.steps, clock);
   }
 

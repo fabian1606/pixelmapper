@@ -14,6 +14,7 @@ pub mod texture;
 pub mod effects;
 pub mod distribution;
 pub mod beat_clock;
+pub mod speed_layer;
 pub mod runtime;
 pub mod room;
 
@@ -26,7 +27,9 @@ pub mod room;
 /// (stale or foreign `pkg/`). Bump both on every incompatible change.
 /// 2: chaser packet 0x15 v2, effects packet 0x17, `WasmEngine::beat_time`.
 /// 3: effects packet 0x17 v2 (spot width, pattern rank count, texture area).
-pub const ENGINE_ABI_VERSION: u32 = 3;
+/// 4: intensity packet 0x18, tempo layers (`align_beat`, `base_beat_time`, `speed_time`, `request_speed`, `speed`).
+/// 5: merge of 3 (effect editor) and 4 (tempo / intensity).
+pub const ENGINE_ABI_VERSION: u32 = 5;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]

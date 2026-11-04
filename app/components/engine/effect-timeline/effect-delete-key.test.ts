@@ -50,10 +50,7 @@ describe('useEffectDeleteKey', () => {
     const Page = defineComponent({
       setup() {
         useEffectDeleteKey(current, remove);
-        useShortcuts([
-          { key: 'Delete', label: 'Delete Selected', handler: deleteFixtures },
-          { key: 'Backspace', label: 'Delete Selected', handler: deleteFixtures },
-        ]);
+        useShortcuts([{ id: 'edit.delete', handler: deleteFixtures }]);
         return () => h('div');
       },
     });

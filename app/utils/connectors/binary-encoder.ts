@@ -21,6 +21,8 @@ export const TYPE_CHAN_BIN      = 0x15;
 export const TYPE_MODIFIERS_BIN = 0x16;
 /** Effect motion + texture layers (effect editor, ABI 2). */
 export const TYPE_EFFECTS_BIN   = 0x17;
+/** Intensity factors of master / group dimmers (see utils/engine/intensity.ts). */
+export const TYPE_INTENSITY_BIN = 0x18;
 
 const MAGIC0 = 0xaa, MAGIC1 = 0x55;
 
