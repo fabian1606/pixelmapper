@@ -263,7 +263,7 @@ describe('changeSegmentKind', () => {
     const next = changeSegmentKind(seg, 'pattern');
     expect(next.front).toBe('spot');
     expect([next.start, next.end]).toEqual([0.2, 0.4]);
-    expect(next.pattern).toEqual({ order: 'drawn', every: 2 });
+    expect(next.pattern).toEqual({ unit: 'fixture', order: 'drawn', fold: 2 });
     const e = setSegmentKind(withSegments(seg), 'a', 'rotate');
     expect(e.motion.items[0]!.kind).toBe('rotate');
   });

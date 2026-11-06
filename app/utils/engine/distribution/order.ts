@@ -30,19 +30,30 @@ function project(p: Vec2, a: Vec2, b: Vec2, mirror: boolean): number {
 }
 
 /**
- * Typical spacing of sorted values: the median of the gaps that are real
- * steps (> 1e-6 and ≥ ¼ of the largest gap), fallback 1. Ignoring the tiny
- * gaps inside roughly aligned pairs keeps imprecise symmetric rigs paired
- * (principle 7, plan R1).
+ * How the typical spacing is measured: `robust` ignores gaps below ¼ of
+ * the largest one (fixtures: imprecise symmetric rigs stay paired),
+ * `every` counts every real gap (heads: the pitch inside a fixture, not the
+ * distance between fixtures, plan §4.7).
  */
-function medianGap(sorted: readonly number[]): number {
+export type RankSpacing = 'robust' | 'every';
+
+/** Smallest gap `every` spacing counts (normalized world, ≈ 0.3 px). */
+const EVERY_MIN_GAP = 1e-4;
+
+/**
+ * Typical spacing of sorted values: the median of the gaps that are real
+ * steps (> 1e-6 and ≥ ¼ of the largest gap; with `every`: ≥ 1e-4), fallback
+ * 1. Ignoring the tiny gaps inside roughly aligned pairs keeps imprecise
+ * symmetric rigs paired (principle 7, plan R1).
+ */
+function medianGap(sorted: readonly number[], spacing: RankSpacing = 'robust'): number {
   const all: number[] = [];
   for (let i = 1; i < sorted.length; i++) {
     const g = sorted[i]! - sorted[i - 1]!;
     if (g > 1e-6) all.push(g);
   }
   const max = Math.max(0, ...all);
-  const gaps = all.filter(g => g >= max * 0.25);
+  const gaps = spacing === 'every' ? all.filter(g => g >= EVERY_MIN_GAP) : all.filter(g => g >= max * 0.25);
   if (gaps.length === 0) return 1;
   gaps.sort((x, y) => x - y);
   const m = gaps.length >> 1;
@@ -74,9 +85,9 @@ function cluster(entries: { key: string; p: number }[], tolerance: number): Reco
  * tolerance of `snap` × the median spacing. `mirror` ranks by the distance
  * from `a` on both sides.
  */
-export function projectionRanks(points: readonly OrderPoint[], a: Vec2, b: Vec2, snap: number, mirror = false): Record<string, number> {
+export function projectionRanks(points: readonly OrderPoint[], a: Vec2, b: Vec2, snap: number, mirror = false, spacing: RankSpacing = 'robust'): Record<string, number> {
   const entries = points.map(pt => ({ key: String(pt.id), p: project(pt, a, b, mirror) }));
-  const median = medianGap(entries.map(e => e.p).sort((x, y) => x - y));
+  const median = medianGap(entries.map(e => e.p).sort((x, y) => x - y), spacing);
   return cluster(entries, Math.max(0, snap) * median);
 }
 
@@ -88,10 +99,10 @@ export const DEFAULT_SNAP = 0.5;
  * fixtures lie clearly before its start and a quarter after it. Such a line
  * means "from here outward" and orders both sides symmetrically (plan R1).
  */
-export function lineStartsInside(points: readonly OrderPoint[], a: Vec2, b: Vec2): boolean {
+export function lineStartsInside(points: readonly OrderPoint[], a: Vec2, b: Vec2, spacing: RankSpacing = 'robust'): boolean {
   if (points.length < 3) return false;
   const proj = points.map(p => project(p, a, b, false));
-  const tolerance = DEFAULT_SNAP * medianGap([...proj].sort((x, y) => x - y));
+  const tolerance = DEFAULT_SNAP * medianGap([...proj].sort((x, y) => x - y), spacing);
   const before = proj.filter(p => p < -tolerance).length;
   const after = proj.filter(p => p > tolerance).length;
   const quarter = Math.max(1, Math.ceil(points.length / 4));
@@ -112,9 +123,10 @@ export function compactRanks(ranks: Record<string, number>): ResolvedRanks {
  * without one by projection on `order.line` (or the selection's main axis
  * when no line was drawn) — joining an explicit rank whose projection lies
  * within the snap tolerance, else appended after the explicit ranks in
- * projection order. Finally compacted to 0..n−1.
+ * projection order. Finally compacted to 0..n−1. `spacing` picks how the
+ * cluster tolerance is measured (`RankSpacing`).
  */
-export function resolveRanks(dist: Pick<Distribution, 'order'>, fixtures: readonly OrderPoint[]): ResolvedRanks {
+export function resolveRanks(dist: Pick<Distribution, 'order'>, fixtures: readonly OrderPoint[], spacing: RankSpacing = 'robust'): ResolvedRanks {
   if (fixtures.length === 0) return { ranks: {}, rankCount: 0 };
   const { order } = dist;
   const explicit: Record<string, number> = {};
@@ -128,11 +140,11 @@ export function resolveRanks(dist: Pick<Distribution, 'order'>, fixtures: readon
     const line = order.line ?? analyzeSelection(fixtures).axis;
     const mirror = !!order.mirror;
     if (Object.keys(explicit).length === 0) {
-      Object.assign(explicit, projectionRanks(rest, line.a, line.b, order.snap, mirror));
+      Object.assign(explicit, projectionRanks(rest, line.a, line.b, order.snap, mirror, spacing));
     }
     else {
       const proj = new Map(fixtures.map(f => [String(f.id), project(f, line.a, line.b, mirror)]));
-      const tolerance = Math.max(0, order.snap) * medianGap([...proj.values()].sort((x, y) => x - y));
+      const tolerance = Math.max(0, order.snap) * medianGap([...proj.values()].sort((x, y) => x - y), spacing);
       const known = Object.entries(explicit).map(([k, r]) => ({ r, p: proj.get(k)! }));
       const unmatched: { key: string; p: number }[] = [];
       for (const f of rest) {

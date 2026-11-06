@@ -90,14 +90,16 @@ struct Seg {
     /// Front id (0 band, 2 spot) and spot width.
     front: u8,
     width: f32,
-    /// Pattern: rank count and (fixture index, rank) entries.
+    /// Pattern: rank count, (fixture index, rank) entries for whole
+    /// fixtures and (fixture index, head, rank) entries for single heads.
     rank_count: u16,
     ranks: Vec<(u16, u16)>,
+    head_ranks: Vec<(u16, u16, u16)>,
 }
 
 /// A travel segment 0..1 from x = 0 to x = 0.5 (s = 2x), hold-only envelope.
 fn travel() -> Seg {
-    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![] }
+    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![], head_ranks: vec![] }
 }
 
 /// One texture.
@@ -128,10 +130,10 @@ fn fx(segs: Vec<Seg>) -> Fx {
     Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![] }
 }
 
-/// Effects packet (0x17 v2).
+/// Effects packet (0x17 v3).
 fn effects(list: &[Fx]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(2).u16(list.len() as u16);
+    w.u8(3).u16(list.len() as u16);
     for (i, e) in list.iter().enumerate() {
         w.u32(0xabc0 + i as u32).u8(e.types.len() as u8);
         for &t in &e.types { w.u8(t); }
@@ -144,8 +146,9 @@ fn effects(list: &[Fx]) -> Vec<u8> {
         for s in &e.segs {
             w.f32(s.start).f32(s.end).u8(s.kind).u8(s.front).f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(s.radius).f32(s.width);
             for v in s.env { w.f32(v); }
-            w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u16(s.rank_count).u16(s.ranks.len() as u16);
-            for &(f, r) in &s.ranks { w.u16(f).u16(r); }
+            w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u16(s.rank_count).u16((s.ranks.len() + s.head_ranks.len()) as u16);
+            for &(f, r) in &s.ranks { w.u16(f).u16(0xFFFF).u16(r); }
+            for &(f, h, r) in &s.head_ranks { w.u16(f).u16(h).u16(r); }
         }
         w.u16(e.texs.len() as u16);
         for t in &e.texs {
@@ -500,15 +503,15 @@ fn legacy_infinite_speed_is_static() {
 #[test]
 fn bad_effect_packets_are_rejected() {
     let mut e = dimmers(&[0.0]);
-    assert_eq!(e.dispatch_bin(0x17, &[1, 0, 0]), -1); // old version 1
-    assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), -1); // unknown version
+    assert_eq!(e.dispatch_bin(0x17, &[2, 0, 0]), -1); // old version 2
+    assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), -1); // unknown version
     let mut good = effects(&[fx(vec![travel()])]);
     good.push(0); // trailing byte
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
     good.pop();
     good.pop(); // truncated
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
-    assert_eq!(e.dispatch_bin(0x17, &[2, 0, 0]), 0); // empty list
+    assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), 0); // empty list
 }
 
 // ── Phase 5 ──────────────────────────────────────

@@ -72,14 +72,14 @@ function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Textur
 /** Reader positioned at the first segment of a one-effect packet (1 type, 1 mask byte). */
 function atSegments(packet: Uint8Array): Reader {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(2);
+  expect(r.u8()).toBe(3); // packet version
   r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4));
   return r;
 }
 
 // ── Encoding ─────────────────────────────────────────────────────────────────
 
-describe('buildEffectsBin v2', () => {
+describe('buildEffectsBin v3', () => {
   it('derives the spot front from the width', () => {
     expect(effectiveFront(segment({ width: 0.2 }))).toBe('spot');
     expect(effectiveFront(segment({ kind: 'rotate', width: 0.2 }))).toBe('spot');
@@ -94,18 +94,34 @@ describe('buildEffectsBin v2', () => {
     expect(r.f32()).toBeCloseTo(0.2);
   });
 
-  it('sends folded pattern ranks by layout index', () => {
+  it('sends folded pattern ranks by layout index (whole fixtures: head 0xFFFF)', () => {
     const fixtures = rig([[0.9, 0.5], [0.1, 0.5], [0.5, 0.5]]);
-    const seg = segment({ kind: 'pattern', pattern: { order: 'drawn', every: 2, line: { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } } } });
+    const seg = segment({ kind: 'pattern', pattern: { unit: 'fixture', order: 'drawn', fold: 2, line: { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } } } });
     const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
     r.skip(2 + 4 + 4 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
-    expect([r.u8(), r.u8()]).toEqual([0, 2]); // drawn, every 2
+    expect([r.u8(), r.u8()]).toEqual([0, 2]); // drawn, fold every 2
     expect(r.u16()).toBe(2); // rank count
     const n = r.u16();
     const ranks: Record<number, number> = {};
-    for (let i = 0; i < n; i++) ranks[r.u16()] = r.u16();
+    for (let i = 0; i < n; i++) {
+      const index = r.u16();
+      expect(r.u16()).toBe(0xffff); // every head of the fixture
+      ranks[index] = r.u16();
+    }
     // Order by x: f1 (0.1) → 0, f2 (0.5) → 1, f0 (0.9) → 2 → folded 0.
     expect(ranks).toEqual({ 0: 0, 1: 0, 2: 1 });
+  });
+
+  it('sends head ranks (beam index) for the head and space units', () => {
+    const fixtures = rig([[0.1, 0.5], [0.3, 0.5]]);
+    const seg = segment({ kind: 'pattern', pattern: { unit: 'space', shape: 'stripes', cell: 0.15, order: 'drawn', fold: 1, line: { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } } } });
+    const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
+    r.skip(2 + 4 + 4 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
+    r.skip(2); // order, fold
+    expect(r.u16()).toBe(2); // stripes 0 and 1 (x 0.1 → cell 0, x 0.3 → cell 2, compacted)
+    const n = r.u16();
+    const entries = Array.from({ length: n }, () => [r.u16(), r.u16(), r.u16()]);
+    expect(entries).toEqual([[0, 0, 0], [1, 0, 1]]);
   });
 
   it('sends the area and the sparkle / strobe params', () => {
@@ -157,7 +173,7 @@ describe.skipIf(!existsSync(join(corePkg, 'rs_engine_core_bg.wasm')))('engine ro
     const seg = segment({
       kind: 'pattern',
       envelope: { attack: 0, hold: 0.5, release: 0, gap: 0.5, repeat: 1 },
-      pattern: { order: 'patch', every: 2 },
+      pattern: { unit: 'fixture', order: 'patch', fold: 2 },
     });
     const e = await engineWith(fixtures, effect(fixtures, [seg]));
     expect(e.at(1)).toEqual([200, 0, 200, 0]);

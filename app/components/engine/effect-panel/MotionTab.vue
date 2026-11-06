@@ -3,9 +3,10 @@
  * Motion tab (approved UX 2B, Phase 5 PT-A). Empty layer: E-B empty state
  * ("Draw Arrow" arms the Arrow tool). Otherwise: TIMING → SEGMENTS (chips;
  * "+" arms the Arrow tool) → for the selected segment SEGMENT (kind
- * dropdown incl. Pattern, Strength) → ORDER (pattern only: Reassign +
- * Every) → ENVELOPE (preset + repeat, curve) → More (Easing; pattern: Order
- * source Drawn · Patch order · Groups · Random). No Front control (FR-C:
+ * dropdown incl. Pattern, Strength) → ORDER (pattern only: Step by, then
+ * Reassign or Shape + Fold, `PatternOrderGroup`) → ENVELOPE (preset +
+ * repeat, curve) → More (Easing; pattern except Space: Order source Drawn ·
+ * Patch order · Random). No Front control (FR-C:
  * the spot width is a canvas handle); direction, start and reach are edited
  * on the canvas.
  */
@@ -14,8 +15,7 @@ import { MoveRight } from 'lucide-vue-next';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import Replaceable from '~/components/extension-host/Replaceable.vue';
 import { setSegmentKind, updateSegment } from '~/utils/effects/effect-edits';
-import { DEFAULT_PATTERN, setPatternEvery, setPatternOrder } from '~/utils/effects/pattern';
-import type { Easing, Envelope, MotionKind, PatternEvery, PatternOrder, Playback } from '~/utils/effects/types';
+import type { Easing, Envelope, MotionKind, PatternOrder, Playback } from '~/utils/effects/types';
 import type { SpeedConfig } from '~/utils/engine/types';
 import LayerTimingRow from './LayerTimingRow.vue';
 import ElementChips from './ElementChips.vue';
@@ -28,6 +28,7 @@ import PanelSelectRow from './PanelSelectRow.vue';
 import PatternOrderGroup from './PatternOrderGroup.vue';
 import { EASINGS, MOTION_KINDS, PANEL_FADER_FILL, PATTERN_ORDERS, motionKindIcon, motionKindLabel } from './element-kinds';
 import { useEffectPanelActions } from './use-effect-panel-actions';
+import { usePatternPanel } from './use-pattern-panel';
 
 const emit = defineEmits<{ 'dropdown-open-change': [boolean] }>();
 
@@ -77,29 +78,9 @@ function setStrength(strength: number) {
   if (id) scrub.value(e => updateSegment(e, id, { strength }), 'Change Strength');
 }
 
-// ── Pattern (PT-A) ────────────────────────────────────────────────────────
+// ── Pattern (U-A, F-A, SH-A) ──────────────────────────────────────────────
 
-/** A Reassign session runs on the selected segment. */
-const reassigning = computed(() => !!segment.value && editor.reassign?.segmentId === segment.value.id);
-
-/** Order source of the selected pattern. */
-const order = computed<PatternOrder>(() => segment.value?.pattern?.order ?? DEFAULT_PATTERN.order);
-
-/** Every dropdown: one undo step. */
-function setEvery(every: PatternEvery) {
-  const id = selected.value;
-  if (id) active.update(e => updateSegment(e, id, { pattern: setPatternEvery(e.motion.items.find(s => s.id === id)!, every).pattern }), 'Change Pattern');
-}
-
-/**
- * Order source: one undo step. Choosing Random again draws a new seed
- * (reshuffle); choosing the current other source again changes nothing.
- */
-function setOrder(next: PatternOrder) {
-  const id = selected.value;
-  if (!id || (next === order.value && next !== 'random')) return;
-  active.update(e => updateSegment(e, id, { pattern: setPatternOrder(e.motion.items.find(s => s.id === id)!, next).pattern }), 'Change Pattern Order');
-}
+const { reassigning, order, isSpace, setStep, setFold, setShape, setOrder } = usePatternPanel(segment);
 
 /** Envelope drag preview. */
 function previewEnvelope(envelope: Envelope) {
@@ -182,7 +163,9 @@ function previewEnvelope(envelope: Envelope) {
           :reassigning="reassigning"
           @start-reassign="editor.startReassign(segment.id)"
           @finish-reassign="finishReassign"
-          @set-every="setEvery"
+          @set-step="setStep"
+          @set-fold="setFold"
+          @set-shape="setShape"
           @dropdown-open-change="v => emit('dropdown-open-change', v)"
         />
 
@@ -206,7 +189,7 @@ function previewEnvelope(envelope: Envelope) {
             @dropdown-open-change="v => emit('dropdown-open-change', v)"
           />
           <PanelSelectRow
-            v-if="segment.kind === 'pattern'"
+            v-if="segment.kind === 'pattern' && !isSpace"
             label="Order"
             :model-value="order"
             :options="PATTERN_ORDERS"

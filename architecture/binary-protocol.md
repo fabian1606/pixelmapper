@@ -30,7 +30,7 @@ The ESP32 strips the header via a state-machine parser (`processByte` in `main.c
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
 | `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins) |
-| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v2 since ABI 3) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v3 since ABI 6) |
 | `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
 
 Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives plugin modules (`plugin-load`) and, next to each modifiers packet, the plugin table (index → content hash); these are worker messages, not framed packets.
@@ -162,12 +162,12 @@ Instances whose plugin manifest is unknown to the client are skipped until the p
 
 ### TYPE_EFFECTS_BIN (0x17)
 
-Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the `groups` pattern order).
+Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the pattern `group` unit and the "fixtures in each group" repeat).
 
-Version 2 (ABI 3, Phase 5) adds the segment `width` and `rank_count` and the texture `area`; the engine accepts only version 2.
+Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads; the engine accepts only version 3.
 
 ```
-[version: u8]              // 2
+[version: u8]              // 3
 [count: u16 LE]
 for each effect:
   [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
@@ -189,10 +189,13 @@ for each effect:
     [repeat: u16]                        // ≥ 1
     [easing: u8]                         // 0 linear, 1 ease-in, 2 ease-out, 3 ease-in-out
     [strength: f32]                      // 0–1
-    [pattern_order: u8][pattern_every: u8]   // 0 drawn, 1 patch, 2 groups, 3 random; every 1–4 (informational)
+    [pattern_order: u8][pattern_fold: u8]    // 0 drawn, 1 patch, 3 random; fold n = every n-th, 0 = pairs / halves (informational)
     [rank_count: u16 LE]                 // v2: distinct folded ranks (s = rank / rank_count)
-    [rank_entries: u16 LE]               // pattern only: ranks folded by `every` in TS (effects/pattern.ts)
-    ([fixture_index: u16 LE][rank: u16 LE]) × rank_entries   // fixtures without a rank stay dark
+    [rank_entries: u16 LE]               // pattern only: ranks resolved + folded in TS (effects/pattern.ts)
+    ([fixture_index: u16 LE][head: u16 LE][rank: u16 LE]) × rank_entries
+                                         // v3: head = beam index (layout head index), 0xFFFF = every head
+                                         //   of the fixture; a head rank wins over its fixture's rank;
+                                         //   samples without a rank stay dark
   [texture_count: u16 LE]
   for each texture:
     [start: f32][end: f32]               // window on the texture progress (0–1)

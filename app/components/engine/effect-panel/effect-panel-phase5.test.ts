@@ -67,14 +67,30 @@ describe('MotionTab · Pattern (PT-A)', () => {
     return e;
   }
 
-  it('shows SEGMENT → ORDER → ENVELOPE with Reassign + Every 2nd, no Front control', () => {
+  it('shows SEGMENT → ORDER → ENVELOPE with Step by Fixtures, Reassign + Every 2nd, no Front control', () => {
     show(patternEffect(), 'motion', 'p');
     const w = mount(MotionTab);
     const groups = w.findAll('[data-group]').map(g => g.attributes('data-group'));
     expect(groups.slice(groups.indexOf('Segment'))).toEqual(['Segment', 'Order', 'Envelope']);
     expect(w.find('[data-reassign]').text()).toContain('Reassign');
-    expect(row(w, 'Every')!.props('modelValue')).toBe('2');
+    expect(row(w, 'Step by')!.props('modelValue')).toBe('fixture');
+    expect(row(w, 'Fold')!.props('modelValue')).toBe('2');
     expect(w.text()).not.toContain('Front');
+  });
+
+  it('Step by sets unit and repeat; Space swaps Reassign for the shape and hides the Order source', async () => {
+    show(patternEffect(), 'motion', 'p');
+    const w = mount(MotionTab);
+    row(w, 'Step by')!.vm.$emit('update', 'head-each');
+    expect(fake.state.effect.value!.motion.items[0]!.pattern).toMatchObject({ unit: 'head', repeat: 'container' });
+    row(w, 'Step by')!.vm.$emit('update', 'space');
+    await w.vm.$nextTick();
+    expect(fake.state.effect.value!.motion.items[0]!.pattern!.unit).toBe('space');
+    expect(w.find('[data-reassign]').exists()).toBe(false);
+    row(w, 'Shape')!.vm.$emit('update', 'rings');
+    expect(fake.state.effect.value!.motion.items[0]!.pattern!.shape).toBe('rings');
+    await w.find('[data-more]').trigger('click');
+    expect(row(w, 'Order')).toBeFalsy();
   });
 
   it('Reassign starts the session, Done commits the ranks as the drawn order', async () => {
@@ -92,11 +108,13 @@ describe('MotionTab · Pattern (PT-A)', () => {
     expect(pattern.order).toBe('drawn');
   });
 
-  it('Every and the Order source (Random again reshuffles) edit the pattern', async () => {
+  it('Fold and the Order source (Random again reshuffles) edit the pattern', async () => {
     show(patternEffect(), 'motion', 'p');
     const w = mount(MotionTab);
-    row(w, 'Every')!.vm.$emit('update', '3');
-    expect(fake.state.effect.value!.motion.items[0]!.pattern!.every).toBe(3);
+    row(w, 'Fold')!.vm.$emit('update', '3');
+    expect(fake.state.effect.value!.motion.items[0]!.pattern!.fold).toBe(3);
+    row(w, 'Fold')!.vm.$emit('update', 'pairs');
+    expect(fake.state.effect.value!.motion.items[0]!.pattern!.fold).toBe('pairs');
     await w.find('[data-more]').trigger('click');
     row(w, 'Order')!.vm.$emit('update', 'random');
     const seed = fake.state.effect.value!.motion.items[0]!.pattern!.seed;

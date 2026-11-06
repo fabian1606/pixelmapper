@@ -97,7 +97,7 @@ pub fn render_effects(effects: &[EffectDef], frame: &EffectsFrame, buf: &mut [f3
         }
         let time_mode = effect.texture.speed.mode == SpeedMode::Time;
         for t in frame.targets.iter().filter(|t| effect.scales(t)) {
-            let m = mask(&effect.segments, motion_p, t.world_x, t.world_y, t.group_index, &mut perms);
+            let m = mask(&effect.segments, motion_p, t.world_x, t.world_y, t.group_index, t.head_index, &mut perms);
             let mut factor = m;
             if factor > 0.0 {
                 let hash = frame.fixture_hashes.get(t.group_index).copied().unwrap_or(0);

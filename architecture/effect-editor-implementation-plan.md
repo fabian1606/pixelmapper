@@ -289,6 +289,21 @@ Source: [effect-editor-wireframes/ux-review-phase5.html](effect-editor-wireframe
 
 Open questions resolved with the review's proposals: a gradient covers the selected fixtures (stored per step on the effect with its fixture list, re-baked only for those); first drag = current step color → next step's color (white with one step); Fill dropped; Rotate gets a spot; "Groups" order = the sidebar `FixtureGroup`s in sidebar order (fixtures of a group share a number); Random uses a stored seed, choosing Random again reshuffles; Strobe in time mode shows Hz; "On the front" follows the summed mask; the Texture "+" chip still adds Noise; empty-state text "Add Noise, Sparkle or Strobe to make the value come alive."
 
+### 4.7 Approved UX, pattern units (review 2026-11-06)
+
+Source: [effect-editor-wireframes/ux-review-pattern-units.html](effect-editor-wireframes/ux-review-pattern-units.html). Approved variants (they extend PT-A; the order source `groups` of §4.6 is replaced by the unit `group`):
+
+| Area | Variant |
+|---|---|
+| Unit in the panel | **U-A**: ORDER = "Step by" dropdown (Groups · Fixtures · Fixtures · each group · Heads · Heads · each fixture · Space) → one row that adapts: Reassign (or, for Space, the Shape dropdown) + the fold dropdown. More: Order source Drawn · Patch order · Random (hidden for Space). |
+| Pattern inside each fixture | **S-A**: a line with both ends inside one multi-head fixture sets "Heads · each fixture" (also on a moved line end and on a Reassign line); leaving it while heads repeat per fixture sets "Heads". Hint pill for 2 s ("Repeats in each fixture" / "Orders across the rig"). The line is read in the frame of the fixture it starts in (rotation respected) and drawn faded in every other fixture. "Fixtures · each group" only via the dropdown. |
+| Shapes in space | **SH-A**: Stripes, Checker, Rings, Diamonds, Sectors; the line gives origin and direction, a square handle on it the cell size (Sectors: 8 fixed, no handle); faint grid while the segment is selected. |
+| Fold | **F-A**: One by one · Every 2nd / 3rd / 4th · Pairs (1-1-2-2) · Halves, each with a pictogram. |
+
+Open questions resolved with the review's proposals: single-head fixtures in "Heads · each fixture" follow the rig order (one shared partition); the cell size is its own handle (default a quarter of the line); hexagons left out; "each group" uses the same groups as the unit `group` (`sidebarPatternGroups`).
+
+**Implemented:** model `MotionPattern { unit, repeat?, shape?, cell?, order, fold, line?, ranks?, seed? }` (`every` → `fold`, order `groups` dropped; `patternOf` falls back to defaults for unknown stored values). Resolution: `effects/pattern-units.ts` (partitions per unit/repeat, normalized container frames, head templates for Reassign in each fixture), `effects/pattern-shapes.ts` (cells), `effects/pattern.ts` (`patternRanks` → entries per fixture or head, `patternNumbers`, `patternGhostLines`, `patternSpace`, `autoPatternRepeat`, edits), `effects/pattern-fixtures.ts` (beams → heads via `beamWorldPx`). Heads cluster by their own pitch (`RankSpacing 'every'` in `distribution/order.ts`). Packet 0x17 v3 (ABI 6): rank entries carry a head (`0xFFFF` = whole fixture); engine `Segment::head_ranks`, `mask(…, head, …)`. Panel: `PatternOrderGroup.vue`, `use-pattern-panel.ts`, `pattern-pictograms.ts`, option lists in `element-kinds.ts`. Canvas: `pattern-canvas.ts` (head digits, thinned from 160 heads, none above 600; Reassign hit on heads; grid view), `PatternCanvasExtras.vue` (grid, ghost lines, cell handle), `use-pattern-canvas.ts` (overlay wiring, auto repeat + hint).
+
 ## 5. Phases
 
 Every phase ends with the gate: `bun run typecheck`, `bun run test`, `cargo test`, `bun run build`.

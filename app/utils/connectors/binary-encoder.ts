@@ -10,7 +10,8 @@ import { resolveDistribution, usesRanks } from '~/utils/engine/distribution/reso
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import { effectCycle, speedUnit } from '~/utils/effects/timing';
 import { patternRanks } from '~/utils/effects/pattern';
-import type { PatternGroup } from '~/utils/effects/pattern';
+import type { PatternFixture, PatternGroup } from '~/utils/effects/pattern';
+import { patternFixtures } from '~/utils/effects/pattern-fixtures';
 
 // ── Packet type constants ─────────────────────────────────────────────────────
 
@@ -324,26 +325,27 @@ export function buildModifiersBin(
   return { packet: w.toPacket(TYPE_MODIFIERS_BIN), plugins };
 }
 
-// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 2) ─────────────────────────
+// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 3) ─────────────────────────
 // Motion and texture layers of the effect editor (plan §3.2). Payload (see
 // rs-engine/core/src/bin_protocol.rs `parse_effects_bin`):
-//   u8 version(2); u16 count; per effect:
+//   u8 version(3); u16 count; per effect:
 //   u32 key (FNV-1a of the id); u8 nTypes; u8[] channel types (category);
 //   u16 maskBytes; u8[] mask (bit i = fixture at layout index i);
 //   timing motion; timing texture   (timing = speed; u8 playback; f32 cycle)
 //   u16 nSegments; per segment:
 //     f32 start, end; u8 kind; u8 front; f32 originX, originY, targetX, targetY, radius, width;
 //     f32 attack, hold, release, gap; u16 repeat; u8 easing; f32 strength;
-//     u8 patternOrder; u8 patternEvery; u16 rankCount; u16 rankEntries;
-//     { u16 fixtureIndex; u16 rank }   (ranks folded by `every`, see effects/pattern.ts)
+//     u8 patternOrder; u8 patternFold; u16 rankCount; u16 rankEntries;
+//     { u16 fixtureIndex; u16 head; u16 rank }   (resolved + folded in effects/pattern.ts;
+//     head = beam index, ALL_HEADS 0xFFFF = the whole fixture)
 //   u16 nTextures; per texture:
 //     f32 start, end; u8 kind; u8 anchor; f32 areaX, areaY, areaW, areaH;
 //     f32[32] strength LUT; f32[8] params
-// Size: 47 bytes per effect + types + mask, 63 per segment (+ 4 per rank),
+// Size: 47 bytes per effect + types + mask, 63 per segment (+ 6 per rank),
 // 186 per texture.
 
 /** Version byte of the effects packet. */
-export const EFFECTS_BIN_VERSION = 2;
+export const EFFECTS_BIN_VERSION = 3;
 /** Entries of a texture's strength LUT (sampled at i / 31). */
 export const STRENGTH_LUT_SIZE = 32;
 /** Param slots per texture. */
@@ -364,7 +366,11 @@ export const NOISE_PARAMS: readonly { key: string; default: number }[] = [
 const MOTION_KIND_ID: Record<MotionSegment['kind'], number> = { travel: 0, expand: 1, rotate: 2, pattern: 3 };
 const FRONT_ID: Record<MotionSegment['front'], number> = { band: 0, ring: 1, spot: 2 };
 const EASING_ID: Record<MotionSegment['easing'], number> = { 'linear': 0, 'ease-in': 1, 'ease-out': 2, 'ease-in-out': 3 };
-const PATTERN_ORDER_ID: Record<string, number> = { drawn: 0, patch: 1, groups: 2, random: 3 };
+const PATTERN_ORDER_ID: Record<string, number> = { drawn: 0, patch: 1, random: 3 };
+/** Wire fold (informational): n for every n-th, 0 for pairs and halves. */
+const patternFoldId = (fold: unknown) => (typeof fold === 'number' ? Math.max(1, Math.min(255, Math.round(fold))) : 0);
+/** Head of a packet 0x17 v3 rank entry that ranks every head of the fixture. */
+export const ALL_HEADS = 0xffff;
 
 /** Param slots of sparkle and strobe (rs-engine texture.rs `sparkle_param` / `strobe_param`). */
 export const SPARKLE_PARAMS: readonly { key: string; default: number }[] = [
@@ -443,13 +449,18 @@ function effectChaser(effect: Effect, fixtureById: Map<string | number, Fixture>
  * Encodes the effects (motion + texture). The common restart cycle of each
  * layer is the longest non-empty layer of the same unit, steps included
  * (read from the chaser of the effect's first category channel). `groups`
- * (sidebar order, `sidebarPatternGroups`) feed the `groups` pattern order.
+ * (sidebar order, `sidebarPatternGroups`) feed the pattern `group` unit
+ * and the "fixtures in each group" repeat. Pattern ranks go per fixture
+ * (head `ALL_HEADS`) or per head (beam index, as in the layout packet).
  */
 export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: readonly PatternGroup[] = []): Uint8Array {
   const indexById = new Map<string | number, number>();
   fixtures.forEach((f, i) => indexById.set(f.id, i));
   const fixtureById = new Map(fixtures.map(f => [f.id, f] as const));
   const maskBytes = Math.max(1, Math.ceil(fixtures.length / 8));
+  // Heads are only needed by pattern segments; built once per packet.
+  let heads: PatternFixture[] | null = null;
+  const pattern = () => (heads ??= patternFixtures(fixtures));
 
   const w = new BufWriter();
   w.u8(EFFECTS_BIN_VERSION);
@@ -504,16 +515,17 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
       w.u8(EASING_ID[s.easing] ?? 0);
       w.f32(Math.max(0, Math.min(1, s.strength)));
       w.u8(PATTERN_ORDER_ID[s.pattern?.order ?? 'drawn'] ?? 0);
-      w.u8(Math.max(1, Math.min(255, Math.round(s.pattern?.every ?? 1))));
-      // Pattern: folded ranks by layout index (other kinds: none).
-      const { ranks, rankCount } = patternRanks(effect, s, fixtures, groups);
-      const entries = Object.entries(ranks)
-        .map(([id, r]) => [indexById.get(id) ?? indexById.get(Number(id)), r] as const)
-        .filter((e): e is readonly [number, number] => e[0] !== undefined);
+      w.u8(patternFoldId(s.pattern?.fold ?? 1));
+      // Pattern: folded ranks by layout index and head (other kinds: none).
+      const { entries, rankCount } = s.kind === 'pattern' ? patternRanks(effect, s, pattern(), groups) : { entries: [], rankCount: 0 };
+      const wire = entries
+        .map(e => [indexById.get(e.fixtureId) ?? indexById.get(String(e.fixtureId)), e.head ?? ALL_HEADS, e.rank] as const)
+        .filter((e): e is readonly [number, number, number] => e[0] !== undefined);
       w.u16(Math.min(0xffff, rankCount));
-      w.u16(entries.length);
-      for (const [index, rank] of entries) {
+      w.u16(Math.min(0xffff, wire.length));
+      for (const [index, head, rank] of wire.slice(0, 0xffff)) {
         w.u16(index);
+        w.u16(head);
         w.u16(rank);
       }
     }

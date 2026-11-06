@@ -56,26 +56,54 @@ export interface Envelope {
 }
 
 /**
+ * What shares one number in a `pattern` segment (approved UX U-A):
+ * `group` = a sidebar `FixtureGroup`, `fixture` = a whole fixture, `head` =
+ * one head (beam), `space` = a cell of `MotionPattern.shape` around the line.
+ */
+export type PatternUnit = 'group' | 'fixture' | 'head' | 'space';
+
+/**
+ * Where the order restarts (approved UX S-A): `rig` = one order over the
+ * whole selection, `container` = the same order inside each container
+ * (heads inside each fixture, fixtures inside each group). Unused for
+ * `group` and `space`.
+ */
+export type PatternRepeat = 'rig' | 'container';
+
+/** Cell shape of the `space` unit (approved UX SH-A). */
+export type PatternShape = 'stripes' | 'checker' | 'rings' | 'diamonds' | 'sectors';
+
+/**
  * Where the order of a `pattern` segment comes from (approved UX PT-A):
  * `drawn` = projection on the drawn line (symmetry detected when the line
- * starts inside the rig), `patch` = fixture list order, `groups` = sidebar
- * `FixtureGroup`s in sidebar order (a group shares one number), `random` =
- * seeded shuffle.
+ * starts inside the rig), `patch` = fixture list / sidebar order,
+ * `random` = seeded shuffle. Unused for `space` (the shape is the order).
  */
-export type PatternOrder = 'drawn' | 'patch' | 'groups' | 'random';
+export type PatternOrder = 'drawn' | 'patch' | 'random';
 
-/** Fold of the order: 1 = one by one, n = every n-th (1-2-1-2 … for 2). */
-export type PatternEvery = 1 | 2 | 3 | 4;
+/**
+ * Fold of the order (approved UX F-A): 1 = one by one, n = every n-th
+ * (1-2-1-2 … for 2), `pairs` = 1-1-2-2, `halves` = first half / second half.
+ */
+export type PatternFold = 1 | 2 | 3 | 4 | 'pairs' | 'halves';
 
-/** Order of a `pattern` segment (Phase 5, see `app/utils/effects/pattern.ts`). */
+/** Order of a `pattern` segment (see `app/utils/effects/pattern.ts`). */
 export interface MotionPattern {
+  unit: PatternUnit;
+  /** Absent = `rig`. */
+  repeat?: PatternRepeat;
+  /** `space` only; absent = `checker`. */
+  shape?: PatternShape;
+  /** `space` only: cell size in normalized world units; absent = a quarter of the line. */
+  cell?: number;
   order: PatternOrder;
-  every: PatternEvery;
+  fold: PatternFold;
   /** Drawn order line (normalized world); absent = the selection's main axis. */
   line?: { from: Vec2; to: Vec2 };
   /**
-   * Explicit ranks by fixture id (string keys) from a Reassign session;
-   * they override the order source (fixtures without one are placed by it).
+   * Explicit ranks from a Reassign session by fixture id, or by head key
+   * (`patternHeadKey`) for the `head` unit; they override the order source
+   * (units without one are placed by it).
    */
   ranks?: Record<string, number>;
   /** Seed of the `random` order (choosing Random again draws a new one). */

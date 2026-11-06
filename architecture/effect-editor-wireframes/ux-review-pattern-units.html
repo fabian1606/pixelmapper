@@ -1,0 +1,797 @@
+<title>Pattern Units UX</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: one reading column for the review text; mockups sit on dark "canvas" stages that copy the app's dark theme 1:1.
+   Deliberately dark-only (same as ux-review-phase5.html): the app is dark, and the mockups must look exactly like it. */
+:root {
+  color-scheme: dark;
+  --page: #0d0d10;
+  --ink: #ececef;
+  --ink-2: #a3a3ad;
+  --ink-3: #6f6f7a;
+  --rule: #24242a;
+  --card: #141418;
+  --rec: #fac724;
+  --pro: #86c99d;
+  --con: #e39191;
+  --a-bg: #121212;
+  --a-canvas: #0a0a0a;
+  --a-fg: #fafafa;
+  --a-mfg: #a1a1aa;
+  --a-muted: #27272a;
+  --a-border: #27272a;
+  --a-border2: #3f3f46;
+  --a-primary: #fac724;
+  --fx: #6f9fd8;
+  --fx-hi: #9cc3f2;
+  --f-text: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --f-disp: "IBM Plex Sans Condensed", "IBM Plex Sans", ui-sans-serif, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --f-app: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-app-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+body { background: var(--page); color: var(--ink); font: 15px/1.6 var(--f-text); }
+.wrap { max-width: 1180px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 40px 80px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font: 600 34px/1.15 var(--f-disp); letter-spacing: -.01em; }
+h2 { font: 600 24px/1.2 var(--f-disp); }
+h3 { font: 600 16px/1.3 var(--f-text); }
+p { margin: 0; max-width: 72ch; }
+.eyebrow { font: 500 12px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--ink-3); }
+.lead { color: var(--ink-2); font-size: 16px; }
+.intro { display: grid; gap: 16px; margin-bottom: 32px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+section.area { border-top: 1px solid var(--rule); padding-top: 32px; margin-top: 48px; display: grid; gap: 20px; }
+.area-head { display: grid; gap: 8px; }
+.need { display: grid; gap: 4px; padding: 14px 16px; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; max-width: 900px; }
+.need h4 { margin: 0 0 4px; font: 500 12px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--ink-3); }
+.need ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; display: grid; gap: 4px; }
+.need b, .pc b { color: var(--ink); font-weight: 600; }
+.sub { font: 600 14px/1.3 var(--f-mono); color: var(--ink-2); text-transform: uppercase; letter-spacing: .06em; margin-top: 12px; }
+.vars { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.var { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 16px; display: grid; gap: 12px; min-width: 0; }
+.var.rec { border-color: rgba(250, 199, 36, .55); box-shadow: 0 0 0 1px rgba(250, 199, 36, .15) inset; }
+.var-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.var-title .k { font: 600 13px/1 var(--f-mono); color: var(--ink-3); }
+.badge { font: 600 11px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: #1a1400; background: var(--rec); padding: 4px 7px; border-radius: 4px; }
+.stage { background: var(--a-canvas); border: 1px solid #1c1c20; border-radius: 10px; padding: 20px; display: flex; justify-content: center; align-items: flex-start; gap: 16px; overflow-x: auto; }
+.stage.tight { padding: 8px; }
+.pc { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--ink-2); }
+.pc li { padding-left: 18px; position: relative; }
+.pc li::before { position: absolute; left: 0; font: 600 13px/1.6 var(--f-mono); }
+.pc li.p::before { content: "+"; color: var(--pro); }
+.pc li.c::before { content: "−"; color: var(--con); }
+.recbox { border-left: 3px solid var(--rec); background: rgba(250, 199, 36, .06); padding: 12px 16px; border-radius: 0 10px 10px 0; display: grid; gap: 6px; max-width: 900px; }
+.recbox b.t { font: 600 12px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--rec); }
+.recbox li, .recbox p { color: var(--ink); font-size: 14.5px; }
+.recbox ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.cap { font-size: 12.5px; color: var(--ink-3); }
+code { font: 13px var(--f-mono); color: var(--fx-hi); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font: 500 12px var(--f-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+td { color: var(--ink-2); }
+td:first-child { color: var(--ink); white-space: nowrap; }
+td.v { font-family: var(--f-mono); color: var(--rec); white-space: nowrap; }
+.scroll { overflow-x: auto; }
+ol.q { margin: 0; padding-left: 22px; display: grid; gap: 8px; color: var(--ink-2); max-width: 900px; }
+ol.q b { color: var(--ink); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--rec); outline-offset: 2px; }
+
+/* ── Unit gallery ── */
+.units { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.unit { background: var(--a-canvas); border: 1px solid #1c1c20; border-radius: 10px; padding: 8px 8px 10px; display: grid; gap: 6px; min-width: 0; }
+.unit svg { width: 100%; height: auto; display: block; }
+.unit .ul { display: flex; align-items: baseline; gap: 8px; padding: 0 6px; flex-wrap: wrap; }
+.unit .ul b { font: 600 13px var(--f-app); color: var(--a-fg); }
+.unit .ul span { font-size: 12px; color: var(--ink-3); }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; width: 100%; }
+
+/* ── App mock components (same classes as ux-review-phase5.html) ── */
+.i { width: 16px; height: 16px; flex: none; }
+.i.s { width: 14px; height: 14px; }
+.m-panel { width: 288px; flex: none; background: var(--a-bg); border: 1px solid var(--a-border); border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,.7); font: 14px/1.4 var(--f-app); color: var(--a-fg); overflow: visible; text-align: left; }
+.m-head { padding: 14px 16px; border-bottom: 1px solid var(--a-border); display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--a-mfg); }
+.m-pill { font-size: 11px; background: var(--a-muted); padding: 2px 8px; border-radius: 999px; }
+.m-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+.m-seg { display: flex; padding: 4px; background: var(--a-muted); border-radius: 6px; gap: 2px; }
+.m-seg span { flex: 1; text-align: center; font-size: 12px; font-weight: 600; padding: 5px 0; border-radius: 4px; color: var(--a-mfg); white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.m-seg span.on { background: var(--a-bg); color: var(--a-fg); box-shadow: 0 0 0 1px var(--a-border2); }
+.m-seg.ic span { padding: 6px 0; }
+.m-seg.ic span.on { color: var(--a-primary); }
+.cnt { font-size: 10px; font-weight: 500; color: var(--a-mfg); background: rgba(255,255,255,.07); border-radius: 4px; padding: 1px 4px; margin-left: 3px; font-family: var(--f-app-mono); }
+.m-grp { border-top: 1px solid var(--a-border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; position: relative; }
+.m-grp.hl { box-shadow: -10px 0 0 -8px var(--a-primary); }
+.m-h { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); display: flex; align-items: center; gap: 6px; min-height: 12px; }
+.m-h .new { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--a-primary); font-size: 10.5px; }
+.m-row { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.m-row.split > * { flex: 1; min-width: 0; }
+.m-sel { height: 32px; flex: 1; min-width: 0; border: 1px solid var(--a-border); background: var(--a-bg); border-radius: 6px; display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; color: var(--a-fg); white-space: nowrap; overflow: hidden; }
+.m-sel .chev { margin-left: auto; opacity: .5; }
+.m-sel.open { border-color: var(--a-border2); }
+.m-rowl { width: 52px; flex: none; font-size: 11px; color: var(--a-mfg); }
+.m-fader { height: 28px; border: 1px solid rgba(255,255,255,.1); border-radius: 4px; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: space-between; padding: 0 8px; font-size: 12px; color: rgba(255,255,255,.75); }
+.m-fader::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--v); background: rgba(255,255,255,.11); }
+.m-fader span, .m-fader b { position: relative; }
+.m-fader b { font: 400 11px var(--f-app-mono); color: rgba(255,255,255,.8); }
+.m-chips { display: flex; gap: 6px; align-items: center; }
+.m-chip { min-width: 40px; height: 32px; padding: 0 8px; border-radius: 6px; background: var(--a-muted); border: 2px solid transparent; font-size: 13px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 4px; color: var(--a-fg); }
+.m-chip.on { border-color: var(--a-primary); color: var(--a-primary); }
+.m-chip.add { min-width: 32px; width: 32px; padding: 0; background: none; border: 2px dashed var(--a-border2); color: var(--a-mfg); }
+.m-more { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--a-mfg); }
+.m-more.open .i { transform: rotate(180deg); }
+.m-skel { height: 8px; border-radius: 4px; background: var(--a-muted); }
+.m-btn { height: 32px; padding: 0 12px; border: 1px solid var(--a-border2); border-radius: 6px; font: 500 12px var(--f-app); display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--a-fg); background: transparent; cursor: pointer; }
+.m-btn:hover { background: var(--a-muted); }
+.m-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.m-tile { border: 1px solid var(--a-border); border-radius: 6px; padding: 5px 2px 4px; font-size: 10px; color: var(--a-mfg); text-align: center; display: grid; justify-items: center; gap: 3px; }
+.m-tile.on { border-color: var(--a-primary); color: var(--a-primary); }
+.m-tile svg { width: 36px; height: 18px; display: block; }
+.m-list { background: #171717; border: 1px solid var(--a-border2); border-radius: 8px; padding: 4px; font: 12px var(--f-app); box-shadow: 0 12px 30px rgba(0,0,0,.6); display: grid; gap: 1px; }
+.m-list div { padding: 6px 8px; border-radius: 4px; color: var(--a-fg); display: flex; align-items: center; gap: 8px; }
+.m-list div.on { background: var(--a-muted); }
+.m-list div small { margin-left: auto; color: var(--a-mfg); font-size: 11px; }
+.m-list hr { border: 0; border-top: 1px solid var(--a-border); margin: 3px 0; }
+.m-list .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); padding: 6px 8px 2px; font-weight: 600; }
+.m-list svg.pic { width: 30px; height: 14px; flex: none; }
+.hint { font: 12px var(--f-app); color: var(--a-fg); background: rgba(18,18,18,.92); border: 1px solid var(--a-border2); border-radius: 999px; padding: 5px 12px; white-space: nowrap; }
+
+/* ── Playground ── */
+.play { display: grid; grid-template-columns: minmax(0, 1fr) 288px; gap: 16px; align-items: start; background: var(--a-canvas); border: 1px solid #1c1c20; border-radius: 12px; padding: 16px; }
+.play-canvas { display: grid; gap: 10px; min-width: 0; }
+.play-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 30px; }
+.play-bar .stat { font: 12px var(--f-app-mono); color: var(--a-mfg); }
+.play-bar .hint { transition: opacity .2s; }
+#play-svg { width: 100%; height: auto; display: block; touch-action: none; cursor: crosshair; border-radius: 8px; user-select: none; -webkit-user-select: none; }
+.m-select { appearance: none; -webkit-appearance: none; height: 32px; flex: 1; min-width: 0; border: 1px solid var(--a-border); background: var(--a-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center; border-radius: 6px; padding: 0 26px 0 8px; font: 12px var(--f-app); color: var(--a-fg); cursor: pointer; }
+.m-select:hover { border-color: var(--a-border2); }
+@media (max-width: 900px) { .play { grid-template-columns: 1fr; } .play .m-panel { width: 100%; max-width: 360px; } }
+@media (max-width: 700px) { h1 { font-size: 27px; } .vars { grid-template-columns: 1fr; } }
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-travel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="12" r="2"/><path d="M6 12h15"/><path d="m17 8 4 4-4 4"/></symbol>
+  <symbol id="i-pattern" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></symbol>
+  <symbol id="i-reassign" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h11M10 12h11M10 18h11"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+  <symbol id="i-group" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2" stroke-dasharray="3 2.5"/><rect x="6" y="9" width="5" height="6" rx="1"/><rect x="13" y="9" width="5" height="6" rx="1"/></symbol>
+  <symbol id="i-fixture" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></symbol>
+  <symbol id="i-head" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="8" width="20" height="8" rx="1.5"/><path d="M7 8v8M12 8v8M17 8v8"/></symbol>
+  <symbol id="i-space" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/><rect x="3" y="3" width="9" height="9" fill="currentColor" stroke="none" opacity=".45"/><rect x="12" y="12" width="9" height="9" fill="currentColor" stroke="none" opacity=".45"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+</svg>
+
+<div class="wrap">
+
+<header class="intro">
+  <div class="eyebrow">Pixelmapper · feat/effect-editor · UX-Review Pattern-Einheiten</div>
+  <h1>Pattern Units UX</h1>
+  <p class="lead">Heute nummeriert das Pattern-Segment nur ganze Scheinwerfer und faltet die Nummern mit „Every 2nd / 3rd / 4th“. Gewünscht sind vier Einheiten (pro Gruppe, pro Scheinwerfer, pro Head, pro Raum-Zelle), ein Pattern innerhalb jedes Scheinwerfers und Formen wie Quadrate oder Ringe, die man mit dem Pfeil auf dem Canvas ausrichtet. Hier stehen pro Frage zwei bis drei Varianten mit Abwägung und Empfehlung, darüber ein Playground mit dem empfohlenen Stand.</p>
+  <p class="lead">Grundlage: freigegebenes PT-A + N-A + R (Plan §4.6), <code>pattern.ts</code> (Ranks pro Fixture, Order-Quellen drawn · patch · groups · random, <code>foldRanks</code>), <code>PatternOrderGroup.vue</code> und das Beam-Modell (<code>core-concepts.md</code>: ein Head = ein Beam). Bestehende Regeln gelten weiter: kein neuer Toggle, ein Reassign, Auto-Erkennung statt Schalter, Dropdowns. UI-Texte englisch, Erklärungen deutsch.</p>
+  <div class="legend">
+    <span><i class="sw" style="background:#4a7dff"></i>Blau leuchtend: aktueller Schritt</span>
+    <span><i class="sw" style="background:var(--fx-hi)"></i>Gestrichelt: Pattern-Pfeil (rund = Start, Spitze = Ende, eckig = Zellgröße)</span>
+    <span><span class="badge">Empfehlung</span>empfohlene Variante</span>
+  </div>
+</header>
+
+<!-- ── Playground ─────────────────────────────────────────── -->
+<section class="area" id="playground" style="margin-top:0">
+  <div class="area-head">
+    <div class="eyebrow">Zum Ausprobieren</div>
+    <h2>Playground: empfohlener Stand</h2>
+    <p class="cap" style="font-size:14px;color:var(--ink-2)">Auf dem Canvas einen neuen Pfeil ziehen oder Start, Ende und (bei Space) die eckige Zellgröße verschieben. Pfeil komplett in einem Scheinwerfer ziehen, während „Heads“ gewählt ist: das Pattern wiederholt sich in jedem Scheinwerfer. Rig: Truss mit 4 Pixel-Bars à 8 Heads, Wall mit 2 Matrix-Panels à 6×6, Floor mit 6 Pars.</p>
+  </div>
+  <div class="play">
+    <div class="play-canvas">
+      <div class="play-bar">
+        <button class="m-btn" id="play-toggle" type="button" aria-label="Pause"></button>
+        <span class="stat" id="play-stat"></span>
+        <span class="hint" id="play-hint" style="opacity:0">&nbsp;</span>
+      </div>
+      <svg id="play-svg" viewBox="0 0 720 350" role="img" aria-label="Rig canvas with pattern arrow"><g id="play-g"></g></svg>
+    </div>
+    <div class="m-panel" id="play-panel"></div>
+  </div>
+</section>
+
+<!-- ── 1 Units ────────────────────────────────────────────── -->
+<section class="area" id="units">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 1</div>
+    <h2>Was ist ein Schritt?</h2>
+  </div>
+  <div class="need">
+    <h4>Modell</h4>
+    <ul>
+      <li>Das Pattern beantwortet drei Fragen. <b>Was</b> leuchtet zusammen (Einheit: Gruppe, Scheinwerfer, Head oder Zelle im Raum)? <b>Wo</b> gilt die Reihenfolge (über das ganze Rig oder in jedem Scheinwerfer bzw. jeder Gruppe neu)? <b>Wie</b> wird nummeriert (Pfeil, Patch-Reihenfolge, Random, Reassign oder eine Form)?</li>
+      <li>„Every N“ faltet danach wie heute. Die Einheit ändert nur, was eine Nummer bekommt. Engine-seitig heißt das: Ranks pro Head (Beam) statt pro Fixture.</li>
+      <li>„Pro Scheinwerfer“ und „innerhalb eines Scheinwerfers“ sind dieselbe Einheit Head, nur mit anderem Geltungsbereich. Darum ist „in each fixture“ kein eigener Schalter, sondern eine Variante der Einheit.</li>
+    </ul>
+  </div>
+  <div class="units" id="unit-gallery"></div>
+  <p class="cap">Alle sechs Bilder: gleicher Pfeil von links nach rechts (bei „each fixture“ in einem Bar gezogen), Every 2nd, Schritt 1 leuchtet. Zahlen = Nummer nach der Faltung.</p>
+</section>
+
+<!-- ── 2 Panel ────────────────────────────────────────────── -->
+<section class="area" id="panel">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 2</div>
+    <h2>Einheit im Panel wählen</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>Die Einheit muss sichtbar sein, weil sie das Bild auf dem Canvas komplett ändert. Sie gehört in die Gruppe ORDER, direkt über Reassign + Every.</li>
+      <li>Space hat keine Fixture-Reihenfolge, sondern eine Form. Reassign ergibt dort keinen Sinn, an dieselbe Stelle gehört die Form.</li>
+      <li>Panel bleibt 288 px breit. Keine neuen Toggles (Feedback aus R1).</li>
+    </ul>
+  </div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">U-A</span><h3>„Step by“-Dropdown, zweite Zeile passt sich an</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage" id="p-ua"></div>
+      <ul class="pc">
+        <li class="p">Ein neues Steuerelement. Das Dropdown enthält alle sechs Einheiten, „each fixture“ und „each group“ stehen direkt unter ihrer Einheit. So liest man die Wahl als Satz: „Step by Heads · each fixture, every 2nd“.</li>
+        <li class="p">Zeile 2 bleibt an derselben Stelle: Reassign für Gruppen, Scheinwerfer und Heads; die Form (Stripes, Checker …) für Space. Every bleibt immer rechts.</li>
+        <li class="p">Der Pfeil setzt „each fixture“ automatisch (Bereich 3), das Dropdown zeigt das Ergebnis und korrigiert es bei Bedarf.</li>
+        <li class="c">Sechs Einträge sind lang für ein Dropdown. Mit Icons und zwei Trennlinien bleibt es scanbar.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">U-B</span><h3>Icon-Segment für die Einheit, Bereich als zweites Dropdown</h3></div>
+      <div class="stage" id="p-ub"></div>
+      <ul class="pc">
+        <li class="p">Die vier Einheiten sind ohne Klick sichtbar und mit einem Klick gewählt. Gut für Live-Bedienung.</li>
+        <li class="c">Zwei Steuerelemente für eine Frage, eine Zeile mehr. „Repeat: In each fixture“ hat bei Gruppen keine Bedeutung und müsste verschwinden oder ausgegraut werden.</li>
+        <li class="c">Vier Icons ohne Text sind beim ersten Mal nicht selbsterklärend.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">U-C</span><h3>Look-Galerie mit Piktogrammen</h3></div>
+      <div class="stage" id="p-uc"></div>
+      <ul class="pc">
+        <li class="p">Man wählt, was man sehen will (Alternate, Chase, Pairs, Checker, Rings …), statt es aus Einheit und Faltung zusammenzusetzen.</li>
+        <li class="c">Mischt Faltung und Form in einer Fläche; die Einheit braucht trotzdem ein eigenes Dropdown. Kombinationen wie „Checker, every 3rd“ fehlen oder brauchen noch einen Regler.</li>
+        <li class="c">Größter Platzbedarf; acht Kacheln wachsen mit jeder neuen Form.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="sub">2.1 U-A geöffnet</div>
+  <div class="vars">
+    <div class="var">
+      <div class="stage" id="p-ua-open"></div>
+      <ul class="pc">
+        <li class="p">Rechts im Menü steht, wie viele Schritte die Einheit bei der aktuellen Auswahl ergibt. So sieht man vor dem Klick, ob „Heads“ 70 Einzelschritte bedeutet.</li>
+        <li class="p">Space ist ein Eintrag; die Form wählt man danach in Zeile 2. Das Menü bleibt kurz, auch wenn später Formen dazukommen.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="stage" id="p-ua-space"></div>
+      <ul class="pc">
+        <li class="p">Space: Zeile 2 = Shape-Dropdown mit Piktogrammen. Reassign entfällt, weil die Zellen keine Fixtures sind.</li>
+        <li class="p">„More“ zeigt bei Space keine Order-Quelle; die Form ist die Order.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ── 3 Scope ────────────────────────────────────────────── -->
+<section class="area" id="scope">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 3</div>
+    <h2>Pattern innerhalb jedes Scheinwerfers</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>Alle Pixel eines Scheinwerfers durchlaufen, und zwar in jedem Scheinwerfer gleichzeitig (8 Bars laufen synchron von links nach rechts oder von der Mitte nach außen).</li>
+      <li>Die Richtung soll man zeigen, nicht einstellen. Ein Pfeil, der in einem Bar liegt, sagt genau das.</li>
+      <li>Rotierte Scheinwerfer folgen ihrer eigenen Achse: Der Pfeil wird in lokale Koordinaten des Scheinwerfers umgerechnet.</li>
+    </ul>
+  </div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">S-A</span><h3>Auto-Erkennung am Pfeil, Dropdown zeigt das Ergebnis</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage tight"><div class="pair" id="cv-sa"></div></div>
+      <ul class="pc">
+        <li class="p">Liegen Start und Ende des Pfeils im selben Scheinwerfer, wird „Heads · each fixture“ gesetzt. Der Pfeil steht im Referenz-Scheinwerfer, alle anderen zeigen ihn blass als Kopie.</li>
+        <li class="p">Startet der Pfeil in der Mitte des Bars, ordnet er symmetrisch nach außen, wie heute über das Rig (<code>lineStartsInside</code>).</li>
+        <li class="p">Hinweis-Pill unter der Toolbar für 2 s: „Repeats in each fixture“. Ein Pfeil über mehrere Scheinwerfer stellt zurück auf „Heads“.</li>
+        <li class="c">Wer absichtlich nur einen Bar über das Rig-Pattern legen will, muss im Dropdown zurückstellen. Das ist selten.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">S-B</span><h3>Nur über das Dropdown</h3></div>
+      <div class="stage tight"><div class="pair" id="cv-sb"></div></div>
+      <ul class="pc">
+        <li class="p">Keine Überraschung beim Zeichnen.</li>
+        <li class="c">Der Pfeil im Bar wird über das ganze Rig projiziert; das Ergebnis passt nicht zu dem, was man gezeichnet hat, bis man das Dropdown findet.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="need">
+    <h4>Gleiche Logik eine Ebene höher</h4>
+    <ul>
+      <li>„Fixtures · each group“: Truss, Wall und Floor laufen jeweils für sich von links nach rechts. Hier keine Auto-Erkennung, weil Gruppenrahmen oft das ganze Rig überspannen und der Pfeil fast immer „in einer Gruppe“ läge. Nur über das Dropdown.</li>
+      <li>Reassign bei „each fixture“: Die Klicks in einem Scheinwerfer gelten für alle Scheinwerfer mit gleicher Head-Anzahl. Scheinwerfer mit anderer Head-Anzahl nutzen die Projektion des Pfeils.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ── 4 Space ────────────────────────────────────────────── -->
+<section class="area" id="space">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 4</div>
+    <h2>Formen im Raum</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>Die Nummer kommt aus der Position im Raum, nicht aus dem Scheinwerfer. Jeder Head bekommt die Nummer der Zelle, in der er liegt. Auf eine Matrix gelegt ergeben Checker echte Quadrate, über mehrere Bars hinweg ein durchlaufendes Muster.</li>
+      <li>Der Pfeil legt fest, wo die Form beginnt (Start), in welche Richtung sie zeigt (Winkel) und wie groß eine Zelle ist (eckiger Handle auf dem Pfeil, wie der Width-Handle aus FR-C).</li>
+      <li>Every faltet die Zellnummern: Checker + Every 2nd = Schachbrett, Rings + Every 3rd = drei verschachtelte Ringe.</li>
+    </ul>
+  </div>
+  <div class="units" id="shape-gallery"></div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">SH-A</span><h3>Shape-Dropdown + Pfeil mit Zellgrößen-Handle</h3><span class="badge">Empfehlung</span></div>
+      <ul class="pc">
+        <li class="p">Fünf Formen: Stripes, Checker, Rings, Diamonds, Sectors. Alle aus Start, Richtung und Zellgröße berechenbar, also ohne neue Handles.</li>
+        <li class="p">Das Raster wird dünn auf dem Canvas gezeichnet, solange das Segment ausgewählt ist. Man sieht, warum ein Pixel welche Nummer hat.</li>
+        <li class="p">Die Zellgröße bleibt in Weltkoordinaten. Fixtures verschieben ändert das Muster sichtbar und nachvollziehbar.</li>
+        <li class="c">Sectors ignoriert die Zellgröße (8 Sektoren fest, Faltung über Every). Der Handle ist dort ausgeblendet.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">SH-B</span><h3>Eigenes Werkzeug „Shape“ in der Toolbar</h3></div>
+      <ul class="pc">
+        <li class="p">Form als Geste: Rechteck ziehen = Checker-Zelle, Kreis ziehen = Ring.</li>
+        <li class="c">Die Toolbar ist auf 179 px und fünf Werkzeuge festgelegt (TB-A). Ein sechstes Werkzeug für eine Untervariante von Pattern bricht das.</li>
+        <li class="c">Pattern und Shape wären zwei Wege zum selben Segment-Typ.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">SH-C</span><h3>Zonen malen</h3></div>
+      <ul class="pc">
+        <li class="p">Freie Formen: Mit einem Pinsel Bereiche einfärben, jede Farbe ist eine Nummer.</li>
+        <li class="c">Viel Aufwand pro Pattern, nicht live-tauglich. Eher ein späterer Ausbau von Reassign für Heads als eine eigene Einheit.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ── 5 Fold ─────────────────────────────────────────────── -->
+<section class="area" id="fold">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 5</div>
+    <h2>Mehr als „jedes zweite“</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>Every 2nd / 3rd / 4th faltet per Modulo (1-2-1-2). Zwei häufige Looks fehlen: Paare (1-1-2-2, „zwei an, zwei aus“) und Hälften (links gegen rechts).</li>
+      <li>Kein neues Steuerelement; das Every-Dropdown bekommt zwei Einträge.</li>
+    </ul>
+  </div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">F-A</span><h3>Every-Dropdown mit Piktogrammen, zwei neue Einträge</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage" id="p-fa"></div>
+      <ul class="pc">
+        <li class="p">Jeder Eintrag zeigt sein Muster als Mini-Reihe. Der Name allein („Pairs“) ist weniger klar als das Bild.</li>
+        <li class="p">Funktioniert für jede Einheit gleich, auch für Space-Zellen (Pairs + Stripes = breite Streifen im Wechsel).</li>
+        <li class="c">Das Dropdown heißt weiter „Every“, obwohl Pairs und Halves keine „Every“-Faltung sind. Alternativ „Split“.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ── 6 Tech ─────────────────────────────────────────────── -->
+<section class="area" id="tech">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 6</div>
+    <h2>Was sich im Modell ändert</h2>
+  </div>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Stelle</th><th>Heute</th><th>Neu</th></tr></thead>
+      <tbody>
+        <tr><td><code>MotionPattern</code></td><td>order, every, line, ranks, seed</td><td>+ <code>unit: 'group' | 'fixture' | 'head' | 'space'</code>, <code>repeat: 'rig' | 'container'</code>, <code>shape</code>, <code>cell</code>; <code>every</code> wird zu <code>fold: 1 | 2 | 3 | 4 | 'pairs' | 'halves'</code></td></tr>
+        <tr><td>Ranks</td><td>pro Fixture-Id</td><td>pro Beam (<code>fixtureId:beamId</code>); Gruppe/Fixture geben allen Beams dieselbe Nummer. Reassign-Ranks ebenso pro Beam.</td></tr>
+        <tr><td>Auflösung</td><td><code>resolvePatternOrder</code> in TS</td><td>Bleibt in TS (Plan: „never in the engine“). Space-Formen sind reine Funktionen über die Beam-Weltposition (<code>beamWorldPx</code>). „each fixture/group“ projiziert in normalisierte lokale Koordinaten des Containers.</td></tr>
+        <tr><td>Packet 0x17</td><td>Rank-Liste pro Fixture</td><td>Rank-Liste pro Beam bzw. pro Kanal-Gruppe; <code>ENGINE_ABI_VERSION</code> erhöhen. Keine Migration nötig (keine Nutzer).</td></tr>
+        <tr><td>Canvas</td><td>Nummer pro Fixture, ab 40 Fixtures nur an der Linie</td><td>Gruppen/Fixtures: Badge wie heute. Heads/Space: kleine Ziffer im Head, ab ~200 Heads nur Tönung pro Nummer. Space: dünnes Raster. each fixture: Geister-Pfeile.</td></tr>
+        <tr><td>Reassign</td><td>Klick trifft Fixture</td><td>Klick trifft die gewählte Einheit: Gruppe (ganzer Rahmen), Fixture oder Head (Hit-Test auf Beams).</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ── 7 Summary ──────────────────────────────────────────── -->
+<section class="area" id="summary">
+  <div class="area-head">
+    <div class="eyebrow">Zusammenfassung</div>
+    <h2>Empfehlung und offene Fragen</h2>
+  </div>
+  <div class="recbox">
+    <b class="t">Empfehlung</b>
+    <ul>
+      <li><b>U-A</b>: ORDER = „Step by“-Dropdown (Groups · Fixtures · Fixtures · each group · Heads · Heads · each fixture · Space) → Zeile mit Reassign bzw. Shape + Every.</li>
+      <li><b>S-A</b>: Pfeil komplett in einem Scheinwerfer → „Heads · each fixture“ automatisch, Geister-Pfeile in allen anderen, Pill-Hinweis.</li>
+      <li><b>SH-A</b>: Space mit fünf Formen, Pfeil = Ursprung + Richtung, eckiger Handle = Zellgröße, Raster sichtbar solange ausgewählt.</li>
+      <li><b>F-A</b>: Every-Dropdown mit Piktogrammen, neu Pairs (1-1-2-2) und Halves.</li>
+      <li>Standard eines neuen Pattern-Segments bleibt „Fixtures, Every 2nd“; die Einheit merkt sich nichts global.</li>
+    </ul>
+  </div>
+  <ol class="q">
+    <li><b>Ein-Head-Scheinwerfer bei „Heads · each fixture“.</b> Ein Par hat nur einen Head und wäre immer Schritt 1, blinkt also bei jedem Schritt mit. Vorschlag: Solche Fixtures nehmen an der Rig-Reihenfolge teil, als wären sie ein Head des Rigs.</li>
+    <li><b>Zellgröße.</b> Eigener Handle auf dem Pfeil (empfohlen) oder Pfeillänge = eine Zelle? Letzteres spart einen Handle, macht große Zellen aber zu langen Pfeilen.</li>
+    <li><b>Name der Faltung.</b> „Every“ behalten oder in „Split“ umbenennen, sobald Pairs und Halves dazukommen?</li>
+    <li><b>Verschachtelte Gruppen.</b> „Groups“ nutzt wie heute die Gruppen mit direkten Fixtures (<code>sidebarPatternGroups</code>). Soll „Fixtures · each group“ dieselbe Definition nehmen?</li>
+    <li><b>Hexagons.</b> Für Matrix-Wände beliebt, aber auf Bars kaum lesbar. Erst einmal weglassen?</li>
+  </ol>
+</section>
+
+</div>
+
+<script>
+// ── Helpers ───────────────────────────────────────────────────────────
+const $ = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+const I = (n, c = 's') => `<svg class="i ${c}"><use href="#i-${n}"/></svg>`;
+const FX = '#6f9fd8', FXH = '#9cc3f2', AMB = '#fac724', LIT = [74, 125, 255], OFF = [34, 34, 42];
+const mix = (a, b, t) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(',')})`;
+const W = 720, H = 350;
+
+// ── Rig: Truss (4 bars × 8 heads), Wall (2 matrices 6×6), Floor (6 pars) ──
+const GROUPS = [{ id: 'truss', name: 'Truss' }, { id: 'wall', name: 'Wall' }, { id: 'floor', name: 'Floor' }];
+const FIX = [], HEADS = [];
+function addFix(grp, kind, x, y, cols, rows, pitch) {
+  const f = { id: FIX.length, grp, kind, x, y, w: cols * pitch, h: rows * pitch, pitch, heads: [] };
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const h = { id: HEADS.length, fx: f.id, grp, li: f.heads.length, x: x + pitch * (c + .5), y: y + pitch * (r + .5), kind };
+    f.heads.push(h); HEADS.push(h);
+  }
+  FIX.push(f);
+}
+for (let i = 0; i < 4; i++) addFix('truss', 'bar', 70 + i * 150, 62, 8, 1, 15);
+addFix('wall', 'matrix', 255, 128, 6, 6, 15);
+addFix('wall', 'matrix', 375, 128, 6, 6, 15);
+for (let i = 0; i < 6; i++) addFix('floor', 'par', 96 + i * 106 - 14, 280, 1, 1, 28);
+const GB = {};
+for (const g of GROUPS) {
+  const fs = FIX.filter(f => f.grp === g.id), p = 12;
+  const x0 = Math.min(...fs.map(f => f.x)) - p, y0 = Math.min(...fs.map(f => f.y)) - p;
+  const x1 = Math.max(...fs.map(f => f.x + f.w)) + p, y1 = Math.max(...fs.map(f => f.y + f.h)) + p;
+  GB[g.id] = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+const RIG = { x: 50, y: 40, w: 620, h: 280 };
+
+// ── Pattern resolution (mirrors pattern.ts, extended by unit / repeat / shape) ──
+const UNIT_OPTS = [
+  ['groups', 'Groups', 'group'], ['fixtures', 'Fixtures', 'fixture'], ['fixtures-each', 'Fixtures · each group', 'fixture'],
+  ['heads', 'Heads', 'head'], ['heads-each', 'Heads · each fixture', 'head'], ['space', 'Space', 'space'],
+];
+const FOLD_OPTS = [['1', 'One by one'], ['2', 'Every 2nd'], ['3', 'Every 3rd'], ['4', 'Every 4th'], ['pairs', 'Pairs'], ['halves', 'Halves']];
+const SHAPE_OPTS = [['stripes', 'Stripes'], ['checker', 'Checker'], ['rings', 'Rings'], ['diamonds', 'Diamonds'], ['sectors', 'Sectors']];
+const ORDER_OPTS = [['drawn', 'Drawn'], ['patch', 'Patch order'], ['random', 'Random']];
+
+/** Units of a mode: what shares one number, plus the partition ("where the order restarts"). */
+function unitsOf(mode) {
+  if (mode === 'groups') return GROUPS.map((g, i) => { const b = GB[g.id]; return { heads: HEADS.filter(h => h.grp === g.id), x: b.x + b.w / 2, y: b.y + b.h / 2, part: 'all', idx: i, g }; });
+  if (mode === 'fixtures' || mode === 'fixtures-each') return FIX.map(f => ({ heads: f.heads, x: f.x + f.w / 2, y: f.y + f.h / 2, part: mode === 'fixtures' ? 'all' : f.grp, idx: f.id, f }));
+  return HEADS.map(h => ({ heads: [h], x: h.x, y: h.y, part: mode === 'heads-each' ? 'fx:' + h.fx : 'all', idx: mode === 'heads-each' ? h.li : h.id, h }));
+}
+/** Box a partition restarts in. */
+function containerOf(part) {
+  if (part === 'all') return RIG;
+  // Fixture partitions carry an "fx:" prefix so they never collide with group ids like "floor".
+  if (part.startsWith('fx:')) { const f = FIX[+part.slice(3)]; return { x: f.x, y: f.y, w: f.w, h: f.h }; }
+  return GB[part];
+}
+const inside = (p, b, pad = 0) => p.x >= b.x - pad && p.x <= b.x + b.w + pad && p.y >= b.y - pad && p.y <= b.y + b.h + pad;
+const norm = (p, b) => ({ x: (p.x - b.x) / b.w, y: (p.y - b.y) / b.h });
+const denorm = (p, b) => ({ x: b.x + p.x * b.w, y: b.y + p.y * b.h });
+/** Sorted values → compact ranks; values closer than tol share a rank. */
+function cluster(vals, tol) {
+  const idx = vals.map((_, i) => i).sort((i, j) => vals[i] - vals[j]);
+  const r = new Array(vals.length); let rank = -1, start = -Infinity;
+  for (const i of idx) { if (vals[i] - start > tol) { rank++; start = vals[i]; } r[i] = rank; }
+  return { r, count: rank + 1 };
+}
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function fold(r, count, f) {
+  if (f === 'pairs') return { r: r.map(v => Math.floor(v / 2) % 2), count: Math.min(2, Math.ceil(count / 2)) };
+  if (f === 'halves') { const h = Math.ceil(count / 2); return { r: r.map(v => (v < h ? 0 : 1)), count: Math.min(2, count) }; }
+  const n = +f; if (n <= 1) return { r, count };
+  return { r: r.map(v => v % n), count: Math.min(n, count) };
+}
+/** Reference container of an "each" mode = the one the arrow starts in. */
+function refPart(st) {
+  if (st.unit === 'heads-each') { const f = FIX.find(f => inside(st.a, f, 8)); return 'fx:' + (f ? f.id : 0); }
+  if (st.unit === 'fixtures-each') { const g = GROUPS.find(g => inside(st.a, GB[g.id])); return g ? g.id : 'truss'; }
+  return 'all';
+}
+/** Resolves folded ranks: { units, rank (per unit), headRank (per head id), count }. */
+function resolve(st) {
+  const units = unitsOf(st.unit === 'space' ? 'heads' : st.unit);
+  const parts = {};
+  units.forEach((u, i) => (parts[u.part] = parts[u.part] || []).push(i));
+  const rank = new Array(units.length).fill(0); let count = 1;
+  const ref = containerOf(refPart(st));
+  const each = st.unit.endsWith('-each');
+  const na = each ? norm(st.a, ref) : st.a, nb = each ? norm(st.b, ref) : st.b;
+  let dx = nb.x - na.x, dy = nb.y - na.y; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+  for (const [part, idxs] of Object.entries(parts)) {
+    const box = containerOf(part);
+    let raw;
+    if (st.unit === 'space') {
+      const L = Math.hypot(st.b.x - st.a.x, st.b.y - st.a.y) || 1, ux = (st.b.x - st.a.x) / L, uy = (st.b.y - st.a.y) / L, c = st.cell;
+      const vals = idxs.map(i => {
+        const px = units[i].x - st.a.x, py = units[i].y - st.a.y;
+        const s = (px * ux + py * uy) / c, q = (-px * uy + py * ux) / c;
+        switch (st.shape) {
+          case 'checker': return Math.floor(s) + Math.floor(q);
+          case 'rings': return Math.floor(Math.hypot(s, q));
+          case 'diamonds': return Math.floor(Math.abs(s) + Math.abs(q));
+          case 'sectors': { let a = Math.atan2(q, s); if (a < 0) a += 2 * Math.PI; return Math.floor(a / (Math.PI / 4)); }
+          default: return Math.floor(s);
+        }
+      });
+      raw = cluster(vals, .5);
+    } else if (st.order === 'patch') {
+      raw = { r: idxs.map((_, k) => k), count: idxs.length };
+    } else if (st.order === 'random') {
+      const g = rng(7), perm = idxs.map((_, k) => k);
+      for (let k = perm.length - 1; k > 0; k--) { const j = Math.floor(g() * (k + 1)); [perm[k], perm[j]] = [perm[j], perm[k]]; }
+      raw = { r: perm, count: idxs.length };
+    } else {
+      let t = idxs.map(i => { const p = each ? norm(units[i], box) : units[i]; return (p.x - na.x) * dx + (p.y - na.y) * dy; });
+      const tol = each ? .04 : st.unit === 'groups' ? 30 : st.unit.startsWith('fixtures') ? 14 : 5;
+      // A line starting inside the spread orders both sides symmetrically (lineStartsInside).
+      if (Math.min(...t) < -tol * 1.5 && Math.max(...t) > tol * 1.5) t = t.map(Math.abs);
+      raw = cluster(t, tol);
+    }
+    const fr = fold(raw.r, raw.count, st.fold);
+    idxs.forEach((i, k) => (rank[i] = fr.r[k]));
+    count = Math.max(count, fr.count);
+  }
+  const headRank = new Array(HEADS.length).fill(0);
+  units.forEach((u, i) => u.heads.forEach(h => (headRank[h.id] = rank[i])));
+  return { units, rank, headRank, count, ref, na, nb, each };
+}
+
+// ── Canvas rendering ──────────────────────────────────────────────────
+const TX = (x, y, s, anchor = 'middle', fill = '#6f6f7a', size = 10) => `<text x="${x}" y="${y}" text-anchor="${anchor}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="${size}" fill="${fill}">${s}</text>`;
+const badge = (x, y, n, on) => `<g><rect x="${x - 9}" y="${y - 9}" width="18" height="18" rx="4" fill="${on ? '#1d3a6b' : '#16202c'}" stroke="${on ? FXH : FX}" stroke-width="1.2"/>${TX(x, y + 3.5, n, 'middle', '#fafafa', 10.5)}</g>`;
+function arrowSvg(a, b, op = 1, handles = true) {
+  const L = Math.hypot(b.x - a.x, b.y - a.y) || 1, ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+  const tx = b.x - ux * 11, ty = b.y - uy * 11;
+  let g = `<g opacity="${op}"><line x1="${a.x}" y1="${a.y}" x2="${tx}" y2="${ty}" stroke="${FXH}" stroke-width="2" stroke-dasharray="7 5"/>`;
+  g += `<polygon points="${b.x},${b.y} ${tx - uy * 6},${ty + ux * 6} ${tx + uy * 6},${ty - ux * 6}" fill="${FXH}"/>`;
+  if (handles) g += `<circle cx="${a.x}" cy="${a.y}" r="6" fill="#fafafa" stroke="${FX}" stroke-width="2"/>`;
+  return g + '</g>';
+}
+function gridSvg(st) {
+  const L = Math.hypot(st.b.x - st.a.x, st.b.y - st.a.y) || 1, ang = Math.atan2(st.b.y - st.a.y, st.b.x - st.a.x) * 180 / Math.PI, c = st.cell;
+  let g = `<g clip-path="url(#rigclip-${st.cid})"><g transform="translate(${st.a.x} ${st.a.y}) rotate(${ang})" stroke="${FXH}" stroke-opacity=".2" fill="none" stroke-width="1">`;
+  const N = Math.ceil(900 / c);
+  if (st.shape === 'stripes' || st.shape === 'checker') for (let k = -N; k <= N; k++) g += `<line x1="${k * c}" y1="-900" x2="${k * c}" y2="900"/>`;
+  if (st.shape === 'checker') for (let k = -N; k <= N; k++) g += `<line x1="-900" y1="${k * c}" x2="900" y2="${k * c}"/>`;
+  if (st.shape === 'rings') for (let k = 1; k <= N; k++) g += `<circle r="${k * c}"/>`;
+  if (st.shape === 'diamonds') for (let k = 1; k <= N; k++) g += `<polygon points="${k * c},0 0,${k * c} ${-k * c},0 0,${-k * c}"/>`;
+  if (st.shape === 'sectors') for (let k = 0; k < 8; k++) { const r = k * Math.PI / 4; g += `<line x1="0" y1="0" x2="${Math.cos(r) * 900}" y2="${Math.sin(r) * 900}"/>`; }
+  return g + `</g></g>`;
+}
+/** Full canvas markup for a state at animation phase `ph` (float step). */
+function rigSvg(st, ph, res = resolve(st)) {
+  const cur = Math.floor(ph) % res.count, frac = ph - Math.floor(ph);
+  const inten = r => { const d = (cur - r + res.count) % res.count; return d === 0 ? 1 - .25 * frac : d === 1 && res.count > 2 ? .28 * (1 - frac) : 0; };
+  let g = `<defs><clipPath id="rigclip-${st.cid}"><rect x="0" y="0" width="${W}" height="${H}"/></clipPath></defs><rect width="${W}" height="${H}" fill="#0a0a0a"/>`;
+  if (st.unit === 'space') g += gridSvg(st);
+  // group frames + labels
+  for (const gr of GROUPS) {
+    const b = GB[gr.id], hot = st.unit === 'groups' || st.unit === 'fixtures-each';
+    if (hot) g += `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="8" fill="none" stroke="#3f3f46" stroke-dasharray="4 4"/>`;
+    g += TX(b.x + 2, b.y - 5, gr.name.toUpperCase(), 'start', hot ? '#a1a1aa' : '#4a4a52', 9.5);
+  }
+  // fixture bodies + heads
+  for (const f of FIX) {
+    if (f.kind === 'par') g += `<circle cx="${f.x + f.w / 2}" cy="${f.y + f.h / 2}" r="15" fill="#141417" stroke="#26262c" stroke-width="2"/>`;
+    else g += `<rect x="${f.x - 3}" y="${f.y - 3}" width="${f.w + 6}" height="${f.h + 6}" rx="3" fill="#141417" stroke="#26262c" stroke-width="1.5"/>`;
+  }
+  const digits = st.unit === 'heads' || st.unit === 'heads-each' || st.unit === 'space';
+  for (const h of HEADS) {
+    const r = res.headRank[h.id], v = inten(r), col = mix(OFF, LIT, v);
+    if (h.kind === 'par') g += `<circle cx="${h.x}" cy="${h.y}" r="10" fill="${col}"/>${v > .6 ? `<circle cx="${h.x}" cy="${h.y}" r="13.5" fill="none" stroke="#4a7dff" stroke-opacity=".35" stroke-width="3"/>` : ''}`;
+    else g += `<rect x="${h.x - 6}" y="${h.y - 6}" width="12" height="12" rx="2" fill="${col}"/>`;
+    if (digits) g += TX(h.x, h.y + 3, r + 1, 'middle', v > .5 ? '#0a0a0a' : '#7b7b86', h.kind === 'par' ? 10 : 7.5);
+  }
+  // badges per group / fixture
+  if (st.unit === 'groups') res.units.forEach((u, i) => { const b = GB[u.g.id]; g += badge(b.x + b.w - 4, b.y + 2, res.rank[i] + 1, res.rank[i] === cur); });
+  if (st.unit === 'fixtures' || st.unit === 'fixtures-each') res.units.forEach((u, i) => {
+    const f = u.f, x = f.kind === 'par' ? f.x + f.w + 2 : f.x + f.w + 2, y = f.kind === 'par' ? f.y - 2 : f.y - 9;
+    g += badge(x, y, res.rank[i] + 1, res.rank[i] === cur);
+  });
+  // arrow(s)
+  if (res.each) {
+    const parts = [...new Set(res.units.map(u => u.part))], ref = refPart(st);
+    for (const p of parts) if (p !== ref) { const b = containerOf(p); g += arrowSvg(denorm(res.na, b), denorm(res.nb, b), .3, false); }
+  }
+  if (st.unit !== 'space' && st.order !== 'drawn') g += arrowSvg(st.a, st.b, .35, false);
+  else g += arrowSvg(st.a, st.b, 1, true);
+  if (st.unit === 'space' && st.shape !== 'sectors') {
+    const L = Math.hypot(st.b.x - st.a.x, st.b.y - st.a.y) || 1, ux = (st.b.x - st.a.x) / L, uy = (st.b.y - st.a.y) / L;
+    const cx = st.a.x + ux * st.cell, cy = st.a.y + uy * st.cell, ang = Math.atan2(uy, ux) * 180 / Math.PI;
+    g += `<rect x="${cx - 5}" y="${cy - 5}" width="10" height="10" fill="#fafafa" stroke="${FX}" stroke-width="2" transform="rotate(${ang} ${cx} ${cy})"/>`;
+  }
+  return g;
+}
+const staticSvg = (st, ph = .15) => `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${st.label || 'Pattern'}">${rigSvg(st, ph)}</svg>`;
+
+// ── Base states ───────────────────────────────────────────────────────
+let cidSeq = 0;
+const S = o => ({ cid: ++cidSeq, unit: 'fixtures', fold: '2', order: 'drawn', shape: 'checker', cell: 30, a: { x: 40, y: 330 }, b: { x: 680, y: 330 }, ...o });
+const BAR_ARROW = { a: { x: 74, y: 69 }, b: { x: 188, y: 69 } };
+
+// ── Area 1: unit gallery ──────────────────────────────────────────────
+$('unit-gallery', [
+  ['Groups', 'Truss · Wall · Floor', S({ unit: 'groups' })],
+  ['Fixtures', 'heute: der einzige Modus', S({ unit: 'fixtures' })],
+  ['Fixtures · each group', 'jede Gruppe für sich', S({ unit: 'fixtures-each', a: { x: 64, y: 70 }, b: { x: 650, y: 70 } })],
+  ['Heads', 'jeder Pixel im Rig', S({ unit: 'heads' })],
+  ['Heads · each fixture', 'Pfeil in einem Bar', S({ unit: 'heads-each', ...BAR_ARROW })],
+  ['Space · Checker', 'Zellen im Raum', S({ unit: 'space', shape: 'checker', cell: 30, a: { x: 255, y: 128 }, b: { x: 470, y: 128 } })],
+].map(([t, s, st]) => `<div class="unit"><div class="ul"><b>${t}</b><span>${s}</span></div>${staticSvg(st)}</div>`).join(''));
+
+// ── Area 3: scope canvases ────────────────────────────────────────────
+const midArrow = { a: { x: 130, y: 69 }, b: { x: 186, y: 69 } };
+$('cv-sa', `<div class="unit"><div class="ul"><b>Pfeil links → rechts im Bar</b><span>Heads · each fixture</span></div>${staticSvg(S({ unit: 'heads-each', ...BAR_ARROW }))}</div>`
+  + `<div class="unit"><div class="ul"><b>Pfeil aus der Bar-Mitte</b><span>symmetrisch nach außen</span></div>${staticSvg(S({ unit: 'heads-each', fold: '1', ...midArrow }), 1.15)}</div>`);
+$('cv-sb', `<div class="unit"><div class="ul"><b>Gleicher Pfeil, Step by = Heads</b><span>über das Rig projiziert</span></div>${staticSvg(S({ unit: 'heads', ...BAR_ARROW }))}</div>`);
+
+// ── Area 4: shape gallery ─────────────────────────────────────────────
+const wallArrow = { a: { x: 255, y: 128 }, b: { x: 470, y: 128 } };
+$('shape-gallery', [
+  ['Stripes', 'Every 2nd', S({ unit: 'space', shape: 'stripes', cell: 30, a: { x: 60, y: 60 }, b: { x: 420, y: 260 } })],
+  ['Checker', 'Every 2nd', S({ unit: 'space', shape: 'checker', cell: 30, ...wallArrow })],
+  ['Rings', 'Every 3rd', S({ unit: 'space', shape: 'rings', fold: '3', cell: 34, a: { x: 360, y: 173 }, b: { x: 600, y: 173 } })],
+  ['Diamonds', 'Every 2nd', S({ unit: 'space', shape: 'diamonds', cell: 32, a: { x: 360, y: 173 }, b: { x: 600, y: 173 } })],
+  ['Sectors', 'Every 2nd', S({ unit: 'space', shape: 'sectors', a: { x: 360, y: 173 }, b: { x: 600, y: 173 } })],
+  ['Stripes + Pairs', '1-1-2-2', S({ unit: 'space', shape: 'stripes', fold: 'pairs', cell: 26, a: { x: 60, y: 175 }, b: { x: 660, y: 175 } })],
+].map(([t, s, st]) => `<div class="unit"><div class="ul"><b>${t}</b><span>${s}</span></div>${staticSvg(st)}</div>`).join(''));
+
+// ── Pictograms ────────────────────────────────────────────────────────
+function pic(kind, cls = 'pic') {
+  const cell = (x, y, w, h, on) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1" fill="${on ? '#4a7dff' : '#3a3a42'}"/>`;
+  let g = '';
+  const row = f => { for (let i = 0; i < 8; i++) g += cell(1 + i * 4.4, 5, 3.4, 8, f(i)); };
+  switch (kind) {
+    case '1': row(i => i === 0); break;
+    case '2': row(i => i % 2 === 0); break;
+    case '3': row(i => i % 3 === 0); break;
+    case '4': row(i => i % 4 === 0); break;
+    case 'pairs': row(i => Math.floor(i / 2) % 2 === 0); break;
+    case 'halves': row(i => i < 4); break;
+    case 'stripes': for (let i = 0; i < 6; i++) g += `<polygon points="${i * 7 - 4},18 ${i * 7 + 2},18 ${i * 7 + 9},0 ${i * 7 + 3},0" fill="${i % 2 ? '#3a3a42' : '#4a7dff'}"/>`; break;
+    case 'checker': for (let r = 0; r < 3; r++) for (let c = 0; c < 6; c++) g += cell(c * 6, r * 6, 5.4, 5.4, (r + c) % 2 === 0); break;
+    case 'rings': g += `<circle cx="18" cy="9" r="8" fill="none" stroke="#4a7dff" stroke-width="2.4"/><circle cx="18" cy="9" r="4.4" fill="none" stroke="#3a3a42" stroke-width="2.4"/><circle cx="18" cy="9" r="1.6" fill="#4a7dff"/>`; break;
+    case 'diamonds': g += `<polygon points="18,1 26,9 18,17 10,9" fill="none" stroke="#4a7dff" stroke-width="2.2"/><polygon points="18,5 22,9 18,13 14,9" fill="#3a3a42"/>`; break;
+    case 'sectors': for (let k = 0; k < 8; k++) { const a0 = k * Math.PI / 4, a1 = a0 + Math.PI / 4; g += `<path d="M18 9 L${18 + Math.cos(a0) * 8.5} ${9 + Math.sin(a0) * 8.5} A8.5 8.5 0 0 1 ${18 + Math.cos(a1) * 8.5} ${9 + Math.sin(a1) * 8.5} Z" fill="${k % 2 ? '#3a3a42' : '#4a7dff'}"/>`; } break;
+  }
+  return `<svg class="${cls}" viewBox="0 0 36 18" aria-hidden="true">${g}</svg>`;
+}
+
+// ── Panel mocks ───────────────────────────────────────────────────────
+const sel = (inner, cls = '') => `<div class="m-sel ${cls}">${inner}${I('chev', 's chev')}</div>`;
+const grp = (t, inner, extra = '', cls = '') => `<div class="m-grp ${cls}"><div class="m-h">${t}${extra}</div>${inner}</div>`;
+const fader = (l, v) => `<div class="m-fader" style="--v:${v}%"><span>${l}</span><b>${v}%</b></div>`;
+const panel = body => `<div class="m-panel"><div class="m-head">Effect <span class="m-pill">16 fixtures</span></div><div class="m-body"><div class="m-seg"><span>Steps</span><span class="on">Motion<span class="cnt">2</span></span><span>Texture</span></div>${body}</div></div>`;
+const chips = `<div class="m-chips"><span class="m-chip">${I('travel')}1</span><span class="m-chip on">${I('pattern')}2</span><span class="m-chip add">+</span></div>`;
+const segGrp = grp('Segment', sel(`${I('pattern')}<span>Pattern</span>`) + fader('Strength', 100));
+const envSkel = grp('Envelope', '<div class="m-skel" style="width:70%"></div><div class="m-skel" style="height:44px"></div>');
+const more = open => `<div class="m-more ${open ? 'open' : ''}">More ${I('chev', 's')}</div>`;
+const reassign = `<span class="m-btn">${I('reassign')}Reassign</span>`;
+const stepRow = (unit, cls = '') => { const o = UNIT_OPTS.find(u => u[0] === unit); return `<div class="m-row"><span class="m-rowl">Step by</span>${sel(`${I(o[2])}<span>${o[1]}</span>`, cls)}</div>`; };
+const NEW = '<span class="new">neu</span>';
+
+$('p-ua', panel(chips + segGrp + grp('Order', stepRow('heads-each') + `<div class="m-row split">${reassign}${sel(`${pic('2')}<span>Every 2nd</span>`)}</div>`, NEW, 'hl') + envSkel + more(false)));
+$('p-ua-space', panel(chips + segGrp + grp('Order', stepRow('space') + `<div class="m-row split">${sel(`${pic('checker')}<span>Checker</span>`)}${sel(`${pic('2')}<span>Every 2nd</span>`)}</div>`, NEW, 'hl') + envSkel + more(false)));
+const unitCounts = { groups: '3 steps', fixtures: '16', 'fixtures-each': '6 per group', heads: '70', 'heads-each': '8 per fixture', space: 'by shape' };
+$('p-ua-open', `<div style="display:grid;gap:4px;width:288px">${panel(chips + segGrp + grp('Order', stepRow('heads-each', 'open') + `<div class="m-list">${UNIT_OPTS.map(([k, l, ic], i) => `${i === 3 || i === 5 ? '<hr>' : ''}<div class="${k === 'heads-each' ? 'on' : ''}">${I(ic)}${l}<small>${unitCounts[k]}</small></div>`).join('')}</div>`, NEW, 'hl'))}</div>`);
+$('p-ub', panel(chips + segGrp + grp('Order', `<div class="m-seg ic"><span title="Groups">${I('group')}</span><span title="Fixtures">${I('fixture')}</span><span class="on" title="Heads">${I('head')}</span><span title="Space">${I('space')}</span></div>`
+  + `<div class="m-row"><span class="m-rowl">Repeat</span>${sel('<span>In each fixture</span>')}</div><div class="m-row split">${reassign}${sel('<span>Every 2nd</span>')}</div>`, NEW, 'hl') + envSkel));
+const looks = [['2', 'Alternate'], ['3', 'Chase 3'], ['pairs', 'Pairs'], ['halves', 'Halves'], ['stripes', 'Stripes'], ['checker', 'Checker'], ['rings', 'Rings'], ['sectors', 'Sectors']];
+$('p-uc', panel(chips + segGrp + grp('Look', `<div class="m-tiles">${looks.map(([k, l]) => `<div class="m-tile ${k === 'checker' ? 'on' : ''}">${pic(k, '')}${l}</div>`).join('')}</div>${stepRow('space')}`, NEW, 'hl') + envSkel));
+$('p-fa', `<div style="display:grid;gap:4px;width:288px">${panel(chips + segGrp + grp('Order', stepRow('fixtures') + `<div class="m-row split">${reassign}${sel(`${pic('pairs')}<span>Pairs</span>`, 'open')}</div><div class="m-list">${FOLD_OPTS.map(([k, l], i) => `${i === 4 ? '<hr>' : ''}<div class="${k === 'pairs' ? 'on' : ''}">${pic(k)}${l}<small>${{ 1: '1-2-3-4', 2: '1-2-1-2', 3: '1-2-3-1', 4: '1-2-3-4-1', pairs: '1-1-2-2', halves: '1-1 | 2-2' }[k]}</small></div>`).join('')}</div>`, NEW, 'hl'))}</div>`);
+
+// ── Playground ────────────────────────────────────────────────────────
+const PS = S({ unit: 'heads-each', fold: '2', ...BAR_ARROW });
+const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+let playing = !reduce, phase = .15, last = performance.now(), res = resolve(PS), dirty = true;
+const opts = (list, val) => list.map(([k, l]) => `<option value="${k}" ${k === val ? 'selected' : ''}>${l}</option>`).join('');
+function renderPanel() {
+  const space = PS.unit === 'space';
+  const row2 = space
+    ? `<select class="m-select" id="pg-shape" aria-label="Shape">${opts(SHAPE_OPTS, PS.shape)}</select>`
+    : `<button type="button" class="m-btn" id="pg-reassign">${I('reassign')}Reassign</button>`;
+  const moreBody = space ? '<span class="cap">The shape sets the order.</span>' : `<div class="m-row"><span class="m-rowl">Order</span><select class="m-select" id="pg-order" aria-label="Order">${opts(ORDER_OPTS, PS.order)}</select></div>`;
+  $('play-panel', `<div class="m-head">Effect <span class="m-pill">16 fixtures</span></div><div class="m-body">
+    <div class="m-seg"><span>Steps</span><span class="on">Motion<span class="cnt">2</span></span><span>Texture</span></div>
+    ${chips}${segGrp}
+    <div class="m-grp hl"><div class="m-h">Order${NEW}</div>
+      <div class="m-row"><span class="m-rowl">Step by</span><select class="m-select" id="pg-unit" aria-label="Step by">${opts(UNIT_OPTS, PS.unit)}</select></div>
+      <div class="m-row split">${row2}<select class="m-select" id="pg-fold" aria-label="Every">${opts(FOLD_OPTS, PS.fold)}</select></div>
+    </div>
+    ${envSkel}
+    <div class="m-grp">${more(true)}${moreBody}</div></div>`);
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('change', e => { fn(e.target.value); update(); }); };
+  on('pg-unit', v => { PS.unit = v; if (v === 'heads-each' && !FIX.some(f => inside(PS.a, f, 8) && inside(PS.b, f, 8))) Object.assign(PS, { a: { ...BAR_ARROW.a }, b: { ...BAR_ARROW.b } }); renderPanel(); });
+  on('pg-fold', v => (PS.fold = v));
+  on('pg-shape', v => (PS.shape = v));
+  on('pg-order', v => (PS.order = v));
+  const rb = document.getElementById('pg-reassign');
+  if (rb) rb.addEventListener('click', () => hint(PS.unit.startsWith('heads') ? 'Reassign: clicks number heads (not part of this demo)' : 'Reassign works as today (not part of this demo)'));
+}
+let hintTimer;
+function hint(s) { const el = document.getElementById('play-hint'); el.textContent = s; el.style.opacity = 1; clearTimeout(hintTimer); hintTimer = setTimeout(() => (el.style.opacity = 0), 2400); }
+function update() { res = resolve(PS); dirty = true; }
+function renderToggle() { $('play-toggle', playing ? `${I('pause')}Pause` : `${I('play')}Play`); }
+const gEl = document.getElementById('play-g'), svgEl = document.getElementById('play-svg');
+function frame(now) {
+  if (playing) { phase += (now - last) / 380; dirty = true; }
+  last = now;
+  if (dirty) {
+    gEl.innerHTML = rigSvg(PS, phase, res);
+    const lit = res.headRank.filter(r => r === Math.floor(phase) % res.count).length;
+    document.getElementById('play-stat').textContent = `${res.count} steps · ${lit} heads per step`;
+    dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+document.getElementById('play-toggle').addEventListener('click', () => { playing = !playing; renderToggle(); });
+
+// Drag: start / end / cell handle, or draw a new arrow anywhere.
+let drag = null;
+const toSvg = e => { const p = svgEl.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; const m = svgEl.getScreenCTM().inverse(); const q = p.matrixTransform(m); return { x: q.x, y: q.y }; };
+const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+svgEl.addEventListener('pointerdown', e => {
+  const p = toSvg(e), L = dist(PS.a, PS.b) || 1;
+  const cellPt = { x: PS.a.x + (PS.b.x - PS.a.x) / L * PS.cell, y: PS.a.y + (PS.b.y - PS.a.y) / L * PS.cell };
+  if (PS.unit === 'space' && PS.shape !== 'sectors' && dist(p, cellPt) < 11) drag = { k: 'cell' };
+  else if (dist(p, PS.a) < 12) drag = { k: 'a' };
+  else if (dist(p, PS.b) < 14) drag = { k: 'b' };
+  else { drag = { k: 'b', fresh: true, prev: { a: { ...PS.a }, b: { ...PS.b } } }; PS.a = p; PS.b = { ...p }; }
+  svgEl.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+svgEl.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const p = toSvg(e);
+  if (drag.k === 'cell') { const L = dist(PS.a, PS.b) || 1; PS.cell = Math.max(12, Math.min(160, ((p.x - PS.a.x) * (PS.b.x - PS.a.x) + (p.y - PS.a.y) * (PS.b.y - PS.a.y)) / L)); }
+  else PS[drag.k] = p;
+  update();
+});
+const endDrag = () => {
+  if (!drag) return;
+  if (drag.fresh && dist(PS.a, PS.b) < 10) Object.assign(PS, drag.prev);
+  // S-A: an arrow inside one fixture repeats in each fixture; across fixtures it orders the rig.
+  else if (drag.k !== 'cell' && PS.unit.startsWith('heads')) {
+    const f = FIX.find(f => inside(PS.a, f, 8) && inside(PS.b, f, 8));
+    const next = f ? 'heads-each' : 'heads';
+    if (next !== PS.unit) { PS.unit = next; renderPanel(); hint(f ? 'Repeats in each fixture' : 'Orders across the rig'); }
+  }
+  drag = null; update();
+};
+svgEl.addEventListener('pointerup', endDrag);
+svgEl.addEventListener('pointercancel', endDrag);
+
+renderPanel(); renderToggle(); requestAnimationFrame(frame);
+</script>

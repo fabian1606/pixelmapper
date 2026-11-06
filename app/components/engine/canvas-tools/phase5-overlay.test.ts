@@ -178,7 +178,7 @@ describe('pattern gesture and expand cap', () => {
     const res = applyMotionGesture(createEffect('color', ['a']), g)!;
     const seg = res.effect.motion.items[0]!;
     expect(seg.kind).toBe('pattern');
-    expect(seg.pattern).toEqual({ order: 'drawn', every: 2, line: { from: { x: 0.1, y: 0.5 }, to: { x: 0.9, y: 0.5 } } });
+    expect(seg.pattern).toEqual({ unit: 'fixture', order: 'drawn', fold: 2, line: { from: { x: 0.1, y: 0.5 }, to: { x: 0.9, y: 0.5 } } });
     expect(segmentFromGesture({ ...g, dragPx: 2 })).toBeNull();
   });
 

@@ -102,7 +102,7 @@ export function createMotionSegment(kind: MotionKind, overrides: Partial<MotionS
     case 'rotate':
       break;
     case 'pattern':
-      base.pattern = { order: 'drawn', every: 2 };
+      base.pattern = { unit: 'fixture', order: 'drawn', fold: 2 };
       break;
   }
   return { ...base, ...overrides };
