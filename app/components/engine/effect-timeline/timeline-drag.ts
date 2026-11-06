@@ -92,10 +92,15 @@ export function dragGroup(layout: TimelineLayout, target: DragTarget): TimelineL
 
 /**
  * Snap targets usable by this drag: without the dragged element's own
- * edges, and for steps without any steps edge (all of them move together).
+ * edges, and for steps without the edited steps' own edges (all of them move
+ * together). Every other group — other effects, other categories — stays a
+ * target, also off the beat grid.
  */
-export function dragSnapTargets(targets: readonly SnapTarget[], target: DragTarget): SnapTarget[] {
-  if (dragLayer(target) === 'steps') return targets.filter(t => t.layer !== 'steps');
+export function dragSnapTargets(targets: readonly SnapTarget[], target: DragTarget, layout?: TimelineLayout): SnapTarget[] {
+  if (dragLayer(target) === 'steps') {
+    const own = layout?.layers.find(l => l.main && l.layer === 'steps')?.key ?? 'steps';
+    return targets.filter(t => !(t.layer === 'steps' && (t.group === undefined || t.group === own)));
+  }
   const id = (target as { id: string }).id;
   return targets.filter(t => !(t.layer === dragLayer(target) && t.id === id));
 }

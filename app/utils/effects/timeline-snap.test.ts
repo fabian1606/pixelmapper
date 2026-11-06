@@ -28,9 +28,14 @@ function layout() {
 
 describe('snapTargets', () => {
   it('holds every element edge of all layers, incl. repetitions', () => {
-    const edges = snapTargets(layout(), { grid: false }).map(t => t.value);
+    const edges = [...new Set(snapTargets(layout(), { grid: false }).map(t => t.value))];
     // Motion 0, 4, 8; steps (3-beat section) every 1.5 beats incl. ghosts.
     expect(edges).toEqual([0, 1.5, 3, 4, 4.5, 6, 7.5, 8]);
+  });
+
+  it('keeps edges of different owners at the same spot (a drag removes only its own)', () => {
+    const targets = snapTargets(layout(), { grid: false }).filter(t => t.value === 4);
+    expect(new Set(targets.map(t => t.id)).size).toBeGreaterThan(1);
   });
 
   it('excludes the dragged element', () => {

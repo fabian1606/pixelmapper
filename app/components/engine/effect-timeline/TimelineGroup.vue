@@ -55,6 +55,8 @@ const props = defineProps<{
   focused: boolean;
   /** Assign mode runs on this group's effect (button pressed). */
   assigning: boolean;
+  /** Width of the label column (smaller beside a category rail); default `LABEL_WIDTH_PX`. */
+  labelWidth?: number;
   selection: EditorSelection | null;
   /** CSS colour per step (swatch, tint, once-hold line). */
   stepColors: readonly string[];
@@ -176,7 +178,7 @@ function onLaneDblClick(event: MouseEvent) {
         group.active ? 'justify-start pt-[7px]' : 'justify-center',
         focused ? 'border-primary bg-primary/10' : 'border-transparent bg-muted/30',
       ]"
-      :style="{ width: `${LABEL_WIDTH_PX}px` }"
+      :style="{ width: `${labelWidth ?? LABEL_WIDTH_PX}px` }"
       :title="labelTitle"
       data-testid="timeline-label"
       @pointerdown.stop="emit('pressLabel')"

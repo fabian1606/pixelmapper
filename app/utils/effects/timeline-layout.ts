@@ -68,8 +68,13 @@ export interface TimelineCategoryInput {
 export interface TimelineInput {
   /** Category of the edited (panel) groups; set on their layers. */
   category?: ChannelCategoryKey;
-  /** Further categories shown below (all channels), never active. */
+  /** Further categories (all channels), never active. */
   others?: readonly TimelineCategoryInput[];
+  /**
+   * Display order of the categories (the panel's). The edited category keeps
+   * its place in it instead of moving to the top; without it, it comes first.
+   */
+  order?: readonly ChannelCategoryKey[];
   /**
    * Single motion/texture pair (one group per layer). Used when `groups` is
    * absent — tests and the single-step helper.
@@ -272,12 +277,22 @@ function categoryFacts(
   ];
 }
 
-/** Facts of the edited category, then of every further category. */
+/** Facts of every category: the edited one and the further ones, in `order` (edited first without it). */
 function layerFacts(input: TimelineInput): LayerFacts[] {
-  return [
-    ...categoryFacts(input.steps ?? null, inputGroups(input), '', input.category, true),
-    ...(input.others ?? []).flatMap(o => categoryFacts(o.steps, withPlaceholders(o.groups), `${o.category}/`, o.category, false)),
+  const blocks = [
+    { category: input.category, facts: categoryFacts(input.steps ?? null, inputGroups(input), '', input.category, true) },
+    ...(input.others ?? []).map(o => ({ category: o.category, facts: categoryFacts(o.steps, withPlaceholders(o.groups), `${o.category}/`, o.category, false) })),
   ];
+  const order = input.order;
+  if (order) {
+    const rank = (c: ChannelCategoryKey | undefined) => {
+      const i = c ? order.indexOf(c) : -1;
+      return i === -1 ? order.length : i;
+    };
+    // Stable: categories missing from the order keep their place behind.
+    blocks.sort((a, b) => rank(a.category) - rank(b.category));
+  }
+  return blocks.flatMap(b => b.facts);
 }
 
 /**

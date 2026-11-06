@@ -13,10 +13,14 @@
  * (`use-effect-membership.ts`); Esc or the button again ends it.
  *
  * All channels (header toggle, from two channel categories in the
- * selection): the further categories follow below, each under a small
- * heading; they are read-only here — a press on one of their blocks,
- * labels or headings makes the panel open that category (and select the
- * pressed element / switch the tab).
+ * selection): the further categories follow below. Each category gets a
+ * track rail on the left with its icon (the edited one light); the further
+ * categories are read-only here — a press on one of their blocks, labels or
+ * rails makes the panel open that category (and select the pressed element
+ * / switch the tab).
+ *
+ * Height: the lanes scroll inside `maxHeight` (the host: a third of the
+ * canvas area by default); the grip on the top edge resizes it (`resize`).
  *
  * Interaction (design rules 1–3, 6, 7, 23–30):
  * - click selects (shared store selection: panel + canvas follow); a click
@@ -65,6 +69,8 @@ import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 
 const props = defineProps<{
+  /** Height limit in px (the lanes scroll beyond it); none = content height. */
+  maxHeight?: number | null;
   layout: TimelineLayout;
   data: TimelineData;
   playhead: TimelinePlayhead | null;
@@ -74,8 +80,17 @@ const props = defineProps<{
 const editor = useEffectEditorStore();
 const { selection, timelineSnap, assigning, activeTab, allChannels } = storeToRefs(editor);
 
+const emit = defineEmits<{
+  /** Grip on the top edge: the wanted height in px (the host clamps and keeps it). */
+  resize: [height: number];
+}>();
+
 const rootRef = ref<HTMLElement | null>(null);
 const bodyRef = ref<HTMLElement | null>(null);
+/** Scroll area of the ruler and the lanes. */
+const scrollRef = ref<HTMLElement | null>(null);
+/** Width of a classic vertical scrollbar in the scroll area (0 for overlay scrollbars). */
+const gutter = ref(0);
 /** Lane width in px (ruler density, snap threshold). */
 const laneWidth = ref(0);
 
@@ -83,10 +98,13 @@ const laneWidth = ref(0);
 
 /** Lane rectangle in client px (all lanes share it). */
 function laneRect(): { left: number; width: number } {
-  const r = bodyRef.value?.getBoundingClientRect();
-  if (!r) return { left: 0, width: 0 };
+  const el = scrollRef.value ?? bodyRef.value;
+  const r = el?.getBoundingClientRect();
+  if (!el || !r) return { left: 0, width: 0 };
   const left = r.left + LABEL_WIDTH_PX + LANE_PAD_LEFT_PX;
-  return { left, width: Math.max(0, r.width - LABEL_WIDTH_PX - LANE_PAD_LEFT_PX - LANE_PAD_RIGHT_PX) };
+  // A classic vertical scrollbar takes width from the lanes.
+  const bar = el.offsetWidth > 0 ? el.offsetWidth - el.clientWidth : 0;
+  return { left, width: Math.max(0, r.width - bar - LABEL_WIDTH_PX - LANE_PAD_LEFT_PX - LANE_PAD_RIGHT_PX) };
 }
 
 // ── Zoom / scroll ────────────────────────────────────────────────────────────
@@ -130,8 +148,12 @@ function onWheel(event: WheelEvent) {
     zoomBy(Math.exp(-event.deltaY * 0.01), axisAt(event.clientX));
     return;
   }
+  const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+  // A vertical wheel scrolls the lanes natively while they overflow.
+  const el = scrollRef.value;
+  if (!horizontal && el && el.scrollHeight > el.clientHeight + 1) return;
   if (!zoomed.value) return;
-  const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  const delta = horizontal ? event.deltaX : event.deltaY;
   if (delta === 0) return;
   event.preventDefault();
   scrollBy(delta * axisPerPx());
@@ -172,9 +194,15 @@ function axisAt(clientX: number): number {
 let resizeObserver: ResizeObserver | null = null;
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !bodyRef.value) return;
-  resizeObserver = new ResizeObserver(() => { laneWidth.value = laneRect().width; });
+  const measure = () => {
+    laneWidth.value = laneRect().width;
+    const el = scrollRef.value;
+    gutter.value = el ? el.offsetWidth - el.clientWidth : 0;
+  };
+  resizeObserver = new ResizeObserver(measure);
   resizeObserver.observe(bodyRef.value);
-  laneWidth.value = laneRect().width;
+  if (scrollRef.value) resizeObserver.observe(scrollRef.value);
+  measure();
 });
 onBeforeUnmount(() => resizeObserver?.disconnect());
 
@@ -200,17 +228,50 @@ function categoryName(cat: ChannelCategoryKey | undefined): string {
   return CHANNEL_CATEGORIES.find(c => c.id === cat)?.label ?? String(cat ?? '');
 }
 
-/** Groups with the category heading before the first group of each category (all channels). */
-const rows = computed(() => {
-  const showHeadings = allChannels.value && multiChannel.value;
-  let last: string | undefined;
-  return groups.value.map((group) => {
+/** Width of the category track rail (all channels), 0 without it. */
+const RAIL_WIDTH_PX = 24;
+const showRail = computed(() => allChannels.value && multiChannel.value);
+/** Label column of a group: the rail takes its share, so the lanes stay aligned. */
+const groupLabelWidth = computed(() => LABEL_WIDTH_PX - (showRail.value ? RAIL_WIDTH_PX : 0));
+
+/** Icon of a channel category (track rail). */
+function categoryIcon(cat: ChannelCategoryKey | undefined) {
+  return CHANNEL_CATEGORIES.find(c => c.id === cat)?.icon;
+}
+
+/** Groups by category in display order (one section without "all channels"). */
+const sections = computed(() => {
+  const out: { key: string; category: ChannelCategoryKey | undefined; main: boolean; groups: TimelineLayer[] }[] = [];
+  for (const group of groups.value) {
     const cat = group.main ? props.data.category : group.category;
-    const heading = showHeadings && cat !== last ? cat : undefined;
-    last = cat;
-    return { group, heading };
-  });
+    const last = out[out.length - 1];
+    if (last && last.category === cat && last.main === group.main) last.groups.push(group);
+    else out.push({ key: `${group.main ? 'main' : 'other'}:${cat ?? ''}`, category: cat, main: group.main, groups: [group] });
+  }
+  return out;
 });
+
+/** Rail of another category: the panel opens it on the current tab. */
+function onPressRail(section: { category: ChannelCategoryKey | undefined; main: boolean }) {
+  focusRoot();
+  if (!section.main && section.category) editor.requestCategory(section.category, { tab: activeTab.value });
+}
+
+/** Grip on the top edge: drags the height (anchored at the bottom, so up = taller). */
+function onGripDown(event: PointerEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const startY = event.clientY;
+  const startH = rootRef.value?.getBoundingClientRect().height ?? 0;
+  const move = (e: PointerEvent) => emit('resize', startH + (startY - e.clientY));
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
 
 /** Group of the selected element (the focused effect), or null. */
 const focusedKey = computed(() => {
@@ -484,21 +545,29 @@ const playheadPct = computed(() => visiblePct(props.playhead?.axis));
 const guidePct = computed(() => (drag.dragging.value ? visiblePct(drag.guide.value) : null));
 const guideLabel = computed(() => (drag.guide.value === null ? '' : formatPosition(drag.guide.value, props.layout.unit)));
 
-/** Overlay column matching the lanes (label column + paddings). */
-const overlayStyle = {
+/** Overlay column matching the lanes (label column + paddings, minus a classic scrollbar). */
+const overlayStyle = computed(() => ({
   left: `${LABEL_WIDTH_PX + LANE_PAD_LEFT_PX}px`,
-  right: `${LANE_PAD_RIGHT_PX}px`,
-};
+  right: `${LANE_PAD_RIGHT_PX + gutter.value}px`,
+}));
 </script>
 
 <template>
   <div
     ref="rootRef"
     tabindex="-1"
-    class="flex flex-col overflow-hidden rounded-2xl border border-border bg-background text-xs text-foreground shadow-2xl outline-none"
+    class="relative flex flex-col overflow-hidden rounded-2xl border border-border bg-background text-xs text-foreground shadow-2xl outline-none"
+    :style="maxHeight ? { maxHeight: `${maxHeight}px` } : undefined"
     data-testid="effect-timeline"
     @keydown="onKeyDown"
   >
+    <!-- Grip: drag the top edge to resize the timeline. -->
+    <div
+      class="absolute inset-x-6 top-0 z-20 h-1.5 cursor-ns-resize"
+      title="Drag to resize"
+      data-testid="timeline-resize"
+      @pointerdown="onGripDown"
+    />
     <!-- Header: position + close only (D4: no transport). -->
     <div class="flex h-[34px] shrink-0 items-center gap-2.5 border-b border-border pl-3.5 pr-2">
       <span class="font-mono text-xs font-medium tabular-nums" data-testid="timeline-position">{{ headerLabel }}</span>
@@ -557,37 +626,60 @@ const overlayStyle = {
     </div>
 
     <!-- Body -->
-    <div ref="bodyRef" class="relative flex flex-col" @pointerdown="onPressEmpty" @wheel="onWheel">
-      <TimelineRuler :total="layout.total" :unit="layout.unit" :view="view" :lane-width="laneWidth" />
-      <template v-for="{ group, heading } in rows" :key="group.key">
-        <!-- Category heading (all channels); another category's opens it in the panel. -->
-        <div
-          v-if="heading"
-          class="flex h-[20px] items-center border-b border-border/60 bg-muted/50 px-2.5 text-[10px] font-semibold uppercase tracking-wide"
-          :class="group.main ? 'text-foreground' : 'cursor-pointer text-muted-foreground hover:text-foreground'"
-          :data-category="heading"
-          data-testid="timeline-category"
-          @pointerdown.stop="!group.main && group.category && editor.requestCategory(group.category, { tab: activeTab })"
-        >
-          {{ categoryName(heading) }}
+    <div ref="bodyRef" class="relative flex min-h-0 flex-1 flex-col" @pointerdown="onPressEmpty" @wheel="onWheel">
+      <!-- Ruler (sticky) and lanes scroll together vertically within the height limit. -->
+      <div ref="scrollRef" class="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]" data-testid="timeline-scroll">
+        <div class="sticky top-0 z-10 bg-background">
+          <TimelineRuler :total="layout.total" :unit="layout.unit" :view="view" :lane-width="laneWidth" />
         </div>
-        <TimelineGroup
-          :group="group"
-          :view="view"
-          :effect="data.groupEffects[group.key]!"
-          :label="data.groupLabels?.[group.key] ?? null"
-          :focused="group.main && group.key === (assigning ? assignKey : focusedKey)"
-          :assigning="group.main && assigning && group.key === assignKey"
-          :selection="group.main ? selection : null"
-          :step-colors="group.main ? data.stepColors : (data.stepColorsByCategory?.[group.category ?? ''] ?? [])"
-          :marker="markerOf(group)"
-          @press-block="(e, press) => onPressBlock(e, group, press)"
-          @dbl-empty="(e) => onDblEmpty(e, group)"
-          @add="onAdd(group)"
-          @assign="onAssign(group)"
-          @press-label="onPressLabel(group)"
-        />
-      </template>
+        <div
+          v-for="section in sections"
+          :key="section.key"
+          class="flex"
+          :class="showRail ? 'border-b-2 border-border last:border-b-0' : ''"
+          :data-category="section.category"
+          data-testid="timeline-section"
+        >
+          <!-- Track rail: the category's icon; another category's rail opens it in the panel. -->
+          <button
+            v-if="showRail"
+            type="button"
+            class="flex shrink-0 justify-center border-r pt-1.5"
+            :class="section.main
+              ? 'border-border bg-muted text-foreground'
+              : 'cursor-pointer border-border/60 bg-muted/30 text-muted-foreground hover:bg-muted/60 hover:text-foreground'"
+            :style="{ width: `${RAIL_WIDTH_PX}px` }"
+            :title="categoryName(section.category)"
+            :aria-label="categoryName(section.category)"
+            :aria-current="section.main || undefined"
+            data-testid="timeline-category"
+            @pointerdown.stop="onPressRail(section)"
+          >
+            <component :is="categoryIcon(section.category)" class="size-3.5" />
+          </button>
+          <div class="min-w-0 flex-1">
+            <TimelineGroup
+              v-for="group in section.groups"
+              :key="group.key"
+              :group="group"
+              :view="view"
+              :effect="data.groupEffects[group.key]!"
+              :label="data.groupLabels?.[group.key] ?? null"
+              :label-width="groupLabelWidth"
+              :focused="group.main && group.key === (assigning ? assignKey : focusedKey)"
+              :assigning="group.main && assigning && group.key === assignKey"
+              :selection="group.main ? selection : null"
+              :step-colors="group.main ? data.stepColors : (data.stepColorsByCategory?.[group.category ?? ''] ?? [])"
+              :marker="markerOf(group)"
+              @press-block="(e, press) => onPressBlock(e, group, press)"
+              @dbl-empty="(e) => onDblEmpty(e, group)"
+              @add="onAdd(group)"
+              @assign="onAssign(group)"
+              @press-label="onPressLabel(group)"
+            />
+          </div>
+        </div>
+      </div>
 
       <!-- Playhead and snap guide over the lanes. -->
       <div class="pointer-events-none absolute bottom-0" :style="{ ...overlayStyle, top: `${RULER_HEIGHT_PX - 10}px` }">
@@ -602,7 +694,7 @@ const overlayStyle = {
       <span
         v-if="guidePct !== null"
         class="pointer-events-none absolute top-0 -translate-x-1/2 rounded-[3px] border border-primary/80 bg-background px-1 font-mono text-[9.5px] leading-[13px] text-primary"
-        :style="{ left: `calc(${LABEL_WIDTH_PX + LANE_PAD_LEFT_PX}px + (100% - ${LABEL_WIDTH_PX + LANE_PAD_LEFT_PX + LANE_PAD_RIGHT_PX}px) * ${guidePct / 100})` }"
+        :style="{ left: `calc(${LABEL_WIDTH_PX + LANE_PAD_LEFT_PX}px + (100% - ${LABEL_WIDTH_PX + LANE_PAD_LEFT_PX + LANE_PAD_RIGHT_PX + gutter}px) * ${guidePct / 100})` }"
       >{{ guideLabel }}</span>
     </div>
 
@@ -610,7 +702,7 @@ const overlayStyle = {
          always there so zooming never changes the timeline's height. -->
     <div
       class="relative my-1 h-1.5 shrink-0"
-      :style="{ marginLeft: `${LABEL_WIDTH_PX + LANE_PAD_LEFT_PX}px`, marginRight: `${LANE_PAD_RIGHT_PX}px` }"
+      :style="{ marginLeft: `${LABEL_WIDTH_PX + LANE_PAD_LEFT_PX}px`, marginRight: `${LANE_PAD_RIGHT_PX + gutter}px` }"
       data-testid="timeline-scrollbar"
       @pointerdown.stop
     >

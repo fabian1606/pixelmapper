@@ -495,16 +495,48 @@ describe('all channels', () => {
     two.wrapper.unmount();
   });
 
-  it('lists the further categories under headings; a press opens that category with the element', async () => {
+  it('shows a track rail per category; a press in another category opens it with the element', async () => {
     const { store, wrapper } = mountChannels(['color', 'position']);
     await wrapper.find('[data-testid="timeline-all-channels"]').trigger('click');
     expect(store.allChannels).toBe(true);
-    expect(wrapper.findAll('[data-testid="timeline-category"]').map(h => h.text())).toEqual(['Color', 'Position']);
+    // One track rail per category (icon only, named for screen readers); the edited one is current.
+    const rails = wrapper.findAll('[data-testid="timeline-category"]');
+    expect(rails.map(r => r.attributes('aria-label'))).toEqual(['Color', 'Position']);
+    expect(rails[0]!.attributes('aria-current')).toBe('true');
 
     await wrapper.find('[data-testid="timeline-block"][data-id="s-p"]').trigger('pointerdown', { button: 0 });
     expect(store.categoryRequest).toEqual({ category: 'position', select: { layer: 'motion', id: 's-p' } });
     // The edited category's selection is untouched until the panel switches.
     expect(store.selection).toBeNull();
+    wrapper.unmount();
+  });
+});
+
+describe('height', () => {
+  it('caps the height and scrolls; the top grip reports the dragged height (up = taller)', async () => {
+    const store = useEffectEditorStore();
+    store.openEffect('e1', { steps: ['0', '1'], motion: ['a', 'b'], texture: [] });
+    const onResize = vi.fn();
+    const effect = motionEffect();
+    const wrapper = mount(EffectTimeline, {
+      props: {
+        layout: computeTimelineLayout({ effect, steps: chaser(2, 2), activeLayer: 'motion', bpm: 120 }),
+        data: { groupEffects: { 'motion:new': effect, 'texture:new': effect }, steps: chaser(2, 2), stepColors: [], bpm: 120 },
+        playhead: null,
+        port: fakePort(),
+        maxHeight: 200,
+        onResize,
+      },
+      attachTo: document.body,
+    });
+    expect(wrapper.find('[data-testid="effect-timeline"]').attributes('style')).toContain('max-height: 200px');
+    expect(wrapper.find('[data-testid="timeline-scroll"]').classes()).toContain('overflow-y-auto');
+
+    await wrapper.find('[data-testid="timeline-resize"]').trigger('pointerdown', { button: 0, clientY: 500 });
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 440 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 440 }));
+    // The mocked rect is 200 px high: dragging 60 px up asks for 260 px.
+    expect(onResize).toHaveBeenLastCalledWith(260);
     wrapper.unmount();
   });
 });

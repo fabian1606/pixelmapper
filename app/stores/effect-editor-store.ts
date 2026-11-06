@@ -72,6 +72,16 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     timelineSnap.value = !timelineSnap.value;
   }
 
+  // ── Timeline height (outside the reducer) ───────────────────────────────────
+
+  /** Height the user dragged the timeline to (px); null = the default (a third of the canvas). */
+  const timelineHeight = shallowRef<number | null>(null);
+
+  /** Keeps a dragged timeline height for the session. */
+  function setTimelineHeight(px: number | null) {
+    timelineHeight.value = px;
+  }
+
   // ── All channels (outside the reducer) ──────────────────────────────────────
 
   /** Timeline header toggle: show every channel category of the selection, not only the panel's. */
@@ -270,6 +280,8 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     assignOrigins,
     allChannels,
     toggleAllChannels,
+    timelineHeight,
+    setTimelineHeight,
     categoryRequest,
     requestCategory,
     clearCategoryRequest,

@@ -17,6 +17,11 @@
  * editor store's reducer, fed by `useActiveEffectSync` — this host only
  * reads `timelineOpen` and never closes the timeline itself (rule 22).
  *
+ * Height: at most a third of the canvas area by default (the lanes scroll
+ * beyond it, so fixtures stay reachable); the grip on the timeline's top
+ * edge resizes it between `MIN_TIMELINE_PX` and the full canvas height —
+ * kept for the session (`effectEditorStore.timelineHeight`).
+ *
  * All channels (header toggle, selections with more than one channel
  * category): every further category of the selection is added below with
  * its own steps and groups (`others`), read-only here; a press there makes
@@ -24,7 +29,7 @@
  * The host is always mounted on the project page, so it also installs the
  * Delete/Backspace gate of the Motion/Texture tabs (`effect-delete-key.ts`).
  */
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEngineStore } from '~/stores/engine-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
@@ -51,7 +56,43 @@ import TimelineButton from './TimelineButton.vue';
 
 const engineStore = useEngineStore();
 const editor = useEffectEditorStore();
-const { effectId, timelineOpen, activeTab, allChannels } = storeToRefs(editor);
+const { effectId, timelineOpen, activeTab, allChannels, timelineHeight } = storeToRefs(editor);
+
+// ── Height ───────────────────────────────────────────────────────────────────
+
+/** Smallest timeline height in px (header, ruler and a lane stay visible). */
+const MIN_TIMELINE_PX = 140;
+/** Room kept free above the timeline when it is dragged to full height. */
+const TOP_ROOM_PX = 16;
+
+/** Marker inside the canvas area; its parent is measured. */
+const anchorRef = ref<HTMLElement | null>(null);
+/** Height of the canvas area in px (0 until measured). */
+const areaHeight = ref(0);
+let areaObserver: ResizeObserver | null = null;
+onMounted(() => {
+  const area = anchorRef.value?.parentElement;
+  if (!area || typeof ResizeObserver === 'undefined') return;
+  areaObserver = new ResizeObserver(() => { areaHeight.value = area.clientHeight; });
+  areaObserver.observe(area);
+  areaHeight.value = area.clientHeight;
+});
+onBeforeUnmount(() => areaObserver?.disconnect());
+
+/** Largest allowed height: the canvas area minus the bottom offset and some room. */
+const maxAllowed = computed(() => Math.max(MIN_TIMELINE_PX, areaHeight.value - 16 - TOP_ROOM_PX));
+
+/** Height limit passed to the timeline: the dragged height, else a third of the area. */
+const maxHeight = computed(() => {
+  if (!(areaHeight.value > 0)) return null;
+  const wanted = timelineHeight.value ?? areaHeight.value / 3;
+  return Math.round(Math.min(maxAllowed.value, Math.max(MIN_TIMELINE_PX, wanted)));
+});
+
+/** Grip drag: clamp and keep the height. */
+function onResize(px: number) {
+  editor.setTimelineHeight(Math.min(maxAllowed.value, Math.max(MIN_TIMELINE_PX, px)));
+}
 const { channelsRevision, sceneNodes, flatFixtures, effects } = storeToRefs(engineStore);
 const history = useHistory();
 const active = useActiveEffect();
@@ -172,6 +213,8 @@ const layout = computed(() => {
     groups: groupsInput(active.groups.value),
     steps: d.steps,
     others: others.value.map(o => o.input),
+    // Categories stay in panel order; the edited one does not jump to the top.
+    order: availableCategories.value,
     activeLayer: activeTab.value,
     bpm: d.bpm,
   });
@@ -218,6 +261,8 @@ const buttonPlacement = { right: `${TIMELINE_RIGHT_PX}px` };
 </script>
 
 <template>
+  <!-- Zero-size marker: its parent (the canvas area) sets the height limit. -->
+  <span ref="anchorRef" aria-hidden="true" class="pointer-events-none absolute size-0" />
   <Transition name="tl-slide">
     <div
       v-if="showTimeline && data && layout"
@@ -226,7 +271,7 @@ const buttonPlacement = { right: `${TIMELINE_RIGHT_PX}px` };
       data-effect-timeline
       data-testid="effect-timeline-overlay"
     >
-      <EffectTimeline :layout="layout" :data="data" :playhead="playhead" :port="port" />
+      <EffectTimeline :layout="layout" :data="data" :playhead="playhead" :port="port" :max-height="maxHeight" @resize="onResize" />
     </div>
   </Transition>
   <div

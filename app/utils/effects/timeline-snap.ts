@@ -1,8 +1,9 @@
 /**
  * Snapping in the effect timeline (design rule 27, plan D11): a 1/16-beat
  * grid plus the start and end of every element of every layer (originals
- * and their repetitions as drawn). Alt disables snapping. Pure helpers on
- * the axis of a `TimelineLayout`.
+ * and their repetitions as drawn) — of every group and, with "all channels",
+ * of every category, so off-beat elements snap to each other. Alt disables
+ * snapping. Pure helpers on the axis of a `TimelineLayout`.
  */
 import type { TimelineLayout } from './timeline-layout';
 import { projectSpan } from './timeline-layout';
@@ -18,6 +19,8 @@ export interface SnapTarget {
   /** Element edges: the owning layer and element id. */
   layer?: EffectLayer;
   id?: string;
+  /** Element edges: key of the owning group (`TimelineLayer.key`). */
+  group?: string;
 }
 
 /** Result of `snap`: the (possibly unchanged) value and the target it snapped to. */
@@ -34,9 +37,6 @@ export interface SnapTargetOptions {
   grid?: boolean;
 }
 
-/** Edges closer than this count as one target (axis units). */
-const DEDUPE_EPS = 1e-6;
-
 /**
  * Snap targets of a layout: element edges of all visible passes (incl.
  * ghost copies, without once-hold continuations) and the grid, sorted by
@@ -44,25 +44,25 @@ const DEDUPE_EPS = 1e-6;
  */
 export function snapTargets(layout: TimelineLayout, options: SnapTargetOptions = {}): SnapTarget[] {
   const out: SnapTarget[] = [];
-  const seen: number[] = [];
-  const addEdge = (value: number, layer: EffectLayer, id?: string) => {
-    if (seen.some(v => Math.abs(v - value) < DEDUPE_EPS)) return;
-    seen.push(value);
-    out.push({ value, kind: 'element', layer, id });
+  // Edges are not merged across owners: a drag filters its own edges out
+  // afterwards (`dragSnapTargets`), and a merged edge could hide another
+  // element's edge at the same spot.
+  const addEdge = (value: number, group: string, layer: EffectLayer, id?: string) => {
+    out.push({ value, kind: 'element', layer, id, group });
   };
 
   for (const layer of layout.layers) {
     for (const pass of layer.passes) {
       if (pass.kind !== 'pass') continue;
       // Section edges of the layer (where a pass starts or is cut).
-      if (!pass.clipStart) addEdge(pass.start, layer.layer);
-      if (!pass.clipEnd) addEdge(pass.end, layer.layer);
+      if (!pass.clipStart) addEdge(pass.start, layer.key, layer.layer);
+      if (!pass.clipEnd) addEdge(pass.end, layer.key, layer.layer);
       for (const block of layer.blocks) {
         if (options.exclude && options.exclude.layer === layer.layer && options.exclude.id === block.id) continue;
         const span = projectSpan(pass, block.start, block.end);
         if (!span) continue;
-        addEdge(span.start, layer.layer, block.id);
-        addEdge(span.end, layer.layer, block.id);
+        addEdge(span.start, layer.key, layer.layer, block.id);
+        addEdge(span.end, layer.key, layer.layer, block.id);
       }
     }
   }

@@ -283,3 +283,21 @@ describe('all channels (further categories)', () => {
   });
 });
 
+describe('category order', () => {
+  it('keeps the categories in the given order; the edited one stays in place', () => {
+    const layout = computeTimelineLayout({
+      category: 'color',
+      effect: effectWith(beats(8)),
+      steps: chaser(2, beats(4)),
+      others: [
+        { category: 'intensity', steps: chaser(2, beats(4)), groups: { motion: [], texture: [] } },
+        { category: 'position', steps: chaser(2, beats(4)), groups: { motion: [], texture: [] } },
+      ],
+      order: ['intensity', 'color', 'position'],
+      activeLayer: 'steps',
+      bpm: 120,
+    });
+    const steps = layout.layers.filter(l => l.layer === 'steps').map(l => l.key);
+    expect(steps).toEqual(['intensity/steps', 'steps', 'position/steps']);
+  });
+});

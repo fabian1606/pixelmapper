@@ -95,7 +95,7 @@ export function useTimelineDrag(options: TimelineDragOptions) {
       steps: options.steps(),
     };
     // Element edges only: the grid follows the zoom (`gridStep`) per frame.
-    targets = dragSnapTargets(snapTargets(layout, { grid: false }), target);
+    targets = dragSnapTargets(snapTargets(layout, { grid: false }), target, layout);
     downX = event.clientX;
     downRow = target.kind === 'move' ? options.rowAt(event.clientY, group.key) : undefined;
     window.addEventListener('pointermove', onMove);
