@@ -2,7 +2,7 @@
 //
 // Spot width, pattern ranks folded by `every`, sparkle, strobe and the
 // texture anchors `front` / `space`, driven through packets 0x14/0x15/0x17
-// (v3) with the builders of `effects_tests.rs`. At 120 BPM beat b = b × 500 ms.
+// (v4) with the builders of `effects_tests.rs`. At 120 BPM beat b = b × 500 ms.
 
 use super::*;
 use crate::texture::{sparkle, strobe, TEXTURE_PARAM_COUNT};

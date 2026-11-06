@@ -32,6 +32,7 @@ import type { ComputedRef } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEngineStore } from '~/stores/engine-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { effectsForSelection, findEffectForSelection, resolveEffectForEdit } from '~/utils/effects/effect-identity';
 import type { EffectEditResolution } from '~/utils/effects/effect-identity';
 import { cloneEffect, cloneEffects, createEffect } from '~/utils/effects/defaults';
@@ -148,14 +149,15 @@ export function useActiveEffect(): ActiveEffect {
     const layer = activeTab.value;
     const f = focused.value;
     const focusedId = target ?? (f && f.layer === layer ? f.id : null);
-    return resolveEffectForEdit(effects.value, cat, layer, fixtureIds.value, { focusedId });
+    // A new effect takes the current canvas face (view faces plan, Phase 5).
+    return resolveEffectForEdit(effects.value, cat, layer, fixtureIds.value, { focusedId, view: useCanvasViewStore().face });
   }
 
   function ensureEffect(): Effect {
     const res = resolve();
     if (!res) {
       console.warn('[useActiveEffect] ensureEffect without category or selection');
-      return createEffect(category.value ?? 'color', activeTab.value, fixtureIds.value);
+      return createEffect(category.value ?? 'color', activeTab.value, fixtureIds.value, undefined, useCanvasViewStore().face);
     }
     if (res.changes.length > 0) engineStore.commitEffectChanges(res.changes, 'Create Effect');
     return res.effect;

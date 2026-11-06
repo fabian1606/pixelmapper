@@ -231,3 +231,23 @@ describe('assignMembers', () => {
     expect(r.effects.map(e => [e.id, e.fixtureIds])).toEqual([['a', [1]]]);
   });
 });
+
+// ── View faces (view faces plan, Phase 5) ────────────────────────────────────
+
+describe('resolveEffectForEdit view faces', () => {
+  it('gives a new effect the requested face; top is not stored', () => {
+    const front = resolveEffectForEdit([], 'color', 'motion', [1, 2], { newId: ids(), view: 'front' })!;
+    expect(front.effect.view).toBe('front');
+    const top = resolveEffectForEdit([], 'color', 'motion', [1, 2], { newId: ids(), view: 'top' })!;
+    expect('view' in top.effect).toBe(false);
+  });
+
+  it('keeps the face of an existing effect and of a split copy', () => {
+    const a: Effect = { ...withMotion('a', [1, 2, 3]), view: 'left' };
+    const split = resolveEffectForEdit([a], 'color', 'motion', [1], { newId: ids(), view: 'front' })!;
+    expect(split.effect.view).toBe('left');
+    expect(split.effects.every(e => e.view === 'left')).toBe(true);
+    // Plain JSON clones (presets, snapshots) carry it.
+    expect(JSON.parse(JSON.stringify(a)).view).toBe('left');
+  });
+});

@@ -34,6 +34,7 @@ import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import { newUuid } from '~/utils/ids';
 import { cloneEffect, createEffect } from './defaults';
 import type { Effect, EffectLayer } from './types';
+import type { ViewFace } from '~/utils/views/view-faces';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -128,6 +129,11 @@ export interface EditOptions {
   focusedId?: string | null;
   /** Id factory (injectable for tests). */
   newId?: () => string;
+  /**
+   * Canvas view face a NEW effect takes (rule 4; view faces plan, Phase 5).
+   * Existing effects and split copies keep their own face. Default top.
+   */
+  view?: ViewFace;
 }
 
 /** Fresh ids for every motion segment and texture (the copy left behind by a split). */
@@ -198,7 +204,7 @@ export function resolveEffectForEdit(
   }
 
   // Rule 4: a new empty effect steals the selected fixtures.
-  const created = createEffect(category, layer, ids, newId());
+  const created = createEffect(category, layer, ids, newId(), options.view);
   const changes: EffectChange[] = [];
   const next: Effect[] = [];
   for (const e of effects) {

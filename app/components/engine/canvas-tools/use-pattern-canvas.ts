@@ -15,6 +15,7 @@ import {
   autoPatternRepeat, parseHeadKey, patternGhostLines, patternNumbers, patternOf, patternSpace, setPatternCell,
 } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
+import { viewFaceOrDefault } from '~/utils/views/view-faces';
 import type { PatternGroup } from '~/utils/effects/pattern-units';
 import type { Effect, MotionSegment, PatternRepeat, Vec2 } from '~/utils/effects/types';
 import type { ScreenPoint } from './glyph-geometry';
@@ -48,8 +49,8 @@ export interface PatternCanvasContext {
 
 /** Pattern canvas state and helpers of the overlay. */
 export function usePatternCanvas(ctx: PatternCanvasContext) {
-  /** Effect fixtures with their heads (beam positions). */
-  const patternFx = computed(() => patternFixtures(ctx.fixtures.value));
+  /** Effect fixtures with their heads (beam positions), as the effect's view face sees them. */
+  const patternFx = computed(() => patternFixtures(ctx.fixtures.value, viewFaceOrDefault(ctx.shown.value?.view)));
 
   /** Effect fixtures in viewport px. */
   function screenFixtures(): ScreenFixture[] {

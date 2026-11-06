@@ -18,6 +18,7 @@ import { modifierName } from '~/utils/engine/modifiers';
 import { activePreset } from '~/utils/engine/recipes';
 import type { ModifierInstance } from '~/utils/engine/types';
 import { getManifest } from '~/utils/plugins/plugin-store';
+import { project, viewFaceOrDefault } from '~/utils/views/view-faces';
 import type { CoreReadApi } from '../read-api';
 import { targetFixtures } from './modifier-build';
 import { directionWords, distributionToSpread, speedView, SpeedViewSchema, SpreadViewSchema } from './modifier-spread';
@@ -41,6 +42,7 @@ export const ModifierViewSchema = z.object({
   strength: z.number(),
   blend: z.string(),
   speed: SpeedViewSchema,
+  view: z.string().describe('View face the modifier computes in (top = floor plan; front/back/left/right: y = −height). Spread positions are on this face.'),
 });
 
 /** Modifier view type. */
@@ -49,7 +51,13 @@ export type ModifierView = z.infer<typeof ModifierViewSchema>;
 /** View of one instance at stack position `index`. */
 export function modifierView(read: CoreReadApi, m: ModifierInstance, index: number): ModifierView {
   const manifest = getManifest(m.plugin);
-  const points = targetFixtures(read, m.targetFixtureIds).map(f => ({ id: f.id, x: f.x, y: f.y }));
+  const view = viewFaceOrDefault(m.view);
+  // Fixture positions on the instance's face (the spread's coordinates).
+  const points = targetFixtures(read, m.targetFixtureIds).map((f) => {
+    if (view === 'top') return { id: f.id, x: f.x, y: f.y };
+    const p = project(view, { x: f.x, y: f.y, z: f.z });
+    return { id: f.id, x: p.u, y: p.v };
+  });
   return {
     id: m.id,
     index,
@@ -63,6 +71,7 @@ export function modifierView(read: CoreReadApi, m: ModifierInstance, index: numb
     strength: m.strength,
     blend: m.blendMode,
     speed: speedView(m.speed),
+    view,
   };
 }
 

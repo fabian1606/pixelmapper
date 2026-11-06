@@ -149,12 +149,13 @@ describe('buildEffectsBin', () => {
     const bytes = payload(buildEffectsBin([fx], fixtures), TYPE_EFFECTS_BIN);
     const types = categoryChannelTypeIds('intensity');
     expect(types).toEqual([CHANNEL_TYPE_ID.DIMMER]);
-    // 3 header + 47 per effect + types + 2 mask bytes + 63 per segment + 186 per texture.
-    expect(bytes.length).toBe(3 + 47 + types.length + 2 + 63 + 186);
+    // 3 header + 48 per effect + types + 2 mask bytes + 63 per segment + 186 per texture.
+    expect(bytes.length).toBe(3 + 48 + types.length + 2 + 63 + 186);
 
     const r = new Reader(bytes);
-    expect([r.u8(), r.u16()]).toEqual([3, 1]);
+    expect([r.u8(), r.u16()]).toEqual([4, 1]);
     expect(r.u32()).toBe(fixtureIdHash('fx-1'));
+    expect(r.u8()).toBe(0); // v4: view face (none = top)
     expect(r.u8()).toBe(1);
     expect(r.u8()).toBe(13);
     expect(r.u16()).toBe(2);
@@ -195,7 +196,7 @@ describe('buildEffectsBin', () => {
     const fixtures = [fixture('a', 1, 0, [['DIMMER', steps]])];
     const fx = effect(['a'], { motion: { timing: { speed: beats(8), playback: 'loop' }, items: [segment()] } });
     const r = new Reader(payload(buildEffectsBin([fx], fixtures), TYPE_EFFECTS_BIN));
-    r.u8(); r.u16(); r.u32(); r.u8(); r.u8(); r.u16(); r.u8();
+    r.u8(); r.u16(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16(); r.u8();
     r.speed();
     expect([r.u8(), r.f32()]).toEqual([0, 12]);
   });

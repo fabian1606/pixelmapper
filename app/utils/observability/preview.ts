@@ -28,6 +28,7 @@ import {
 import { resolveDistribution } from '~/utils/engine/distribution/resolve';
 import { sampleDistribution, spreadKind } from '~/utils/engine/distribution/sample';
 import { WorkerPluginBridge, type BridgeEvent } from '~/utils/plugins/worker-bridge';
+import { project, viewFaceOrDefault } from '~/utils/views/view-faces';
 import { loadPreviewCore, withPluginBridge } from './preview-core';
 import { headSamples, type HeadSample } from './targets';
 import type { Trace, TracePoint, TraceSample, TraceSource } from './types';
@@ -85,13 +86,19 @@ function instanceTargets(m: ModifierInstance, fixtures: readonly Fixture[]): Fix
   return fixtures.filter(f => ids.has(String(f.id)));
 }
 
-/** Adds the distribution coordinates of every sample (ADR B6: features follow the spread). */
+/**
+ * Adds the distribution coordinates of every sample (ADR B6: features follow
+ * the spread). Like the engine, the distribution runs on the head positions
+ * projected onto the instance's view face; the trace keeps world x/y/z.
+ */
 function withSpread(samples: HeadSample[], m: ModifierInstance, layout: readonly Fixture[]): void {
   const resolved = resolveDistribution(m, layout);
+  const face = viewFaceOrDefault(m.view);
   for (const s of samples) {
+    const p = face === 'top' ? { u: s.x, v: s.y } : project(face, { x: s.x, y: s.y, z: s.z });
     const d = sampleDistribution(m.distribution, resolved.rankCount, {
-      x: s.x,
-      y: s.y,
+      x: p.u,
+      y: p.v,
       fixtureRank: resolved.ranks[String(s.fixtureId)] ?? -1,
       head: s.head,
       headCount: s.headCount,

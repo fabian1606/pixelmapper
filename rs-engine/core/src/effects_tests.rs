@@ -123,19 +123,21 @@ struct Fx {
     texture: (Speed, u8, f32),
     segs: Vec<Seg>,
     texs: Vec<Tex>,
+    /// View face id (0 = top).
+    view: u8,
 }
 
 /// An effect on all fixtures and intensity types with a 4-beat motion and texture.
 fn fx(segs: Vec<Seg>) -> Fx {
-    Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![] }
+    Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![], view: 0 }
 }
 
-/// Effects packet (0x17 v3).
+/// Effects packet (0x17 v4).
 fn effects(list: &[Fx]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(3).u16(list.len() as u16);
+    w.u8(4).u16(list.len() as u16);
     for (i, e) in list.iter().enumerate() {
-        w.u32(0xabc0 + i as u32).u8(e.types.len() as u8);
+        w.u32(0xabc0 + i as u32).u8(e.view).u8(e.types.len() as u8);
         for &t in &e.types { w.u8(t); }
         w.u16(e.mask.len() as u16);
         for &m in &e.mask { w.u8(m); }
@@ -503,15 +505,15 @@ fn legacy_infinite_speed_is_static() {
 #[test]
 fn bad_effect_packets_are_rejected() {
     let mut e = dimmers(&[0.0]);
-    assert_eq!(e.dispatch_bin(0x17, &[2, 0, 0]), -1); // old version 2
-    assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), -1); // unknown version
+    assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), -1); // old version 3 (no view byte)
+    assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), -1); // unknown version
     let mut good = effects(&[fx(vec![travel()])]);
     good.push(0); // trailing byte
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
     good.pop();
     good.pop(); // truncated
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
-    assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), 0); // empty list
+    assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), 0); // empty list
 }
 
 // ── Phase 5 ──────────────────────────────────────

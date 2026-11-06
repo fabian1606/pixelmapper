@@ -15,13 +15,16 @@ use crate::motion::{Easing, Envelope, Front, MotionKind, Segment};
 use crate::signatures::Signature;
 use crate::texture::{Anchor, Texture, TextureKind, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
 use crate::types::{BlendMode, ChaserConfig, EffectDirection, OutputMode, Playback, SpeedConfig, SpeedMode};
+use crate::view::ViewFace;
 
-/// Current version byte of the modifiers packet (distribution block, ADR A20).
-pub const MODIFIERS_BIN_VERSION: u8 = 2;
+/// Current version byte of the modifiers packet (v3: view face byte per instance).
+pub const MODIFIERS_BIN_VERSION: u8 = 3;
+/// Previous version byte (distribution block, ADR A20, no view face = top); still parsed.
+pub const MODIFIERS_BIN_VERSION_V2: u8 = 2;
 /// Legacy version byte (direction block); still parsed and mapped.
 pub const MODIFIERS_BIN_VERSION_V1: u8 = 1;
-/// Version byte of the effects packet (0x17).
-pub const EFFECTS_BIN_VERSION: u8 = 3;
+/// Version byte of the effects packet (0x17; v4: view face byte per effect).
+pub const EFFECTS_BIN_VERSION: u8 = 4;
 /// Pattern rank entry head of packet 0x17 v3: the rank applies to every head.
 pub const ALL_HEADS: u16 = 0xFFFF;
 
@@ -254,23 +257,27 @@ pub fn parse_intensity_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Modifiers (0x16) ─────────────────────────────
 
 /// Parses modifier instances:
-/// `u8 version(3); u16 count; { u32 key; u16 plugin; u8 signature;
+/// `u8 version(3); u16 count; { u32 key; u8 view; u16 plugin; u8 signature;
 /// u8 output; u8 blend; f32 strength; speed; distribution; u8 nTypes;
 /// u8[] types; u16 maskBytes (0 = all); u8[] mask; u16 nParams; f32[] params }`
 /// with `distribution = u8 scope; u8 mode; f32 originX, originY, endX, endY;
 /// u8 reverse; u8 groupingKind; u8 groupingN; u32 groupingSeed;
 /// u8 withinOffset; u16 rankEntries; { u16 fixtureIndex; u16 rank }`.
-/// Version 1 (direction block instead of distribution) is mapped.
+/// `view` is the instance's view face (`ViewFace::from_id`, unknown = top).
+/// Version 2 (no view byte, top) and version 1 (direction block instead of
+/// distribution, top) are mapped.
 pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn parse(c: &mut Cursor) -> Option<Vec<ModifierInstance>> {
         let version = c.u8()?;
-        if version != MODIFIERS_BIN_VERSION && version != MODIFIERS_BIN_VERSION_V1 {
+        if version != MODIFIERS_BIN_VERSION && version != MODIFIERS_BIN_VERSION_V2 && version != MODIFIERS_BIN_VERSION_V1 {
             return None;
         }
         let count = c.u16()? as usize;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let key = c.u32()?;
+            // v3: view face of the instance (older versions: top).
+            let view = if version == MODIFIERS_BIN_VERSION { ViewFace::from_id(c.u8()?) } else { ViewFace::Top };
             let plugin = c.u16()? as u32;
             let signature = Signature::from_id(c.u8()?)?;
             let output = OutputMode::from_id(c.u8()?);
@@ -290,7 +297,7 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
                 params.push(c.f32()?);
             }
             out.push(ModifierInstance {
-                key, plugin, signature, output, blend, strength, speed, distribution, channel_types, fixture_mask, params,
+                key, plugin, signature, output, blend, strength, speed, distribution, channel_types, fixture_mask, params, view,
                 disabled: false,
             });
         }
@@ -309,7 +316,7 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Effects (0x17) ───────────────────────────────
 
 /// Parses effects (motion + texture layers of the effect editor):
-/// `u8 version(3); u16 count; { u32 key; u8 nTypes; u8[] types;
+/// `u8 version(4); u16 count; { u32 key; u8 view; u8 nTypes; u8[] types;
 /// u16 maskBytes; u8[] mask; timing motion; timing texture;
 /// u16 nSegments; segment[]; u16 nTextures; texture[] }` with
 /// `timing = speed; u8 playback; f32 cycle`,
@@ -320,7 +327,9 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 /// already resolved and folded in the host; head 0xFFFF = every head of
 /// the fixture) and `texture = f32 start, end; u8 kind;
 /// u8 anchor; f32 areaX, areaY, areaW, areaH; f32[32] strength LUT;
-/// f32[8] params`. Only version 3 is accepted. See
+/// f32[8] params`. `view` is the effect's view face (`ViewFace::from_id`,
+/// unknown = top): positions, origins and areas are in its canvas
+/// coordinates. Only version 4 is accepted. See
 /// architecture/binary-protocol.md.
 pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn segment(c: &mut Cursor) -> Option<Segment> {
@@ -390,6 +399,7 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let key = c.u32()?;
+            let view = ViewFace::from_id(c.u8()?);
             let n_types = c.u8()? as usize;
             let mut channel_types = Vec::with_capacity(n_types);
             for _ in 0..n_types {
@@ -410,7 +420,7 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
                 let tex_key = key ^ (i as u32 + 1).wrapping_mul(0x9e37_79b1);
                 textures.push(texture(c, tex_key)?);
             }
-            out.push(EffectDef { key, channel_types, fixture_mask, motion, texture: texture_timing, segments, textures });
+            out.push(EffectDef { key, view, channel_types, fixture_mask, motion, texture: texture_timing, segments, textures });
         }
         Some(out)
     }

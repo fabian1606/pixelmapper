@@ -2,6 +2,10 @@
  * Per-sample distribution values (plan §1.2, M3.6): TS port of
  * `rs-engine/core/src/distribution.rs`. Used by previews; parity with the
  * core is tested on a shared table (`sample.test.ts` ↔ `distribution.rs`).
+ *
+ * View faces (plan Phase 5): x/y are the sample's position on the
+ * instance's view face (`project` in `utils/views/view-faces.ts`), exactly
+ * as the engine passes them; for `top` that is the world x/y.
  */
 import type { Distribution } from '@pixelmapper/extension-api';
 
@@ -10,7 +14,7 @@ export const QUANTIZED_RANKS = 16;
 
 /** One sample's input. */
 export interface DistributionSampleInput {
-  /** Normalized world position. */
+  /** Position on the instance's view face (top: normalized world x/y). */
   x: number;
   y: number;
   /** Order rank of the sample's fixture (−1 = none). */

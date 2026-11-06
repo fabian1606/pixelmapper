@@ -11,6 +11,9 @@
 //   5. intensity: scale channels by their factor (master / group dimmers),
 //   6. write the DMX buffer with per-channel range remapping.
 // Modifiers themselves live in content plugins; the core only orchestrates.
+// Effects and instances compute on the projection of the heads onto their
+// view face (view faces plan, Phase 5): `views` caches the projected
+// positions and a room per face in use; `top` uses the world x/y directly.
 
 use crate::beat_clock::BeatClock;
 use crate::speed_layer::SpeedLayer;
@@ -22,6 +25,7 @@ use crate::runtime::{ctx, sample, FrameCtx, ModifierRuntime, NullRuntime, Plugin
 use crate::signatures::{from_dmx16, remap_range, rgb_read, rgb_write, to_dmx16, ColorSystem, Signature};
 use crate::timing::{chaser_step_position, length_in_unit};
 use crate::types::{BlendMode, ChaserConfig, OutputMode, RenderTarget, SpeedConfig, SpeedMode};
+use crate::view::{ViewCache, ViewFace};
 
 // ── Frame clock ──────────────────────────────────
 
@@ -212,6 +216,8 @@ pub struct ModifierInstance {
     /// Targeted fixtures by group index (`None` = all).
     pub fixture_mask: Option<Vec<bool>>,
     pub params: Vec<f32>,
+    /// View face the instance computes in (sample x/y, distribution, room).
+    pub view: ViewFace,
     /// Set after a runtime error; cleared when plugin/params change.
     pub disabled: bool,
 }
@@ -300,6 +306,9 @@ pub struct EffectEngine {
     pub room: Room,
     /// v1.3: meters per normalized world unit (layout packet header).
     pub meters_per_unit: f32,
+    /// Projected positions and rooms per view face (cleared on layout sync,
+    /// built for the faces in use before a frame renders).
+    pub views: ViewCache,
     runtime: Box<dyn ModifierRuntime>,
     // Scratch buffers reused every frame.
     refs: Vec<SampleRef>,
@@ -343,6 +352,7 @@ impl EffectEngine {
             last_beat_time: 0.0,
             room: Room::default(),
             meters_per_unit: 0.0,
+            views: ViewCache::default(),
             runtime,
             refs: Vec::new(),
             samples: Vec::new(),
@@ -455,6 +465,8 @@ impl EffectEngine {
         }
         self.heads = build_heads(&self.targets);
         self.room = Room::from_points(self.targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit);
+        // Projections depend on the positions: rebuilt on the next frame.
+        self.views.clear();
         // Head count per fixture for scalar samples.
         let mut counts = vec![1usize; self.fixture_hashes.len()];
         for h in &self.heads {
@@ -692,6 +704,25 @@ impl EffectEngine {
         }
     }
 
+    // ── View faces ───────────────────────────────
+
+    /// Builds the projection cache of every face an effect or an active
+    /// instance uses (no-op once cached; `top` needs none).
+    fn ensure_views(&mut self) {
+        let faces = self.effects.iter().map(|e| e.view).chain(self.instances.iter().filter(|i| !i.disabled).map(|i| i.view));
+        for face in faces {
+            if face == ViewFace::Top || self.views.is_cached(face) {
+                continue;
+            }
+            self.views.ensure(
+                face,
+                self.targets.iter().map(|t| (t.world_x, t.world_y, t.world_z)),
+                self.heads.iter().map(|h| (h.x, h.y, h.z)),
+                self.meters_per_unit,
+            );
+        }
+    }
+
     // ── Render ───────────────────────────────────
 
     /// Renders one frame at `time_ms` (ms since the clock epoch).
@@ -718,10 +749,11 @@ impl EffectEngine {
             self.render_buffer[t.dmx_index] = v;
         }
         self.last_beat_time = beat_time;
+        self.ensure_views();
 
         // 2. Effects: motion mask and textures; the result is the modifiers' base.
         if !self.effects.is_empty() {
-            let frame = EffectsFrame { targets: &self.targets, fixture_hashes: &self.fixture_hashes, beat_time, time_ms: speed_ms };
+            let frame = EffectsFrame { targets: &self.targets, fixture_hashes: &self.fixture_hashes, views: &self.views, beat_time, time_ms: speed_ms };
             render_effects(&self.effects, &frame, &mut self.render_buffer, sample_seed);
             self.base_buffer.copy_from_slice(&self.render_buffer);
         }
@@ -783,6 +815,15 @@ impl EffectEngine {
         self.perms.clear();
         let mut max_heads = 1usize;
 
+        // View face: projected positions and room (top = world x/y and the layout room).
+        let face = self.views.face(inst.view);
+        let room = face.map(|f| f.room).unwrap_or(self.room);
+        let project = |cached: Option<(f32, f32)>, x: f32, y: f32, z: f32| match cached {
+            Some(p) => p,
+            None if inst.view == ViewFace::Top => (x, y),
+            None => inst.view.project(x, y, z),
+        };
+
         // Samples (base = working value before this modifier).
         self.samples.clear();
         for &r in &self.refs {
@@ -794,7 +835,8 @@ impl EffectEngine {
                     s.0[sample::CHANNEL_SEED_LO] = (seed & 0xffff) as f32;
                     s.0[sample::CHANNEL_SEED_HI] = (seed >> 16) as f32;
                     s.0[sample::BASE0] = self.render_buffer[t.dmx_index] / 255.0;
-                    (t.group_index, t.head_index, self.target_head.get(i).copied().unwrap_or(1), t.world_x, t.world_y, t.world_z)
+                    let (x, y) = project(face.and_then(|f| f.targets.get(i).copied()), t.world_x, t.world_y, t.world_z);
+                    (t.group_index, t.head_index, self.target_head.get(i).copied().unwrap_or(1), x, y, t.world_z)
                 }
                 SampleRef::Head(h) => {
                     let head = &self.heads[h];
@@ -805,15 +847,16 @@ impl EffectEngine {
                         s.0[sample::BASE0] = Self::read_pair(&self.render_buffer, pc, pf);
                         s.0[sample::BASE0 + 1] = Self::read_pair(&self.render_buffer, tc, tf);
                     }
-                    (head.group, head.head, head.head_count, head.x, head.y, head.z)
+                    let (x, y) = project(face.and_then(|f| f.heads.get(h).copied()), head.x, head.y, head.z);
+                    (head.group, head.head, head.head_count, x, y, head.z)
                 }
             };
             let d = inst.distribution.sample(x, y, group, head, head_count, &mut self.perms);
             max_heads = max_heads.max(head_count);
             s.0[sample::X] = x;
             s.0[sample::Y] = y;
-            // v1.3: height and room coordinates.
-            let (u, v) = self.room.uv(x, y);
+            // v1.3: height (true z in every face) and room coordinates of the face.
+            let (u, v) = room.uv(x, y);
             s.0[sample::Z] = z;
             s.0[sample::U] = u;
             s.0[sample::V] = v;
@@ -838,9 +881,9 @@ impl EffectEngine {
         fctx.0[ctx::HANDLE_ORIGIN_Y] = inst.distribution.origin.1;
         fctx.0[ctx::HANDLE_END_X] = inst.distribution.end.0;
         fctx.0[ctx::HANDLE_END_Y] = inst.distribution.end.1;
-        fctx.0[ctx::WORLD_ASPECT] = self.room.aspect();
-        fctx.0[ctx::WORLD_DEPTH] = self.room.depth;
-        fctx.0[ctx::METERS_PER_UNIT] = self.room.meters_per_unit;
+        fctx.0[ctx::WORLD_ASPECT] = room.aspect();
+        fctx.0[ctx::WORLD_DEPTH] = room.depth;
+        fctx.0[ctx::METERS_PER_UNIT] = room.meters_per_unit;
 
         self.out.clear();
         self.out.resize(self.samples.len() * arity, 0.0);
