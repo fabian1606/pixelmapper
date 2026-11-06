@@ -11,6 +11,7 @@
  */
 import { computed } from 'vue';
 import type { EffectLayer, MotionKind, TextureKind } from '~/utils/effects/types';
+import type { ViewFace } from '~/utils/views/view-faces';
 import { KIND_NAMES } from './timeline-geometry';
 import { axisPct } from './timeline-view';
 import type { TimelineView } from './timeline-view';
@@ -47,6 +48,8 @@ const props = defineProps<{
   /** Steps: number shown in the block ("1"). */
   label?: string;
   kind?: MotionKind | TextureKind;
+  /** View face of a segment / texture when not top: a small face label ("FRONT"). */
+  face?: ViewFace;
   /** Steps: fade-in ramp as a fraction of the block (0–1). */
   fade?: number;
   /** Textures: strength curve path (viewBox 0 0 100 100). */
@@ -142,6 +145,8 @@ const boxClass = computed(() => {
       <span v-if="layer === 'steps' && color" class="size-2.5 shrink-0 rounded-sm border border-foreground/30" :style="{ background: color }" />
       <component :is="icon" v-if="icon" class="size-3.5 shrink-0" :class="selected ? 'text-foreground' : 'tl-fx-text'" />
       <span class="truncate">{{ name }}</span>
+      <!-- Face of a non-top element: tiny, muted small caps after the name. -->
+      <span v-if="face" class="shrink-0 text-[9px] font-medium uppercase tracking-wide text-muted-foreground" data-face-label>{{ face }}</span>
     </div>
 
     <!-- Selected: primary grips at both edges (mockup). -->

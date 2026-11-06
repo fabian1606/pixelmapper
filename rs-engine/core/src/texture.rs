@@ -23,6 +23,7 @@
 
 use crate::motion::smoothstep;
 use crate::timing::window;
+use crate::view::ViewFace;
 
 /// Entries of the strength LUT (sampled at `i / 31` of the texture).
 pub const STRENGTH_LUT_SIZE: usize = 32;
@@ -120,6 +121,9 @@ pub struct Texture {
     /// Window on the texture progress.
     pub start: f32,
     pub end: f32,
+    /// View face the texture computes in: its area and the sample position
+    /// of noise / the space anchor are in this face's canvas coordinates.
+    pub view: ViewFace,
     pub kind: TextureKind,
     pub anchor: Anchor,
     /// Area of the `space` anchor: center x, y and size w, h (world units).

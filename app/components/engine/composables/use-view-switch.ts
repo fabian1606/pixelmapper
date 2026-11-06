@@ -3,15 +3,20 @@
  *
  * - `useViewSwitchVisible()`: whether the view cube (and the view shortcuts)
  *   are offered: `needsViewSwitch` over all fixtures and every face bound
- *   to an effect, modifier instance or preset effect row.
+ *   to an effect element (segment, texture, gradient), modifier instance or
+ *   preset effect row.
  * - `useViewFaceSync()` (install once, FixtureWorkspace): keeps the canvas
  *   face valid —
  *   · back to `top` when the switch disappears,
  *   · reset (face + per-face cameras) when another project opens,
- *   · F1: focusing an effect bound to another face switches the canvas there.
+ *   · F1: focusing an element (timeline / canvas selection of a segment or
+ *     texture, a selected gradient stop) bound to another face switches the
+ *     canvas there.
  * - `viewFaceShortcuts(enabled)`: `view.*` shortcut handlers for `useShortcuts`.
- * - `useEffectFaceMatch()`: whether the focused effect's canvas overlays may
- *   show in the current face (Phase 5 point 5 gating).
+ *
+ * The face lives on each element (view per element); the canvas tools work
+ * in every face, and the overlay simply draws the elements of the current
+ * face only (`EffectCanvasOverlay`).
  *
  * The face itself is UI state in `canvas-view-store` (no project, no history).
  */
@@ -19,10 +24,15 @@ import { computed, watch, type ComputedRef } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEngineStore } from '~/stores/engine-store';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import { useActiveEffect } from '~/composables/effects/use-active-effect';
 import { needsViewSwitch } from '~/utils/views/needs-view-switch';
-import { boundFace, collectBoundViews, isShownInFace } from '~/utils/views/bound-views';
+import { boundFace, collectBoundViews } from '~/utils/views/bound-views';
 import { DEFAULT_VIEW_FACE, type ViewFace } from '~/utils/views/view-faces';
+import { getStepGradient } from '~/utils/effects/gradient';
+import type { EditorSelection } from '~/utils/effects/editor-state';
+import type { Effect } from '~/utils/effects/types';
+import type { LayerGroups } from '~/composables/effects/active-effect-core';
 import type { ShortcutId } from '~/utils/shortcuts/shortcut-registry';
 
 // ── Pure rules ───────────────────────────────────────────────────────────────
@@ -33,13 +43,46 @@ export function fallbackFace(visible: boolean, face: ViewFace): ViewFace | null 
 }
 
 /**
- * F1: face the canvas should switch to for a newly focused effect / modifier
- * instance, or null when it already computes in the current face.
+ * F1: face the canvas should switch to for a newly focused element /
+ * modifier instance, or null when it already computes in the current face.
  */
 export function faceToFollow(item: { view?: ViewFace } | null | undefined, face: ViewFace): ViewFace | null {
   if (!item) return null;
   const f = boundFace(item);
   return f !== face ? f : null;
+}
+
+/** A focused element: a stable key (focus changes) and its stored face. */
+export interface FocusedElement {
+  key: string;
+  view?: ViewFace;
+}
+
+/**
+ * F1: the element the user focused, or null. A selected motion segment or
+ * texture (searched in every group of its layer), or the gradient of the
+ * selected step once one of its stops is selected (a step selection alone
+ * is set automatically when the panel opens, so it never switches).
+ */
+export function focusedElement(
+  groups: LayerGroups,
+  stepsEffect: Effect | null,
+  selection: EditorSelection | null,
+  gradientStop: number | null,
+): FocusedElement | null {
+  if (!selection) return null;
+  if (selection.layer === 'motion') {
+    const seg = groups.motion.flatMap(e => e.motion.items).find(s => s.id === selection.id);
+    return seg ? { key: `motion:${seg.id}`, view: seg.view } : null;
+  }
+  if (selection.layer === 'texture') {
+    const t = groups.texture.flatMap(e => e.texture.items).find(x => x.id === selection.id);
+    return t ? { key: `texture:${t.id}`, view: t.view } : null;
+  }
+  const step = Number(selection.id);
+  if (gradientStop === null || !stepsEffect || !Number.isInteger(step)) return null;
+  const g = getStepGradient(stepsEffect, step);
+  return g ? { key: `gradient:${stepsEffect.id}:${step}`, view: g.view } : null;
 }
 
 /** Shortcut id of each face (registry scope `design`). */
@@ -76,6 +119,7 @@ export function useViewFaceSync(): { visible: ComputedRef<boolean> } {
   const { currentProjectId } = storeToRefs(engineStore);
   const visible = useViewSwitchVisible();
   const active = useActiveEffect();
+  const editor = useEffectEditorStore();
 
   // No switch needed any more (fixtures flat again, no bound effect): top.
   watch([visible, () => view.face], ([v, f]) => {
@@ -86,15 +130,14 @@ export function useViewFaceSync(): { visible: ComputedRef<boolean> } {
   // Another project: forget the face and the per-face cameras.
   watch(currentProjectId, () => view.reset());
 
-  // F1: an effect focused in the timeline (an element of it selected). Only
-  // an explicit focus switches: the selection alone finds effects of the
-  // current face only, so building a new effect in a side face is never
-  // pulled back to top. Only a change of focus switches, so the user can
-  // still look at other faces while an effect stays focused (overlays hide).
-  const focusedItem = computed(() => active.focused.value);
-  watch(() => focusedItem.value?.id ?? null, (id) => {
-    if (id === null) return;
-    const next = faceToFollow(focusedItem.value, view.face);
+  // F1: an element focused (selected in the timeline, panel or canvas) that
+  // computes in another face pulls the canvas there. Only a change of the
+  // focused element switches, so the user can still look at other faces
+  // while it stays selected (its glyphs simply are not drawn there).
+  const focused = computed(() => focusedElement(active.groups.value, active.stepsEffect.value, editor.selection, editor.selectedGradientStop));
+  watch(() => focused.value?.key ?? null, (key) => {
+    if (key === null) return;
+    const next = faceToFollow(focused.value, view.face);
     if (next) view.setFace(next);
   }, { immediate: true });
 
@@ -116,17 +159,4 @@ export function viewFaceShortcuts(enabled: () => boolean): { id: ShortcutId; han
       if (enabled()) view.setFace(face);
     },
   }));
-}
-
-/**
- * Whether the effect overlays (glyphs, handles, gradient, areas, pattern
- * extras) may show: the focused effect computes in the current face, or no
- * effect is focused. With F1 this is normally true; it guards the case
- * where the user turned to another face while the effect stays focused.
- */
-export function useEffectFaceMatch(): ComputedRef<boolean> {
-  const view = useCanvasViewStore();
-  const { face } = storeToRefs(view);
-  const active = useActiveEffect();
-  return computed(() => isShownInFace(active.focused.value ?? active.effect.value, face.value));
 }

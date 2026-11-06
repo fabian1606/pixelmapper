@@ -198,6 +198,28 @@ describe('EffectCanvasOverlay glyphs', () => {
     wrapper.unmount();
   });
 
+  it('hides a front segment in top and shows it (with handles) in front', async () => {
+    const { useCanvasViewStore } = await import('~/stores/canvas-view-store');
+    const front = createMotionSegment('travel', { id: 's-front', view: 'front', origin: { x: 0.1, y: -0.2 }, target: { x: 0.9, y: -0.2 } });
+    const top = createMotionSegment('travel', { id: 's-top', row: 1 });
+    const e = createEffect('color', 'motion', ['a']);
+    e.motion.items = [front, top];
+    const editor = showEffect(e, 'motion');
+    editor.select('motion', 's-front');
+    const { wrapper } = mountOverlay();
+    await nextTick();
+    // Top: the front segment is not drawn even though it is selected.
+    expect(wrapper.find('[data-segment="s-front"]').exists()).toBe(false);
+    expect(wrapper.find('[data-segment="s-top"]').exists()).toBe(true);
+    // The overlay still owns the pointer (tools work in every face).
+    expect(wrapper.find('[data-effect-canvas-overlay]').classes()).toContain('pointer-events-auto');
+    useCanvasViewStore().setFace('front');
+    await nextTick();
+    expect(wrapper.find('[data-segment="s-top"]').exists()).toBe(false);
+    expect(wrapper.find('[data-segment="s-front"]').findAll('[data-handle]').length).toBeGreaterThan(0);
+    wrapper.unmount();
+  });
+
   it('previews a handle drag live and commits once on release', async () => {
     const seg = createMotionSegment('expand', { origin: { x: 0.5, y: 0.5 }, radius: 0.1 });
     const e = createEffect('color', 'motion', ['a']);
@@ -262,6 +284,45 @@ describe('EffectCanvasOverlay gestures (rules 14–16)', () => {
     expect(editor.activeTool).toBe('select');
     // Defaults show the handles right away (start, tip, spot width).
     expect(wrapper.find(`[data-segment="${seg.id}"]`).findAll('[data-handle]').map(h => h.attributes('data-handle'))).toEqual(['width', 'origin', 'target']);
+    wrapper.unmount();
+  });
+
+  it('gives a gesture-created segment the current canvas face (view per element)', async () => {
+    const { useCanvasViewStore } = await import('~/stores/canvas-view-store');
+    const e = createEffect('color', 'motion', ['a']);
+    // A top pattern exists already; the new travel is drawn in front.
+    e.motion.items = [createMotionSegment('pattern', { id: 'p-top' })];
+    const editor = showEffect(e, 'motion');
+    useCanvasViewStore().setFace('front');
+    editor.setTool('motion', 'arrow');
+    const { wrapper } = mountOverlay();
+    await nextTick();
+    const layer = wrapper.find('[data-effect-canvas-overlay]');
+    mouse(layer.element, 'mousedown', 100, -100);
+    mouse(window, 'mousemove', 900, -100);
+    mouse(window, 'mouseup', 900, -100);
+    await nextTick();
+    const added = effect.value!.motion.items.find(s => s.id !== 'p-top')!;
+    expect(added.kind).toBe('travel');
+    expect(added.view).toBe('front');
+    expect(effect.value!.motion.items.find(s => s.id === 'p-top')!.view).toBeUndefined();
+    // In front only the new segment is drawn; the top pattern is not.
+    expect(wrapper.find(`[data-segment="${added.id}"]`).exists()).toBe(true);
+    expect(wrapper.find('[data-segment="p-top"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('stores no view for a segment drawn in top', async () => {
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'motion');
+    editor.setTool('motion', 'arrow');
+    const { wrapper } = mountOverlay();
+    await nextTick();
+    const layer = wrapper.find('[data-effect-canvas-overlay]');
+    mouse(layer.element, 'mousedown', 100, 500);
+    mouse(window, 'mousemove', 900, 500);
+    mouse(window, 'mouseup', 900, 500);
+    await nextTick();
+    expect('view' in effect.value!.motion.items[0]!).toBe(false);
     wrapper.unmount();
   });
 
@@ -338,15 +399,17 @@ describe('CanvasToolbar (4A)', () => {
     expect(editor.activeTool).toBe('select');
   });
 
-  it('hides the effect tools in a face other than the effect\'s (view faces)', async () => {
+  it('keeps the effect tools in every view face (view per element)', async () => {
     const { useCanvasViewStore } = await import('~/stores/canvas-view-store');
-    showEffect(createEffect('color', 'motion', ['a']), 'motion');
+    const e = createEffect('color', 'motion', ['a']);
+    e.motion.items = [createMotionSegment('travel')];
+    showEffect(e, 'motion');
     const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
     expect(wrapper.find('[data-tool]').exists()).toBe(true);
-    // The effect computes in top; the canvas turns to the front face.
+    // The segment computes in top; the canvas turns to the front face: tools stay.
     useCanvasViewStore().setFace('front');
     await nextTick();
-    expect(wrapper.find('[data-tool]').exists()).toBe(false);
+    expect(wrapper.find('[data-tool]').exists()).toBe(true);
   });
 
   it('has the fixed TB-A width in every tab', async () => {

@@ -1,17 +1,17 @@
 /**
  * View switch rules against the real stores (view faces plan, Phases 2, 5,
  * 6): visibility from fixtures and bound effects, fallback to top when the
- * switch disappears, reset on another project, F1 (focusing an effect of
- * another face switches the canvas), overlay face gating, shortcuts, and
- * the per-face camera.
+ * switch disappears, reset on another project, F1 (focusing an element of
+ * another face switches the canvas), shortcuts, and the per-face camera.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { effectScope, nextTick, reactive } from 'vue';
 import { Fixture } from '~/utils/engine/core/fixture';
-import { createEffect, createTexture } from '~/utils/effects/defaults';
+import { createEffect, createMotionSegment, createTexture } from '~/utils/effects/defaults';
+import type { Effect } from '~/utils/effects/types';
 import type { ViewFace } from '~/utils/views/view-faces';
-import { fallbackFace, faceToFollow } from './use-view-switch';
+import { fallbackFace, faceToFollow, focusedElement } from './use-view-switch';
 import { switchFaceCamera } from './use-face-camera';
 
 beforeAll(() => {
@@ -23,11 +23,18 @@ beforeAll(() => {
 
 beforeEach(() => setActivePinia(createPinia()));
 
-/** A texture effect on fixtures a + b, optionally bound to a face. */
+/** A texture effect on fixtures a + b whose texture is optionally bound to a face. */
 function textureEffect(id: string, view?: ViewFace) {
   const e = createEffect('color', 'texture', ['a', 'b'], id);
-  e.texture.items.push(createTexture('noise', { id: `t-${id}` }));
-  if (view) e.view = view;
+  e.texture.items.push(createTexture('noise', { id: `t-${id}`, ...(view ? { view } : {}) }));
+  return e;
+}
+
+/** A motion effect on a + b: a top pattern in row 0 and a front travel in row 1. */
+function mixedMotionEffect(id: string): Effect {
+  const e = createEffect('color', 'motion', ['a', 'b'], id);
+  e.motion.items.push(createMotionSegment('pattern', { id: 'p-top' }));
+  e.motion.items.push(createMotionSegment('travel', { id: 's-front', row: 1, view: 'front' }));
   return e;
 }
 
@@ -37,7 +44,7 @@ async function setup() {
   const { useEngineStore } = await import('~/stores/engine-store');
   const { useCanvasViewStore } = await import('~/stores/canvas-view-store');
   const { useActiveEffectSync } = await import('~/composables/effects/use-active-effect');
-  const { useViewFaceSync, useEffectFaceMatch, viewFaceShortcuts } = await import('./use-view-switch');
+  const { useViewFaceSync, viewFaceShortcuts } = await import('./use-view-switch');
   const editor = useEffectEditorStore();
   const engine = useEngineStore();
   const view = useCanvasViewStore();
@@ -46,7 +53,7 @@ async function setup() {
   const scope = effectScope();
   const api = scope.run(() => {
     useActiveEffectSync();
-    return { ...useViewFaceSync(), faceMatch: useEffectFaceMatch(), shortcuts: viewFaceShortcuts(() => true) };
+    return { ...useViewFaceSync(), shortcuts: viewFaceShortcuts(() => true) };
   })!;
   await nextTick();
   return { editor, engine, view, fixtures, scope, ...api };
@@ -64,6 +71,19 @@ describe('pure rules', () => {
     expect(faceToFollow({ view: 'left' }, 'left')).toBeNull();
     expect(faceToFollow({}, 'front')).toBe('top');
     expect(faceToFollow(null, 'front')).toBeNull();
+  });
+
+  it('F1: finds the focused segment / texture, and a gradient only with a selected stop', () => {
+    const motion = mixedMotionEffect('m');
+    const groups = { motion: [motion], texture: [textureEffect('t', 'left')] };
+    expect(focusedElement(groups, null, { layer: 'motion', id: 's-front' }, null)).toEqual({ key: 'motion:s-front', view: 'front' });
+    expect(focusedElement(groups, null, { layer: 'texture', id: 't-t' }, null)).toEqual({ key: 'texture:t-t', view: 'left' });
+    expect(focusedElement(groups, null, { layer: 'motion', id: 'gone' }, null)).toBeNull();
+    const steps = createEffect('color', 'steps', ['a', 'b'], 's');
+    steps.gradients = [{ stepIndex: 1, from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, stops: [], fixtureIds: ['a'], view: 'back' }];
+    expect(focusedElement(groups, steps, { layer: 'steps', id: '1' }, null)).toBeNull();
+    expect(focusedElement(groups, steps, { layer: 'steps', id: '1' }, 0)).toEqual({ key: 'gradient:s:1', view: 'back' });
+    expect(focusedElement(groups, steps, { layer: 'steps', id: '0' }, 0)).toBeNull();
   });
 });
 
@@ -90,25 +110,39 @@ describe('useViewFaceSync', () => {
     expect(view.face).toBe('top');
   });
 
-  it('F1: focusing an effect of another face switches the canvas to it', async () => {
-    const { editor, engine, view, fixtures, faceMatch } = await setup();
+  it('F1: focusing a texture of another face switches the canvas to it', async () => {
+    const { editor, engine, view, fixtures } = await setup();
     engine.setEffects([textureEffect('e1', 'front')]);
     editor.setPanelContext('color', fixtures);
     editor.selectTab('texture');
     await nextTick();
-    // The selection alone does not switch: in top it finds no top effect.
+    // Opening the panel alone does not switch.
     expect(view.face).toBe('top');
-    // Focusing the effect in the timeline does.
+    // Selecting the texture does.
     editor.select('texture', 't-e1');
     await nextTick();
     await nextTick();
     expect(view.face).toBe('front');
-    expect(faceMatch.value).toBe(true);
-    // Looking at another face keeps the focus; the overlays hide there.
+    // Looking at another face keeps the selection (its glyphs are not drawn there).
     view.setFace('top');
     await nextTick();
     expect(view.face).toBe('top');
-    expect(faceMatch.value).toBe(false);
+  });
+
+  it('F1: selecting the front segment of a mixed motion effect switches to front, the top one back', async () => {
+    const { editor, engine, view, fixtures } = await setup();
+    engine.setEffects([mixedMotionEffect('m1')]);
+    editor.setPanelContext('color', fixtures);
+    editor.selectTab('motion');
+    await nextTick();
+    editor.select('motion', 's-front');
+    await nextTick();
+    await nextTick();
+    expect(view.face).toBe('front');
+    editor.select('motion', 'p-top');
+    await nextTick();
+    await nextTick();
+    expect(view.face).toBe('top');
   });
 
   it('resets the face when another project opens', async () => {

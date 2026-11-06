@@ -82,6 +82,38 @@ impl ViewFace {
     }
 }
 
+// ── Face sets and per-sample points ──────────
+
+/// Bit of `face` in a face set (`u8`, one bit per wire id).
+pub fn face_bit(face: ViewFace) -> u8 {
+    1 << face.id()
+}
+
+/// Position (u, v) of one sample in every face of a face set (per-element
+/// view faces: each motion segment and texture reads its own face). Lives
+/// on the stack, so filling it per sample does not allocate.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FacePoints {
+    points: [(f32, f32); VIEW_FACE_COUNT],
+}
+
+impl FacePoints {
+    /// The same point in every face (tests and single-face callers).
+    pub fn uniform(x: f32, y: f32) -> Self {
+        Self { points: [(x, y); VIEW_FACE_COUNT] }
+    }
+
+    /// Point of the sample in `face` (only meaningful for filled faces).
+    pub fn get(&self, face: ViewFace) -> (f32, f32) {
+        self.points[face.id() as usize]
+    }
+
+    /// Sets the point of the sample in `face`.
+    pub fn set(&mut self, face: ViewFace, p: (f32, f32)) {
+        self.points[face.id() as usize] = p;
+    }
+}
+
 // ── Cache ────────────────────────────────────────
 
 /// Projected positions and room of one face.

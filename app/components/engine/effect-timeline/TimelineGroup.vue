@@ -256,6 +256,7 @@ function onLaneDblClick(event: MouseEvent) {
         :color="group.layer === 'steps' ? stepColors[p.block.index] : undefined"
         :label="group.layer === 'steps' ? String(p.block.index + 1) : undefined"
         :kind="p.block.kind"
+        :face="p.block.view"
         :fade="p.block.fade !== undefined && p.block.end > p.block.start ? p.block.fade / (p.block.end - p.block.start) : undefined"
         :curve="group.layer === 'texture' ? curves.get(p.block.id) : undefined"
         :start-handle="group.active && !p.pass.ghost && (group.layer !== 'steps' || p.block.index > 0) && p.start === p.fullStart"

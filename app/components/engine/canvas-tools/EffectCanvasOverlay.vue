@@ -30,6 +30,11 @@
  * - Gestures (rules 14–16): Arrow / Pattern drag, Point / Rotate click; the
  *   new segment is selected and the tool falls back to Select.
  *
+ * - View faces (view per element): glyphs, handles, areas, the gradient and
+ *   the pattern extras show only for elements bound to the current canvas
+ *   face; elements of other faces are not drawn. The creation tools work in
+ *   every face and the new element takes the current face.
+ *
  * Mounted inside the 2D editor only, so Raw/3D show neither tools nor glyphs.
  */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
@@ -73,9 +78,9 @@ import PatternCanvasExtras from './PatternCanvasExtras.vue';
 import { moveLinePatch } from './pattern-canvas';
 import GradientGlyph from './GradientGlyph.vue';
 import AreaGlyph from './AreaGlyph.vue';
-import { useEffectFaceMatch } from '~/components/engine/composables/use-view-switch';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { fixtureFacePoint } from '~/utils/views/view-faces';
+import { isShownInFace } from '~/utils/views/bound-views';
 
 const props = defineProps<{
   editorWidth: number;
@@ -130,16 +135,14 @@ const rootEl = ref<HTMLElement | null>(null);
 
 // ── Gating ───────────────────────────────────────────────────────────────────
 
-/**
- * View faces (plan Phase 5.5): the focused effect's glyphs and handles only
- * show in the face it computes in. Elsewhere the whole layer is hidden
- * (`v-show`), so it takes no presses and `isOnScreen()` mutes its keys.
- */
-const faceMatches = useEffectFaceMatch();
-/** Current canvas face (gesture bounds, fixture positions). */
+/** Current canvas face (gesture bounds, fixture positions, which elements are drawn). */
 const canvasView = useCanvasViewStore();
+/** Whether an element is drawn: only elements bound to the current face (view per element). */
+function inFace(item: { view?: MotionSegment['view'] }): boolean {
+  return isShownInFace(item, canvasView.face);
+}
 /** This layer takes every press (Motion / Texture tab, armed Gradient tool). */
-const ownsPointer = computed(() => faceMatches.value && overlayCapturesPointer(state.value));
+const ownsPointer = computed(() => overlayCapturesPointer(state.value));
 /** Glyphs show in the Motion tab only (rule 5). */
 const glyphsVisible = computed(() => showsMotionGlyphs(state.value));
 /** A motion creation tool is armed: glyphs and handles let the press through to the gesture. */
@@ -240,7 +243,7 @@ function cancelPreview() {
 
 /** Normalized positions of the effect's fixtures. */
 function fixturePoints(): Vec2[] {
-  // Positions in the current face (the overlay only shows in the effect's face).
+  // Positions in the current face (only elements of this face are drawn and edited).
   return active.fixtures.value.map(f => fixtureFacePoint(f, canvasView.face));
 }
 
@@ -268,6 +271,8 @@ const glyphs = computed<GlyphItem[]>(() => {
   const session = reassign.value;
   const out: GlyphItem[] = [];
   for (const seg of shownGroups('motion').flatMap(e => e.motion.items)) {
+    // Segments of other view faces are not drawn.
+    if (!inFace(seg)) continue;
     // The selected pattern's line is hidden during its Reassign session.
     if (session && seg.id === session.segmentId) continue;
     const glyph = glyphFor(seg, project, pxPerUnit.value);
@@ -284,10 +289,10 @@ const glyphs = computed<GlyphItem[]>(() => {
   return out.sort((a, b) => Number(a.selected) - Number(b.selected));
 });
 
-/** The selected segment when it is a pattern. */
+/** The selected segment when it is a pattern drawn in the current face. */
 const selectedPattern = computed<MotionSegment | null>(() => {
   const seg = shown.value?.motion.items.find(s => s.id === selectedId.value);
-  return glyphsVisible.value && seg?.kind === 'pattern' ? seg : null;
+  return glyphsVisible.value && seg?.kind === 'pattern' && inFace(seg) ? seg : null;
 });
 
 /** Pattern units on the canvas: numbers, ghost lines, space grid, Reassign hits, auto repeat. */
@@ -320,11 +325,12 @@ function onGlyphDown(e: MouseEvent, id: string) {
 /** Step the Gradient tool and overlay work on. */
 const stepIndex = computed(() => gradientStepIndex(selection.value, active.stepsChaser.value?.activeEditStep));
 
-/** Gradient of the selected step (Steps tab only). */
+/** Gradient of the selected step (Steps tab only), when it is bound to the current face. */
 const gradient = computed(() => {
   const effect = shown.value;
   if (!showsGradientOverlay(state.value) || !effect || stepIndex.value === null) return undefined;
-  return getStepGradient(effect, stepIndex.value);
+  const g = getStepGradient(effect, stepIndex.value);
+  return g && inFace(g) ? g : undefined;
 });
 
 /** Render model of the gradient. */
@@ -381,7 +387,7 @@ const areas = computed<{ id: string; view: AreaView; selected: boolean }[]>(() =
   trackCamera();
   if (!showsTextureAreas(state.value)) return [];
   return shownGroups('texture').flatMap(e => e.texture.items)
-    .filter(t => t.anchor === 'space')
+    .filter(t => t.anchor === 'space' && inFace(t))
     .map(t => ({ id: t.id, view: areaView(textureArea(t), project), selected: t.id === selectedTextureId.value }))
     .sort((a, b) => Number(a.selected) - Number(b.selected));
 });
@@ -678,7 +684,9 @@ function createGradient(d: GestureDrag) {
   const step = stepIndex.value;
   if (step === null || d.dragPx < MIN_ARROW_PX) return;
   const fixtures = active.fixtures.value;
-  const dragArgs = { stepIndex: step, from: clampToWorld(d.start, canvasView.face), to: clampToWorld(d.end, canvasView.face), fixtureIds: fixtures.map(f => f.id), fixtures };
+  const face = canvasView.face;
+  // The gradient takes the current face (a line redrawn in another face moves it there).
+  const dragArgs = { stepIndex: step, from: clampToWorld(d.start, face), to: clampToWorld(d.end, face), fixtureIds: fixtures.map(f => f.id), fixtures, face };
   const existing = active.effect.value ? getStepGradient(active.effect.value, step) : undefined;
   if (existing) active.update(effect => dragStepGradient(effect, dragArgs), 'Move Gradient Line');
   else baked.commit(effect => ({ effect: dragStepGradient(effect, dragArgs) }), 'Add Gradient');
@@ -790,7 +798,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    v-show="faceMatches"
     ref="rootEl"
     data-effect-canvas-overlay
     class="absolute inset-0"

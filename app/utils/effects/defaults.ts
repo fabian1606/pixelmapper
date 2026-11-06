@@ -7,7 +7,6 @@
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import type { SpeedConfig } from '~/utils/engine/types';
 import { newUuid } from '~/utils/ids';
-import type { ViewFace } from '~/utils/views/view-faces';
 import type {
   Effect,
   EffectLayer,
@@ -45,25 +44,18 @@ export function createLayerTiming(overrides: Partial<SpeedConfig> = {}): LayerTi
 
 // ── Effect ───────────────────────────────────────────────────────────────────
 
-/**
- * Empty effect of one layer (no motion = mask 1, no texture) for a category
- * on a fixture set. `view` is the canvas face it computes in (view faces
- * plan, Phase 5), fixed for the effect's lifetime; `top` (the default) is
- * not stored, so top-view projects serialize exactly as before.
- */
+/** Empty effect of one layer (no motion = mask 1, no texture) for a category on a fixture set. */
 export function createEffect(
   category: ChannelCategoryKey,
   layer: EffectLayer,
   fixtureIds: readonly (string | number)[],
   id: string = newUuid(),
-  view: ViewFace = 'top',
 ): Effect {
   return {
     id,
     category,
     layer,
     fixtureIds: [...fixtureIds],
-    ...(view !== 'top' ? { view } : {}),
     motion: { timing: createLayerTiming(), items: [] },
     texture: { timing: createLayerTiming(), items: [] },
   };

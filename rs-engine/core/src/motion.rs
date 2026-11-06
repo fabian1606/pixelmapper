@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use crate::distribution::{Distribution, Mode};
 use crate::timing::window;
+use crate::view::{FacePoints, ViewFace};
 
 /// Orbit radius of a rotate spot without radius and direction length.
 pub const DEFAULT_ORBIT_RADIUS: f32 = 0.25;
@@ -162,6 +163,9 @@ pub struct Segment {
     /// Window on the motion progress.
     pub start: f32,
     pub end: f32,
+    /// View face the segment computes in: origin, target and ranks are in
+    /// its canvas coordinates, samples read their (u, v) in this face.
+    pub view: ViewFace,
     pub kind: MotionKind,
     pub front: Front,
     pub origin: (f32, f32),
@@ -280,8 +284,10 @@ impl Segment {
 }
 
 /// Mask 0–1 of a sample (fixture, head) at motion progress `p`: 1 without
-/// segments, else the clamped sum of the segment values (0 in gaps).
-pub fn mask(segments: &[Segment], p: f32, x: f32, y: f32, fixture: usize, head: usize, perms: &mut HashMap<usize, Vec<u32>>) -> f32 {
+/// segments, else the clamped sum of the segment values (0 in gaps). Each
+/// segment reads the sample's position in its own view face from `points`
+/// (segments in different faces add up like any others).
+pub fn mask(segments: &[Segment], p: f32, points: &FacePoints, fixture: usize, head: usize, perms: &mut HashMap<usize, Vec<u32>>) -> f32 {
     if segments.is_empty() {
         return 1.0;
     }
@@ -290,6 +296,7 @@ pub fn mask(segments: &[Segment], p: f32, x: f32, y: f32, fixture: usize, head: 
         if window(seg.start, seg.end, p).is_none() {
             continue;
         }
+        let (x, y) = points.get(seg.view);
         let Some(s) = seg.spatial(x, y, fixture, head, perms) else { continue };
         let v = seg.value(p, s);
         if v > 0.0 {

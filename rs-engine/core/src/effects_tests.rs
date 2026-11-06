@@ -95,11 +95,13 @@ struct Seg {
     rank_count: u16,
     ranks: Vec<(u16, u16)>,
     head_ranks: Vec<(u16, u16, u16)>,
+    /// View face id the segment computes in (0 = top).
+    view: u8,
 }
 
 /// A travel segment 0..1 from x = 0 to x = 0.5 (s = 2x), hold-only envelope.
 fn travel() -> Seg {
-    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![], head_ranks: vec![] }
+    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![], head_ranks: vec![], view: 0 }
 }
 
 /// One texture.
@@ -112,6 +114,8 @@ struct Tex {
     area: [f32; 4],
     lut: [f32; STRENGTH_LUT_SIZE],
     params: [f32; TEXTURE_PARAM_COUNT],
+    /// View face id the texture computes in (0 = top).
+    view: u8,
 }
 
 /// One effect.
@@ -123,21 +127,19 @@ struct Fx {
     texture: (Speed, u8, f32),
     segs: Vec<Seg>,
     texs: Vec<Tex>,
-    /// View face id (0 = top).
-    view: u8,
 }
 
 /// An effect on all fixtures and intensity types with a 4-beat motion and texture.
 fn fx(segs: Vec<Seg>) -> Fx {
-    Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![], view: 0 }
+    Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![] }
 }
 
-/// Effects packet (0x17 v4).
+/// Effects packet (0x17 v5: view byte per segment and texture).
 fn effects(list: &[Fx]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(4).u16(list.len() as u16);
+    w.u8(5).u16(list.len() as u16);
     for (i, e) in list.iter().enumerate() {
-        w.u32(0xabc0 + i as u32).u8(e.view).u8(e.types.len() as u8);
+        w.u32(0xabc0 + i as u32).u8(e.types.len() as u8);
         for &t in &e.types { w.u8(t); }
         w.u16(e.mask.len() as u16);
         for &m in &e.mask { w.u8(m); }
@@ -146,7 +148,7 @@ fn effects(list: &[Fx]) -> Vec<u8> {
         }
         w.u16(e.segs.len() as u16);
         for s in &e.segs {
-            w.f32(s.start).f32(s.end).u8(s.kind).u8(s.front).f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(s.radius).f32(s.width);
+            w.f32(s.start).f32(s.end).u8(s.view).u8(s.kind).u8(s.front).f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(s.radius).f32(s.width);
             for v in s.env { w.f32(v); }
             w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u16(s.rank_count).u16((s.ranks.len() + s.head_ranks.len()) as u16);
             for &(f, r) in &s.ranks { w.u16(f).u16(0xFFFF).u16(r); }
@@ -154,7 +156,7 @@ fn effects(list: &[Fx]) -> Vec<u8> {
         }
         w.u16(e.texs.len() as u16);
         for t in &e.texs {
-            w.f32(t.start).f32(t.end).u8(t.kind).u8(t.anchor);
+            w.f32(t.start).f32(t.end).u8(t.view).u8(t.kind).u8(t.anchor);
             for v in t.area { w.f32(v); }
             for v in t.lut { w.f32(v); }
             for v in t.params { w.f32(v); }
@@ -380,7 +382,7 @@ fn strength_lut_interpolates() {
 
 #[test]
 fn texture_strength_curve_scales_the_noise() {
-    let tex = Tex { start: 0.0, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: ramp(), params: noise_params() };
+    let tex = Tex { start: 0.0, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: ramp(), params: noise_params(), view: 0 };
     let mut e = one(0.0, Fx { texs: vec![tex], ..fx(vec![]) });
     // Beat 0: k = 0 → unchanged.
     assert_eq!(at(&mut e, 0.0, 0), 200.0);
@@ -394,7 +396,7 @@ fn texture_strength_curve_scales_the_noise() {
 
 #[test]
 fn texture_outside_its_window_does_nothing() {
-    let tex = Tex { start: 0.5, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: noise_params() };
+    let tex = Tex { start: 0.5, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: noise_params(), view: 0 };
     let mut e = one(0.0, Fx { texs: vec![tex], ..fx(vec![]) });
     assert_eq!(at(&mut e, 1.0, 0), 200.0);
 }
@@ -506,14 +508,15 @@ fn legacy_infinite_speed_is_static() {
 fn bad_effect_packets_are_rejected() {
     let mut e = dimmers(&[0.0]);
     assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), -1); // old version 3 (no view byte)
-    assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), -1); // unknown version
+    assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), -1); // old version 4 (view byte per effect)
+    assert_eq!(e.dispatch_bin(0x17, &[6, 0, 0]), -1); // unknown version
     let mut good = effects(&[fx(vec![travel()])]);
     good.push(0); // trailing byte
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
     good.pop();
     good.pop(); // truncated
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
-    assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), 0); // empty list
+    assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), 0); // empty list
 }
 
 // ── Phase 5 ──────────────────────────────────────

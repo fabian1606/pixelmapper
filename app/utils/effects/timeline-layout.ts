@@ -42,11 +42,12 @@ import { convertLength, speedLengthIn, unitFactor } from './timeline-units';
 import { createLayerTiming, DEFAULT_LAYER_BEATS } from './defaults';
 import type { Effect, EffectLayer, LayerTiming, MotionKind, Playback, TextureKind } from './types';
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
+import type { ViewFace } from '~/utils/views/view-faces';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
 /** Item of a motion/texture group (segment or texture). */
-type GroupItem = { id: string; start: number; end: number; row?: number; kind: MotionKind | TextureKind };
+type GroupItem = { id: string; start: number; end: number; row?: number; kind: MotionKind | TextureKind; view?: ViewFace };
 
 /** One effect of a layer shown as a group. */
 export interface TimelineGroupInput {
@@ -128,6 +129,8 @@ export interface TimelineBlock {
   row: number;
   /** Kind of a segment or texture (icon); undefined for steps. */
   kind?: MotionKind | TextureKind;
+  /** View face of a segment or texture when it is not top (face label); undefined = top. */
+  view?: ViewFace;
   /** Steps: width of the fade-in ramp at the block start, in progress units. */
   fade?: number;
 }
@@ -440,7 +443,7 @@ function stepBlocks(steps: ChannelChaserConfig, bpm: number): TimelineBlock[] {
 }
 
 /** Blocks of motion segments or textures with compacted rows. */
-function itemBlocks(layer: 'motion' | 'texture', items: readonly { id: string; start: number; end: number; row?: number; kind: MotionKind | TextureKind }[]): TimelineBlock[] {
+function itemBlocks(layer: 'motion' | 'texture', items: readonly GroupItem[]): TimelineBlock[] {
   const rows = compactRowMap(items);
   return items.map((it, index) => ({
     id: it.id,
@@ -450,6 +453,8 @@ function itemBlocks(layer: 'motion' | 'texture', items: readonly { id: string; s
     end: it.end,
     row: rows.get(rowOf(it)) ?? 0,
     kind: it.kind,
+    // Only non-top faces get a label (missing = top).
+    ...(it.view && it.view !== 'top' ? { view: it.view } : {}),
   }));
 }
 

@@ -167,6 +167,28 @@ describe('Gradient tool + overlay (Steps tab)', () => {
     wrapper.unmount();
   });
 
+  it('draws a gradient in the current face and hides it in other faces (view per element)', async () => {
+    const { useCanvasViewStore } = await import('~/stores/canvas-view-store');
+    const view = useCanvasViewStore();
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'steps');
+    editor.select('steps', '0');
+    editor.setTool('steps', 'gradient');
+    view.setFace('front');
+    const { wrapper } = mountOverlay();
+    await nextTick();
+    // Side face: heights are negative v (above the floor).
+    mouse(wrapper.find('[data-effect-canvas-overlay]').element, 'mousedown', 100, -300);
+    mouse(window, 'mousemove', 900, -300);
+    mouse(window, 'mouseup', 900, -300);
+    await nextTick();
+    expect(effect.value!.gradients![0]!.view).toBe('front');
+    expect(wrapper.find('[data-gradient-overlay]').exists()).toBe(true);
+    view.setFace('top');
+    await nextTick();
+    expect(wrapper.find('[data-gradient-overlay]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('shows end handles in their stop colors, a dot per middle stop and a yellow ring on the selected stop', async () => {
     const e = createEffect('color', 'motion', ['a']);
     e.gradients = [gradient()];

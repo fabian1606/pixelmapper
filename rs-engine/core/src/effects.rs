@@ -10,10 +10,12 @@
 //   4. active textures scale the same channels (texture.rs); their
 //      strength is weighted by the anchor (front = the summed mask,
 //      space = the area rectangle).
-// Other channel types pass through unchanged. Positions are the targets'
-// projection onto the effect's view face (view faces plan, Phase 5;
-// `view.rs`): `top` reads the world x/y as before, other faces read the
-// engine's `ViewCache`.
+// Other channel types pass through unchanged. View faces are per element
+// (ABI 8): every motion segment and texture reads the target's projection
+// onto its own face (`view.rs`); `top` reads the world x/y as before (an
+// all-top effect is bit-identical to the engine before view faces), other
+// faces read the engine's `ViewCache`. Segments in different faces still
+// add up into one mask.
 
 use std::collections::HashMap;
 
@@ -21,7 +23,7 @@ use crate::motion::{mask, Segment};
 use crate::texture::{apply, Texture};
 use crate::timing::layer_progress;
 use crate::types::{Playback, RenderTarget, SpeedConfig, SpeedMode};
-use crate::view::{ViewCache, ViewFace};
+use crate::view::{face_bit, FacePoints, ViewCache, ViewFace, VIEW_FACE_COUNT};
 
 /// Highest intensity channel type id: RED (0) … INDIGO (12) and DIMMER (13).
 pub const LAST_INTENSITY_TYPE: u8 = 13;
@@ -52,9 +54,6 @@ impl LayerTiming {
 pub struct EffectDef {
     /// FNV-1a of the effect id (texture seeds).
     pub key: u32,
-    /// View face the effect computes in (its segments and areas are in
-    /// that face's canvas coordinates).
-    pub view: ViewFace,
     /// Channel types of the effect's category (empty = all).
     pub channel_types: Vec<u8>,
     /// Targeted fixtures by group index (`None` = all).
@@ -78,6 +77,31 @@ impl EffectDef {
             && (self.channel_types.is_empty() || self.channel_types.contains(&t.channel_type_id))
             && self.targets_group(t.group_index)
     }
+
+    /// Set of view faces its segments and textures compute in (`face_bit`).
+    pub fn faces(&self) -> u8 {
+        let segs = self.segments.iter().map(|s| face_bit(s.view));
+        segs.chain(self.textures.iter().map(|t| face_bit(t.view))).fold(0, |a, b| a | b)
+    }
+}
+
+/// Position of target `i` in every face of `faces`: `top` = world x/y,
+/// other faces from the cache (projected on the fly when not cached).
+fn sample_points(views: &ViewCache, faces: u8, i: usize, t: &RenderTarget) -> FacePoints {
+    let mut points = FacePoints::default();
+    for id in 0..VIEW_FACE_COUNT as u8 {
+        if faces & (1 << id) == 0 {
+            continue;
+        }
+        let face = ViewFace::from_id(id);
+        let p = match views.face(face).and_then(|f| f.targets.get(i)) {
+            Some(&p) => p,
+            None if face == ViewFace::Top => (t.world_x, t.world_y),
+            None => face.project(t.world_x, t.world_y, t.world_z),
+        };
+        points.set(face, p);
+    }
+    points
 }
 
 /// Context of the effects stage (borrowed from the engine).
@@ -106,19 +130,17 @@ pub fn render_effects(effects: &[EffectDef], frame: &EffectsFrame, buf: &mut [f3
             continue; // mask 1 and no texture: nothing changes
         }
         let time_mode = effect.texture.speed.mode == SpeedMode::Time;
-        // Projected positions of the effect's face (`None` = top or not cached).
-        let face = frame.views.face(effect.view);
+        // Faces any segment or texture of the effect computes in.
+        let faces = effect.faces();
         for (i, t) in frame.targets.iter().enumerate().filter(|(_, t)| effect.scales(t)) {
-            let (x, y) = match face.and_then(|f| f.targets.get(i)) {
-                Some(&p) => p,
-                None if effect.view == ViewFace::Top => (t.world_x, t.world_y),
-                None => effect.view.project(t.world_x, t.world_y, t.world_z),
-            };
-            let m = mask(&effect.segments, motion_p, x, y, t.group_index, t.head_index, &mut perms);
+            let points = sample_points(frame.views, faces, i, t);
+            let m = mask(&effect.segments, motion_p, &points, t.group_index, t.head_index, &mut perms);
             let mut factor = m;
             if factor > 0.0 {
                 let hash = frame.fixture_hashes.get(t.group_index).copied().unwrap_or(0);
                 for &(tex, k) in &active {
+                    // The texture's own face (area, noise position).
+                    let (x, y) = points.get(tex.view);
                     let k = k * tex.anchor_weight(x, y, m);
                     if k <= 0.0 {
                         continue;

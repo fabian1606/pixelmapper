@@ -1,27 +1,36 @@
 // @vitest-environment node
 /**
- * Bound faces of effects / modifiers / preset rows, overlay face gating and
- * the projected camera fit points (view faces plan, Phases 2, 5, F3).
+ * Bound faces of effect elements / modifiers / preset rows, overlay face
+ * gating, `withFace` and the projected camera fit points (view faces plan,
+ * Phases 2, 5, F3; view per element).
  */
 import { describe, expect, it } from 'vitest';
-import { createEffect } from '~/utils/effects/defaults';
+import { createEffect, createMotionSegment, createTexture } from '~/utils/effects/defaults';
 import type { ModifierInstance } from '~/utils/engine/types';
 import type { Preset } from '~/utils/engine/preset-types';
 import { Fixture } from '~/utils/engine/core/fixture';
 import { WORLD_HEIGHT, WORLD_WIDTH } from '~/utils/engine/constants';
 import { needsViewSwitch } from './needs-view-switch';
-import { boundFace, collectBoundViews, isShownInFace } from './bound-views';
+import { boundFace, collectBoundViews, isShownInFace, withFace } from './bound-views';
 import { faceCenter, faceFitPoints } from './face-fit-points';
 
-/** A color effect bound to a face (undefined = legacy, top). */
+/** A color motion effect with one segment bound to a face (undefined = top). */
 function effect(view?: 'front' | 'top') {
   const e = createEffect('color', 'motion', ['a']);
-  if (view) e.view = view;
+  e.motion.items.push(createMotionSegment('travel', view ? { view } : {}));
   return e;
 }
 
 describe('collectBoundViews', () => {
-  it('yields effects, modifier instances and preset effect rows', () => {
+  it('yields every element of an effect: segments, textures, gradients', () => {
+    const e = createEffect('color', 'motion', ['a']);
+    e.motion.items.push(createMotionSegment('pattern'), createMotionSegment('travel', { view: 'front' }));
+    e.texture.items.push(createTexture('noise', { view: 'left' }));
+    e.gradients = [{ stepIndex: 0, from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, stops: [], fixtureIds: ['a'], view: 'back' }];
+    expect([...collectBoundViews([e])]).toEqual([undefined, 'front', 'left', 'back']);
+  });
+
+  it('yields effect elements, modifier instances and preset effect rows', () => {
     const mod = { id: 'm', view: 'left' } as unknown as ModifierInstance;
     const preset = {
       id: 'p', name: 'P', createdAt: '', categories: [
@@ -39,13 +48,22 @@ describe('collectBoundViews', () => {
   });
 });
 
-describe('isShownInFace', () => {
-  it('shows overlays only in the bound face (missing = top); nothing focused always shows', () => {
-    expect(boundFace(effect())).toBe('top');
-    expect(isShownInFace(effect(), 'top')).toBe(true);
-    expect(isShownInFace(effect(), 'front')).toBe(false);
-    expect(isShownInFace(effect('front'), 'front')).toBe(true);
-    expect(isShownInFace(null, 'left')).toBe(true);
+describe('isShownInFace / withFace', () => {
+  it('shows an element only in its bound face (missing = top)', () => {
+    const top = createMotionSegment('travel');
+    const front = createMotionSegment('travel', { view: 'front' });
+    expect(boundFace(top)).toBe('top');
+    expect(isShownInFace(top, 'top')).toBe(true);
+    expect(isShownInFace(top, 'front')).toBe(false);
+    expect(isShownInFace(front, 'front')).toBe(true);
+    expect(isShownInFace(front, 'top')).toBe(false);
+  });
+
+  it('stores the face only when it is not top', () => {
+    const seg = createMotionSegment('travel');
+    expect(withFace(seg, 'front').view).toBe('front');
+    expect('view' in withFace(withFace(seg, 'front'), 'top')).toBe(false);
+    expect('view' in withFace(seg, undefined)).toBe(false);
   });
 });
 

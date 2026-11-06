@@ -34,7 +34,6 @@ import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import { newUuid } from '~/utils/ids';
 import { cloneEffect, createEffect } from './defaults';
 import type { Effect, EffectLayer } from './types';
-import { viewFaceOrDefault, type ViewFace } from '~/utils/views/view-faces';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -94,24 +93,17 @@ export function effectsForSelection(
   return effects.filter(e => inSlot(e, category, layer) && e.fixtureIds.some(id => sel.has(id)));
 }
 
-/**
- * Finds the effect a selection shows, without changing anything. With a
- * `face`, only effects computing in that view face count (the face is part
- * of an effect's identity): editing in another face starts a new effect
- * instead of changing one that computes on a different projection.
- */
+/** Finds the effect a selection shows, without changing anything. */
 export function findEffectForSelection(
   effects: readonly Effect[],
   category: ChannelCategoryKey,
   layer: EffectLayer,
   selection: readonly FixtureId[],
-  face?: ViewFace,
 ): EffectLookup {
   const ids = uniqueIds(selection);
   if (ids.length === 0) return { effect: null, relation: 'none' };
   const sel = new Set(ids);
-  const all = effectsForSelection(effects, category, layer, ids);
-  const hits = face ? all.filter(e => viewFaceOrDefault(e.view) === face) : all;
+  const hits = effectsForSelection(effects, category, layer, ids);
   if (hits.length === 0) return { effect: null, relation: 'none' };
   if (hits.length > 1) return { effect: null, relation: 'mixed' };
   const effect = hits[0]!;
@@ -136,13 +128,6 @@ export interface EditOptions {
   focusedId?: string | null;
   /** Id factory (injectable for tests). */
   newId?: () => string;
-  /**
-   * Canvas view face of the edit (view faces plan, Phase 5): only effects of
-   * this face are reused (rules 1–3), a NEW effect takes it (rule 4). Split
-   * copies keep their effect's face (which equals it). Undefined = any face
-   * is reused and new effects compute in top.
-   */
-  view?: ViewFace;
 }
 
 /** Fresh ids for every motion segment and texture (the copy left behind by a split). */
@@ -175,9 +160,7 @@ export function resolveEffectForEdit(
   }
   if (ids.length === 0) return null;
   const sel = new Set(ids);
-  // Only effects of the edit's face are reused (rules 1–3); rule 4 still
-  // takes the selected fixtures away from effects of every face.
-  const { effect, relation } = findEffectForSelection(effects, category, layer, ids, options.view);
+  const { effect, relation } = findEffectForSelection(effects, category, layer, ids);
 
   // Rule 1: nothing structural changes.
   if (relation === 'exact' && effect) {
@@ -215,7 +198,7 @@ export function resolveEffectForEdit(
   }
 
   // Rule 4: a new empty effect steals the selected fixtures.
-  const created = createEffect(category, layer, ids, newId(), options.view);
+  const created = createEffect(category, layer, ids, newId());
   const changes: EffectChange[] = [];
   const next: Effect[] = [];
   for (const e of effects) {
