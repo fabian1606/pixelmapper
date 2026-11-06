@@ -146,6 +146,7 @@ Jeder Meilenstein ist für sich lauffähig. Nach M1 sieht das 2D-Canvas gekippte
 ## Entschiedene Fragen
 
 - **F1 (entschieden: ja):** Wird ein Effekt aus einer anderen Ansicht fokussiert, wechselt das Canvas automatisch in dessen Ansicht.
+- **Effekt-Identität (entschieden):** Die Ansicht gehört zur Identität eines Effekts. Eine Auswahl findet nur Effekte der aktuellen Ansicht (`findEffectForSelection(…, face)`). Bearbeiten in einer anderen Ansicht legt dort einen neuen Effekt an, der die Fixtures vom alten übernimmt. Die Timeline zeigt weiter die Effekte aller Ansichten. Nur das Fokussieren eines Effekts in der Timeline wechselt die Ansicht (F1). In Seitenansichten begrenzen Gesten die Höhe nicht (nur den Boden, v ≤ 0).
 - **F3 (entschieden):** Die Höhe ist unbegrenzt und nicht einstellbar, genau wie x/y in der Draufsicht (siehe „Projektionen“). Beim ersten Besuch einer Ansicht macht die Kamera ein Fit auf die Fixtures.
 
 - **F2 (entschieden: Drehgriff in jeder Ansicht):** Der Drehgriff dreht immer um die Achse, die zur Kamera zeigt: in Top der Yaw (wie heute), in Front/Back um die Tiefenachse (y), in Left/Right um die x-Achse. Die neue Lage wird als Rotationsmatrix berechnet und in `rotation` / `tiltX` / `rollZ` zurückzerlegt (`rotateInView` in `app/utils/views/view-faces.ts`). Dabei können sich auch Winkel ändern, die nicht angefasst wurden. Umsetzung: Phase 8.
