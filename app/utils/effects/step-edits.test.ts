@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChannelChaserConfig } from '~/utils/engine/types';
 import { chaserStepLengths, stepStarts } from './timing';
-import { deleteStep, dragStepBoundary, insertStepAt, minStepLength, normalizeStepLengths, resizeStep, setStepsTotal } from './step-edits';
+import { deleteStep, dragStepBoundary, insertStepAt, minStepLength, normalizeStepLengths, resizeStep, setStepsTotal, splitSingleStep } from './step-edits';
 
 /** Chaser with `count` steps of `beats` (values 0, 10, 20 …). */
 function chaser(count: number, beats = 1, extra: Partial<ChannelChaserConfig> = {}): ChannelChaserConfig {
@@ -78,6 +78,25 @@ describe('insertStepAt (rule 28)', () => {
     const patch = insertStepAt(chaser(1, 1), 0);
     expect(patch.stepLengths).toEqual([1 / 16, 1 - 1 / 16]);
     expect(patch.stepsCount).toBe(2);
+  });
+});
+
+describe('splitSingleStep', () => {
+  it('two steps share the full timeline length (equal halves = one step length)', () => {
+    const c = { ...chaser(1, 1), ...splitSingleStep(chaser(1, 1), 8) };
+    expect(c.stepsCount).toBe(2);
+    expect(c.stepDuration.beatValue).toBe(4);
+    expect(c.stepLengths).toBeUndefined();
+    expect(chaserStepLengths(c)).toEqual([4, 4]);
+    expect(c.isPlaying).toBe(true);
+  });
+
+  it('splits at a position with explicit lengths and copies the value', () => {
+    const base = { ...chaser(1, 1), stepValues: [200] };
+    const c = { ...base, ...splitSingleStep(base, 8, 2) };
+    expect(chaserStepLengths(c)).toEqual([2, 6]);
+    expect(c.stepValues).toEqual([200, 200]);
+    expect(c.activeEditStep).toBe(1);
   });
 });
 

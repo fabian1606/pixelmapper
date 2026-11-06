@@ -12,12 +12,14 @@
 import { computed } from 'vue';
 import type { LayerPass } from '~/utils/effects/timeline-layout';
 import { zigzagClipPath } from './timeline-geometry';
+import { axisPct } from './timeline-view';
+import type { TimelineView } from './timeline-view';
 import { ArrowLeftRight, Repeat } from 'lucide-vue-next';
 
 const props = defineProps<{
   pass: LayerPass;
-  /** Axis length (for percentages). */
-  total: number;
+  /** Visible window of the lane (zoom). */
+  view: TimelineView;
   /** Bar height in px (26 active, 12 inactive). */
   height: number;
   /** Top offset in px inside the group. */
@@ -26,10 +28,10 @@ const props = defineProps<{
   holdColor?: string;
 }>();
 
-/** Horizontal placement as percentages of the lane. */
+/** Horizontal placement as percentages of the visible window. */
 const boxStyle = computed(() => {
-  const left = (props.pass.start / props.total) * 100;
-  const width = ((props.pass.end - props.pass.start) / props.total) * 100;
+  const left = axisPct(props.view, props.pass.start);
+  const width = axisPct(props.view, props.pass.end) - left;
   return {
     left: `${left}%`,
     width: `${width}%`,

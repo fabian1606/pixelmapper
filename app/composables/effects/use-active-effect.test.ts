@@ -71,8 +71,11 @@ describe('useActiveEffect', () => {
     const undoBefore = history.canUndo.value;
 
     active.preview(e => updateTexture(e, id, { params: { frequency: 0.9 } }));
+    // Readers (timeline, panel) see the drag live; the model does not change.
+    expect(active.effect.value!.texture.items[0]!.params.frequency).toBe(0.9);
     active.cancelPreview();
     expect(engine.effects[0]!.texture.items[0]!.params.frequency).toBe(0.5);
+    expect(active.effect.value!.texture.items[0]!.params.frequency).toBe(0.5);
 
     active.preview(e => updateTexture(e, id, { params: { frequency: 0.7 } }));
     active.preview(e => updateTexture(e, id, { params: { frequency: 0.8 } }));

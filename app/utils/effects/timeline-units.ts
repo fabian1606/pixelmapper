@@ -92,24 +92,32 @@ export interface RulerTick {
   label: string;
 }
 
-/** Candidate tick steps: beats (¼ beat … 64 bars) and ms (100 ms … 60 s). */
-const BEAT_STEPS = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256];
-const TIME_STEPS = [100, 250, 500, 1000, 2000, 5000, 10000, 30000, 60000];
+/** Candidate tick steps: beats (1/16 beat … 64 bars) and ms (10 ms … 60 s). */
+const BEAT_STEPS = [SNAP_GRID_BEATS, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256];
+const TIME_STEPS = [10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 30000, 60000];
 
 /**
- * Ticks from 0 to `total` (inclusive). `minStep` (axis units) thins the
- * ticks for narrow timelines: the smallest candidate step ≥ `minStep` is
- * used (default: every beat / every 500 ms).
+ * Tick step of the ruler: the smallest candidate step ≥ `minStep` (axis
+ * units; default every beat / every 500 ms). The timeline also snaps to it,
+ * so the grid always matches the ticks the user sees.
  */
-export function rulerTicks(total: number, unit: TimeUnit, minStep = 0): RulerTick[] {
-  if (!(total > 0)) return [];
+export function rulerStep(unit: TimeUnit, minStep = 0): number {
   const candidates = unit === 'time' ? TIME_STEPS : BEAT_STEPS;
-  const fallback = unit === 'time' ? 500 : 1;
-  const want = minStep > 0 ? minStep : fallback;
-  const step = candidates.find(s => s >= want) ?? candidates[candidates.length - 1]!;
+  const want = minStep > 0 ? minStep : unit === 'time' ? 500 : 1;
+  return candidates.find(s => s >= want - 1e-12) ?? candidates[candidates.length - 1]!;
+}
+
+/**
+ * Ticks from 0 to `total` (inclusive), thinned by `minStep` (see
+ * `rulerStep`). `from`/`to` limit the ticks to a visible range (zoom).
+ */
+export function rulerTicks(total: number, unit: TimeUnit, minStep = 0, from = 0, to = total): RulerTick[] {
+  if (!(total > 0)) return [];
+  const step = rulerStep(unit, minStep);
   const ticks: RulerTick[] = [];
-  const count = Math.floor(total / step + 1e-9);
-  for (let i = 0; i <= count; i++) {
+  const first = Math.max(0, Math.ceil(from / step - 1e-9));
+  const last = Math.floor(Math.min(total, to) / step + 1e-9);
+  for (let i = first; i <= last; i++) {
     const pos = i * step;
     if (unit === 'time') {
       const major = Math.abs(pos / 1000 - Math.round(pos / 1000)) < 1e-9;

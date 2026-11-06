@@ -62,6 +62,16 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     panelFixtures.value = fixtures;
   }
 
+  // ── Timeline snapping (outside the reducer) ─────────────────────────────────
+
+  /** Timeline drags snap to the ruler grid and element edges (header magnet). */
+  const timelineSnap = shallowRef(true);
+
+  /** Header magnet: switches timeline snapping on/off. */
+  function toggleTimelineSnap() {
+    timelineSnap.value = !timelineSnap.value;
+  }
+
   // ── Getters ────────────────────────────────────────────────────────────────
 
   /** Effect shown in the panel, or null. */
@@ -198,6 +208,8 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     panelCategory,
     panelFixtures,
     setPanelContext,
+    timelineSnap,
+    toggleTimelineSnap,
     selectedGradientStop,
     reassign,
     setGradientStop,

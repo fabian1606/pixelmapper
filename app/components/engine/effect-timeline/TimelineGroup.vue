@@ -24,6 +24,8 @@ import {
 import TimelineBlock from './TimelineBlock.vue';
 import type { BlockPart } from './TimelineBlock.vue';
 import TimelineGhost from './TimelineGhost.vue';
+import { axisPct } from './timeline-view';
+import type { TimelineView } from './timeline-view';
 import { Plus, Timer } from 'lucide-vue-next';
 
 /** A pressed block with the pass it was drawn in. */
@@ -35,8 +37,8 @@ export interface BlockPress {
 
 const props = defineProps<{
   group: TimelineLayer;
-  /** Axis length. */
-  total: number;
+  /** Visible window of the lanes (zoom). */
+  view: TimelineView;
   /** Effect (texture strength curves). */
   effect: Pick<Effect, 'motion' | 'texture'>;
   selection: EditorSelection | null;
@@ -160,7 +162,7 @@ function onLaneDblClick(event: MouseEvent) {
 
     <!-- Lane -->
     <div
-      class="relative min-w-0 flex-1"
+      class="relative min-w-0 flex-1 overflow-x-clip"
       :style="{ marginLeft: `${LANE_PAD_LEFT_PX}px`, marginRight: `${LANE_PAD_RIGHT_PX}px` }"
       data-testid="timeline-lane"
       @dblclick="onLaneDblClick"
@@ -170,7 +172,7 @@ function onLaneDblClick(event: MouseEvent) {
         <TimelineGhost
           v-if="pass.ghost || pass.kind === 'hold'"
           :pass="pass"
-          :total="total"
+          :view="view"
           :top="rowTop(0)"
           :height="pass.kind === 'hold' ? barHeight : passHeight"
           :hold-color="holdColor"
@@ -187,7 +189,7 @@ function onLaneDblClick(event: MouseEvent) {
         :end="p.end"
         :full-start="p.fullStart"
         :full-end="p.fullEnd"
-        :total="total"
+        :view="view"
         :top="rowTop(p.block.row)"
         :height="barHeight"
         :active="group.active"
@@ -201,7 +203,7 @@ function onLaneDblClick(event: MouseEvent) {
         :fade="p.block.fade !== undefined && p.block.end > p.block.start ? p.block.fade / (p.block.end - p.block.start) : undefined"
         :curve="group.layer === 'texture' ? curves.get(p.block.id) : undefined"
         :start-handle="group.active && !p.pass.ghost && (group.layer !== 'steps' || p.block.index > 0) && p.start === p.fullStart"
-        :end-handle="group.active && !p.pass.ghost && p.end === p.fullEnd"
+        :end-handle="group.active && !p.pass.ghost && p.end === p.fullEnd && (group.layer !== 'steps' || group.hasContent)"
         @press="(e, part) => emit('pressBlock', e, { block: p.block, pass: p.pass, part })"
       />
 
@@ -209,7 +211,7 @@ function onLaneDblClick(event: MouseEvent) {
       <span
         v-if="marker !== null"
         class="pointer-events-none absolute w-0.5 -translate-x-1/2 rounded-full bg-foreground/80"
-        :style="{ left: `${(marker / total) * 100}%`, top: `${rowTop(0) - 3}px`, height: `${passHeight + 6}px` }"
+        :style="{ left: `${axisPct(view, marker)}%`, top: `${rowTop(0) - 3}px`, height: `${passHeight + 6}px` }"
         data-testid="timeline-unit-marker"
       />
 

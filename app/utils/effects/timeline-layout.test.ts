@@ -201,6 +201,22 @@ describe('blocks and rows', () => {
     expect(steps.visible).toBe(true);
     expect(timelineLayer(layout, 'texture').visible).toBe(false);
   });
+
+  it('a single step stays visible on the other tabs', () => {
+    const layout = computeTimelineLayout({ effect: effectWith(beats(8)), steps: chaser(1, beats(1)), activeLayer: 'motion', bpm: 120 });
+    const steps = timelineLayer(layout, 'steps');
+    expect(steps.hasContent).toBe(false);
+    expect(steps.visible).toBe(true);
+    expect(steps.blocks).toHaveLength(1);
+  });
+
+  it('a single step spans the whole axis once, without repetitions', () => {
+    const layout = computeTimelineLayout({ effect: effectWith(beats(8)), steps: chaser(1, beats(1)), activeLayer: 'motion', bpm: 120 });
+    const steps = timelineLayer(layout, 'steps');
+    expect(steps.length).toBe(layout.total);
+    expect(steps.passes.filter(p => p.kind === 'pass')).toHaveLength(1);
+    expect(steps.passes.some(p => p.ghost)).toBe(false);
+  });
 });
 
 describe('projection helpers', () => {

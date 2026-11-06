@@ -17,7 +17,7 @@
  * the sidebar) keeps the editor store's shown effect and element ids in sync
  * with the model from any source (local, undo, sync, agent — D8).
  */
-import { computed, watch } from 'vue';
+import { computed, shallowRef, watch } from 'vue';
 import type { ComputedRef } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEngineStore } from '~/stores/engine-store';
@@ -66,6 +66,13 @@ interface DragState {
 
 let drag: DragState | null = null;
 
+/**
+ * Last previewed effect, reactive: `effect` shows it while a drag runs, so
+ * every reader (timeline blocks, panel, canvas) follows the drag live — the
+ * model list only changes on commit.
+ */
+const previewed = shallowRef<Effect | null>(null);
+
 // ── Composable ───────────────────────────────────────────────────────────────
 
 export function useActiveEffect(): ActiveEffect {
@@ -81,7 +88,9 @@ export function useActiveEffect(): ActiveEffect {
   const effect = computed<Effect | null>(() => {
     const cat = category.value;
     if (!cat) return null;
-    return findEffectForSelection(effects.value, cat, fixtureIds.value).effect;
+    const found = findEffectForSelection(effects.value, cat, fixtureIds.value).effect;
+    const p = previewed.value;
+    return p && found && p.id === found.id ? p : found;
   });
 
   const stepsChaser = computed(() => (category.value ? representativeChaser(fixtures.value, category.value) : null));
@@ -138,6 +147,7 @@ export function useActiveEffect(): ActiveEffect {
       drag = { listBefore, resolution: res, current: res.effect };
     }
     drag.current = mutator(cloneEffect(drag.resolution.effect));
+    previewed.value = drag.current;
     engineStore.previewEffect(drag.current);
   }
 
@@ -145,6 +155,7 @@ export function useActiveEffect(): ActiveEffect {
     const d = drag;
     if (!d) return;
     drag = null;
+    previewed.value = null;
     const changes = editChanges(d.resolution, d.current);
     if (changes.length === 0) {
       engineStore.previewEffect(null);
@@ -158,6 +169,7 @@ export function useActiveEffect(): ActiveEffect {
     const d = drag;
     if (!d) return;
     drag = null;
+    previewed.value = null;
     engineStore.previewEffect(null);
     if (d.resolution.changes.length > 0) {
       engineStore.setEffects(d.listBefore);

@@ -5,6 +5,9 @@ import type { ChannelChaserConfig, ChannelType, SpeedConfig } from '~/utils/engi
 import { extractTabChannelFilter, syncCategoryBeforeEdit } from '~/utils/engine/composables/use-category-sync';
 import type { useChaserHistory } from './use-chaser-history';
 import { chaserStepLengths } from '~/utils/effects/timing';
+import { splitSingleStep } from '~/utils/effects/step-edits';
+import { singleStepSpan } from '~/utils/effects/timeline-layout';
+import { useActiveEffect } from '~/composables/effects/use-active-effect';
 import type { Playback } from '~/utils/effects/types';
 
 export function useChaserSteps(
@@ -15,6 +18,7 @@ export function useChaserSteps(
 ) {
   const { captureChannels, commitChannels } = historyTools;
   const tabChannelFilter = extractTabChannelFilter(props);
+  const active = useActiveEffect();
 
   const activeChaserConfig = computed<ChannelChaserConfig>(() => {
     let maxSteps = 1;
@@ -80,6 +84,20 @@ export function useChaserSteps(
     syncCategoryBeforeEdit(props.fixtures, tabChannelFilter as any, effectEngine, 'steps');
     const target = activeChaserConfig.value;
     const newIndex = target.stepsCount;
+
+    // A single step spans the whole timeline: the first new step shares that
+    // length with it (same rule as the timeline's "+").
+    if (target.stepsCount <= 1) {
+      const full = singleStepSpan(active.effect.value, target, effectEngine?.globalBpm.value ?? 120);
+      for (const fixture of props.fixtures) {
+        for (const channel of fixture.channels) {
+          if (tabChannelFilter(channel.type, channel.role)) Object.assign(channel.chaserConfig, splitSingleStep(channel.chaserConfig, full));
+        }
+      }
+      emit('change');
+      commitChannels(snaps, 'Add Step');
+      return;
+    }
 
     for (const fixture of props.fixtures) {
       for (const channel of fixture.channels) {

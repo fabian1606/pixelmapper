@@ -28,6 +28,10 @@ export interface TimelineDragOptions {
   axisAt: (clientX: number) => number;
   /** Axis units per pixel (snap threshold). */
   axisPerPx: () => number;
+  /** Snapping switched on in the header (Alt inverts it per frame). */
+  snap: () => boolean;
+  /** Grid step in axis units: the ruler tick step of the current zoom. */
+  gridStep: () => number;
   /** Display row under the pointer for moves (active group), if any. */
   rowAt: (clientY: number) => number | undefined;
 }
@@ -85,7 +89,8 @@ export function useTimelineDrag(options: TimelineDragOptions) {
       effect: options.effect(),
       steps: options.steps(),
     };
-    targets = dragSnapTargets(snapTargets(layout), target);
+    // Element edges only: the grid follows the zoom (`gridStep`) per frame.
+    targets = dragSnapTargets(snapTargets(layout, { grid: false }), target);
     downX = event.clientX;
     downRow = target.kind === 'move' ? options.rowAt(event.clientY) : undefined;
     window.addEventListener('pointermove', onMove);
@@ -106,8 +111,9 @@ export function useTimelineDrag(options: TimelineDragOptions) {
     dragging.value = true;
     const result = computeDrag(start, {
       axis: options.axisAt(event.clientX),
-      altKey: event.altKey,
+      snap: options.snap() !== event.altKey,
       threshold: SNAP_THRESHOLD_PX * options.axisPerPx(),
+      grid: options.gridStep(),
       row: start.target.kind === 'move' ? options.rowAt(event.clientY) : undefined,
     }, targets);
     last = result;

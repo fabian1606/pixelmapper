@@ -12,6 +12,8 @@
 import { computed } from 'vue';
 import type { EffectLayer, MotionKind, TextureKind } from '~/utils/effects/types';
 import { KIND_NAMES } from './timeline-geometry';
+import { axisPct } from './timeline-view';
+import type { TimelineView } from './timeline-view';
 import { CircleDashed, Grid3x3, MoveRight, RotateCw, Sparkles, Waves, Zap } from 'lucide-vue-next';
 
 /** Which part of a block was pressed. */
@@ -27,8 +29,8 @@ const props = defineProps<{
   /** Full (unclipped) axis span, so ramps and curves keep their shape when cut. */
   fullStart: number;
   fullEnd: number;
-  /** Axis length. */
-  total: number;
+  /** Visible window of the lane (zoom). */
+  view: TimelineView;
   top: number;
   height: number;
   /** Block of the active tab's group (blue, tall). */
@@ -71,13 +73,14 @@ const icon = computed(() => (props.kind ? KIND_ICONS[props.kind] : null));
 const name = computed(() => (props.kind ? KIND_NAMES[props.kind] : props.label ?? ''));
 
 /**
- * Box placement (percentages of the lane). Inactive bars get a transparent
+ * Box placement (percentages of the visible window; the lane clips what
+ * lies outside when zoomed in). Inactive bars get a transparent
  * 2 px border above and below (background clipped to the padding box), so
  * the 12 px bar has a 16 px hit area (approved T-A).
  */
 const boxStyle = computed(() => ({
-  left: `${(props.start / props.total) * 100}%`,
-  width: `${((props.end - props.start) / props.total) * 100}%`,
+  left: `${axisPct(props.view, props.start)}%`,
+  width: `${axisPct(props.view, props.end) - axisPct(props.view, props.start)}%`,
   top: `${props.active ? props.top : props.top - 2}px`,
   height: `${props.height}px`,
 }));

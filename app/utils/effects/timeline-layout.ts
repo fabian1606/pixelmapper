@@ -28,7 +28,7 @@ import { compactRowMap, rowOf } from './element-rows';
 import { chaserSection, chaserStepLengths, cycleFor, effectSections, speedUnit, stepStarts, timingSection } from './timing';
 import type { LayerSection, TimeUnit } from './timing';
 import { convertLength, speedLengthIn, unitFactor } from './timeline-units';
-import { DEFAULT_LAYER_BEATS } from './defaults';
+import { createEffect, DEFAULT_LAYER_BEATS } from './defaults';
 import type { Effect, EffectLayer, MotionKind, Playback, TextureKind } from './types';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -93,7 +93,7 @@ export interface TimelineLayer {
   active: boolean;
   /** Content beyond the default (≥ 2 playing steps, ≥ 1 segment / texture). */
   hasContent: boolean;
-  /** Group shown: content or active tab. */
+  /** Group shown: content, active tab, or any steps. */
   visible: boolean;
   /** Own unit and whether it differs from the axis unit. */
   unit: TimeUnit;
@@ -140,19 +140,27 @@ interface LayerFacts {
   offset: number;
   playback: Playback;
   hasContent: boolean;
+  /**
+   * Static steps (one step, or not playing): a constant value, so the layer
+   * has no length of its own and is drawn over the whole axis without
+   * repetitions. `length` is 0 so it never sets the axis length.
+   */
+  fill?: boolean;
 }
 
 /** Facts of all three layers (steps missing → empty beat layer). */
 function layerFacts(input: TimelineInput): LayerFacts[] {
   const { effect, steps } = input;
+  const stepsPlay = steps ? chaserSection(steps) !== null : false;
   const stepsFacts: LayerFacts = steps
     ? {
         layer: 'steps',
         unit: speedUnit(steps.stepDuration),
-        length: stepStarts(chaserStepLengths(steps)).total,
-        offset: steps.stepDuration.mode === 'beat' ? steps.stepDuration.beatOffset || 0 : 0,
-        playback: steps.playback ?? 'loop',
-        hasContent: chaserSection(steps) !== null,
+        length: stepsPlay ? stepStarts(chaserStepLengths(steps)).total : 0,
+        offset: stepsPlay && steps.stepDuration.mode === 'beat' ? steps.stepDuration.beatOffset || 0 : 0,
+        playback: stepsPlay ? steps.playback ?? 'loop' : 'loop',
+        hasContent: stepsPlay,
+        fill: !stepsPlay,
       }
     : { layer: 'steps', unit: 'beat', length: 0, offset: 0, playback: 'loop', hasContent: false };
   const fromTiming = (layer: 'motion' | 'texture'): LayerFacts => {
@@ -343,9 +351,11 @@ export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
     const foreign = f.unit !== unit;
     const factor = unitFactor(f.unit, unit, bpm);
     const cycle = cycleFor(sections, f.unit);
+    // Static steps span the whole axis once (no repetitions).
+    const length = f.fill ? total / factor : f.length;
     // Layers without content take no part in the cycle; they repeat on their own.
-    const period = f.hasContent ? Math.max(cycle, f.length) : f.length;
-    const passes = layerPasses(f.length, period, f.offset, f.playback, factor, total, foreign);
+    const period = f.hasContent ? Math.max(cycle, length) : length;
+    const passes = layerPasses(length, period, f.offset, f.playback, factor, total, foreign);
     const original = passes.find(p => !p.ghost && p.kind === 'pass' && !p.clipStart);
     const gapEnd = original ? original.start : 0;
     const blocks = f.layer === 'steps'
@@ -355,11 +365,12 @@ export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
       layer: f.layer,
       active: f.layer === activeLayer,
       hasContent: f.hasContent,
-      visible: f.hasContent || f.layer === activeLayer,
+      // Steps always show once the channels have any (a single step too).
+      visible: f.hasContent || f.layer === activeLayer || (f.layer === 'steps' && blocks.length > 0),
       unit: f.unit,
       foreignUnit: foreign,
       playback: f.playback,
-      length: f.length,
+      length,
       cycle,
       period,
       offset: f.offset,
@@ -374,6 +385,17 @@ export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
   return { unit, total, bpm, activeLayer, layers };
 }
 
+/**
+ * Length a single (static) step stands for, in the chaser's unit: the
+ * timeline length with the steps tab active. Adding a second step splits it
+ * (`splitSingleStep`), so the steps fill the timeline like the one step did.
+ */
+export function singleStepSpan(effect: Effect | null, steps: ChannelChaserConfig, bpm: number): number {
+  // No effect yet: empty motion/texture (the default section length).
+  const shown = effect ?? createEffect('color', [], 'blank');
+  return timelineLayer(computeTimelineLayout({ effect: shown, steps, activeLayer: 'steps', bpm }), 'steps').length;
+}
+
 /** The group of one layer in a layout. */
 export function timelineLayer(layout: TimelineLayout, layer: EffectLayer): TimelineLayer {
   return layout.layers.find(l => l.layer === layer)!;
@@ -385,7 +407,7 @@ export function axisPlayhead(layout: Pick<TimelineLayout, 'unit' | 'total'>, bea
   return mod(layout.unit === 'time' ? timeMs : beatTime, layout.total);
 }
 
-export { rulerTicks, formatBarBeat, formatSeconds, formatPosition } from './timeline-units';
+export { rulerStep, rulerTicks, formatBarBeat, formatSeconds, formatPosition } from './timeline-units';
 export type { RulerTick } from './timeline-units';
 export { snap, snapTargets } from './timeline-snap';
 export type { SnapResult, SnapTarget } from './timeline-snap';

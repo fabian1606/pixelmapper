@@ -3,7 +3,8 @@
  *
  * A drag is computed from its start snapshot on every pointer move: the
  * pointer's axis delta is applied to the dragged edge(s) as they were drawn
- * at the start, snapped (1/16-beat grid + element edges, Alt disables) and
+ * at the start, snapped (ruler grid + element edges; the header toggle
+ * switches snapping, Alt inverts it for one drag) and
  * converted back to layer progress through the original pass the drag began
  * on. The result is an edit of the effect (motion/texture) or a chaser patch
  * factory (steps); the caller previews it and commits it once on release
@@ -53,10 +54,12 @@ export interface DragStart {
 export interface DragFrame {
   /** Pointer axis position (unclamped). */
   axis: number;
-  /** Alt held: no snapping (rule 27). */
-  altKey: boolean;
-  /** Snap distance in axis units. */
+  /** Snapping on (header toggle, inverted while Alt is held). */
+  snap: boolean;
+  /** Snap distance to element edges in axis units. */
   threshold: number;
+  /** Grid step in axis units (the visible ruler ticks); 0 = no grid. */
+  grid: number;
   /** Display row under the pointer (moves only). */
   row?: number;
 }
@@ -99,18 +102,23 @@ function minProgress(layout: TimelineLayout, group: TimelineLayer): number | und
   return gridStep(group.unit, layout.bpm) / group.length;
 }
 
+/** Rounds an axis position to the nearest grid line (grid lines start at 0). */
+function quantize(value: number, grid: number): number {
+  return grid > 0 ? Math.round(value / grid) * grid : value;
+}
+
 /**
  * Snaps an axis position; returns the value and the guide (element targets
- * only). Element edges within the threshold win over the 1/16-beat grid:
- * the grid is finer than the threshold at normal zoom, so a plain
- * nearest-target search would almost never land on an element edge.
+ * only). Element edges within the threshold are magnetic and win; otherwise
+ * the value locks onto the grid (always, not only near a line), so a drag
+ * moves in whole ticks like in a DAW. Snapping off = the raw value.
  */
 function snapAxis(value: number, targets: readonly SnapTarget[], frame: DragFrame): { value: number; guide: number | null } {
+  if (!frame.snap) return { value, guide: null };
   const elements = targets.filter(t => t.kind === 'element');
-  const onElement = snap(value, elements, frame.threshold, frame.altKey);
+  const onElement = snap(value, elements, frame.threshold);
   if (onElement.target) return { value: onElement.value, guide: onElement.value };
-  const grid = targets.filter(t => t.kind === 'grid');
-  return { value: snap(value, grid, frame.threshold, frame.altKey).value, guide: null };
+  return { value: quantize(value, frame.grid), guide: null };
 }
 
 // ── Drag ─────────────────────────────────────────────────────────────────────
@@ -134,23 +142,17 @@ export function computeDrag(start: DragStart, frame: DragFrame, targets: readonl
       const minLength = minProgress(layout, group);
       return { edit: base => resizeElement(base, target.layer, target.id, target.edge, value, { minLength }), guide: s.guide };
     }
-    // Move: snap whichever edge lands on a target; an element edge beats the
-    // grid (it is what the user aims at), then the closer one wins.
+    // Move: an edge on an element edge wins (it is what the user aims at;
+    // the closer one if both); otherwise the start edge locks onto the grid.
     const a0 = progressToAxis(pass, el.start) + delta;
     const a1 = progressToAxis(pass, el.end) + delta;
     const sa = snapAxis(a0, targets, frame);
     const sb = snapAxis(a1, targets, frame);
-    const da = Math.abs(sa.value - a0);
-    const db = Math.abs(sb.value - a1);
     const elementA = sa.guide !== null;
     const elementB = sb.guide !== null;
-    const useEnd = sb.value !== a1 && (
-      sa.value === a0
-      || (elementB && !elementA)
-      || (elementA === elementB && db < da)
-    );
+    const useEnd = elementB && (!elementA || Math.abs(sb.value - a1) < Math.abs(sa.value - a0));
     const shift = useEnd ? sb.value - a1 : sa.value - a0;
-    const guide = useEnd ? sb.guide : sa.value !== a0 ? sa.guide : null;
+    const guide = useEnd ? sb.guide : sa.guide;
     const to = axisToProgress(pass, a0 + shift);
     const row = frame.row;
     return { edit: base => moveElement(base, target.layer, target.id, to, { row }), guide };

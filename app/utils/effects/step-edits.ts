@@ -134,6 +134,36 @@ export function insertStepAt(
 }
 
 /**
+ * Adds a second step to a single (static) step. A single step is a constant
+ * value over the whole timeline, so it has no length of its own: the two
+ * steps share `fullLength` (the timeline length in the chaser's unit), split
+ * at `position` (default: the middle). Equal halves store one step length;
+ * otherwise both lengths are explicit. The new step copies the value.
+ */
+export function splitSingleStep(
+  chaser: ChaserIn & Pick<ChannelChaserConfig, 'stepValues'>,
+  fullLength: number,
+  position = fullLength / 2,
+  minLength = minStepLength(chaser),
+): ChaserPatch {
+  if (!(fullLength > 0)) return {};
+  const min = Math.min(minLength, fullLength / 2);
+  const left = Math.min(fullLength - min, Math.max(min, position));
+  const half = fullLength / 2;
+  const key = chaser.stepDuration.mode === 'time' ? 'timeMs' : 'beatValue';
+  const stepDuration = { ...chaser.stepDuration, [key]: half };
+  const value = paddedValues(chaser.stepValues, 1)[0]!;
+  return {
+    stepDuration,
+    stepLengths: Math.abs(left - half) < EPS ? undefined : [left, fullLength - left],
+    stepValues: [value, value],
+    stepsCount: 2,
+    activeEditStep: 1,
+    isPlaying: true,
+  };
+}
+
+/**
  * Deletes step `index` (rule 29). The last remaining step cannot be
  * deleted: returns null. Later steps move up; the edited step follows the
  * same rule as the panel's delete.
