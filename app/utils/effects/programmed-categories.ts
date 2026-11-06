@@ -1,8 +1,9 @@
 /**
- * Which channel categories of a fixture set are programmed — changed from
+ * Which channels and channel categories are programmed — changed from
  * their defaults. Shared by the properties panel (its reset / modified
- * marks) and the effect timeline ("all channels" hides untouched
- * categories).
+ * marks), the effect timeline ("all channels" hides untouched categories)
+ * and the presets (only programmed channels are captured,
+ * `preset-diff.ts`).
  *
  * A category counts as programmed for the fixtures when any of their
  * channels in it plays, has more than one step or a step value off the
@@ -15,8 +16,11 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 import { isEffectEmpty } from './defaults';
 import type { Effect } from './types';
 
-/** Whether a channel's steps differ from the default (playing, several steps or another value). */
-function channelProgrammed(channel: Fixture['channels'][number]): boolean {
+/**
+ * Whether a channel is programmed: it plays, has several steps or a step
+ * value off its default (no default = 0).
+ */
+export function isChannelProgrammed(channel: Fixture['channels'][number]): boolean {
   const cfg = channel.chaserConfig;
   return cfg.isPlaying || cfg.stepsCount > 1 || cfg.stepValues.some(v => v !== (channel.defaultValue ?? 0));
 }
@@ -36,7 +40,7 @@ export function programmedCategories(fixtures: readonly Fixture[], effects: read
   const ids = new Set(fixtures.map(f => f.id));
   for (const fixture of fixtures) {
     for (const channel of fixture.channels) {
-      if (channelProgrammed(channel)) for (const cat of channelCategories(channel)) out.add(cat);
+      if (isChannelProgrammed(channel)) for (const cat of channelCategories(channel)) out.add(cat);
     }
   }
   for (const effect of effects) {

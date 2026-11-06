@@ -4,7 +4,6 @@ import type {
   PresetChannelSnapshot,
 } from '~/utils/engine/preset-types';
 import { cloneModifier } from '~/utils/engine/modifiers';
-import type { Channel } from '~/utils/engine/core/channel';
 
 // ─── Channel category sets ────────────────────────────────────────────────────
 
@@ -38,11 +37,8 @@ export function getCategoryType(channelType: ChannelType): PresetCategoryType {
   return 'other';
 }
 
-/** Returns true if a channel has been actively programmed from its default. */
-export function isChannelProgrammed(ch: Channel): boolean {
-  if (ch.chaserConfig.isPlaying || ch.chaserConfig.stepsCount > 1) return true;
-  return ch.chaserConfig.stepValues.some((v) => v !== ch.defaultValue);
-}
+/** Whether a channel is programmed — the shared rule of panel, timeline and presets. */
+export { isChannelProgrammed } from '~/utils/effects/programmed-categories';
 
 // ─── Fingerprinting ───────────────────────────────────────────────────────────
 
