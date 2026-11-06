@@ -2,16 +2,17 @@
  * Stage model of the `screenshot` layout view (WP-K): plain geometry of
  * every fixture in normalized world space (0–1, x right, y down), derived
  * from the same functions the layout packet and the 2D canvas use
- * (`headSamples` / `beamWorldPx`, `kindToWorld`, footprint 18 px ×
- * `fixtureSize` rotated clockwise by `rotation`).
+ * (`headSamples` / `beamWorld3`, `fixtureLocalToWorld3`, footprint 18 px ×
+ * `fixtureSize` oriented by `rotation` / `tiltX` / `rollZ`). The view is the
+ * top view: x/y are the floor projection of the true 3D positions.
  *
  * Pure apart from reading the passed fixtures, so tests can build it from
  * hand-made `Fixture` instances.
  */
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { resolvePhotometricColor } from '~/utils/engine/core/photometry';
-import { FIXTURE_RADIUS, WORLD_HEIGHT, WORLD_WIDTH } from '~/utils/engine/constants';
-import { kindToWorld } from '~/utils/kinds/kind-host';
+import { FIXTURE_RADIUS } from '~/utils/engine/constants';
+import { fixtureLocalToWorld3 } from '~/utils/geometry/fixture-world-3d';
 import { headSamples } from '~/utils/observability/targets';
 
 // ── Types ───────────────────────────────────────
@@ -22,8 +23,10 @@ export interface StagePoint {
   y: number;
 }
 
-/** One head / pixel. */
+/** One head / pixel (x/y = top view of its true 3D position). */
 export interface StageHead extends StagePoint {
+  /** Height above the floor (normalized like `positionZ`; tilt / roll applied). */
+  z: number;
   /** Current output color, or null when unknown (drawn neutral). */
   color: [number, number, number] | null;
 }
@@ -71,10 +74,11 @@ export function fixtureOutline(f: Fixture): StagePoint[] {
   const local = bounds
     ? [{ x: bounds.x, y: bounds.y }, { x: bounds.x + bounds.w, y: bounds.y }, { x: bounds.x + bounds.w, y: bounds.y + bounds.h }, { x: bounds.x, y: bounds.y + bounds.h }]
     : localOutline(f);
-  // kindToWorld = origin + offset rotated clockwise (same as the canvas transform).
+  // Top view of the footprint's true 3D corners (yaw, tilt and roll in the
+  // fixture frame), so a tilted bar shrinks to its floor projection.
   return local.map((p) => {
-    const w = kindToWorld(f, p);
-    return { x: w.x / WORLD_WIDTH, y: w.y / WORLD_HEIGHT };
+    const w = fixtureLocalToWorld3(f, p);
+    return { x: w.x, y: w.y };
   });
 }
 
@@ -95,6 +99,7 @@ export function buildStageModel(fixtures: readonly Fixture[], dmx: Uint8Array | 
     const heads = headSamples([f], [f], () => []).map(h => ({
       x: h.x,
       y: h.y,
+      z: h.z,
       color: dmx ? resolvePhotometricColor(f.getPhotometry(headBeamId(f, h.head)), dmx) : null,
     }));
     return {

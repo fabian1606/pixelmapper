@@ -38,6 +38,10 @@ export interface FixtureInfo {
   z: number;
   /** Yaw in degrees (0–360). */
   rotation: number;
+  /** Tilt in degrees about the fixture's own local x axis (fixture frame, R = Ryaw·Rtilt·Rroll). */
+  tiltX: number;
+  /** Roll in degrees about the fixture's own local y axis (fixture frame; 90° stands an x-bar upright). */
+  rollZ: number;
   /** Number of heads / pixels (beams); 1 for single-head fixtures. */
   heads: number;
   /** Signatures modifiers can target on this fixture. */
@@ -139,6 +143,8 @@ export function fixtureInfo(f: Fixture): FixtureInfo {
     y: f.fixturePosition.y,
     z: f.positionZ ?? 0,
     rotation: f.rotation,
+    tiltX: f.tiltX || 0,
+    rollZ: f.rollZ || 0,
     heads: Math.max(1, f.beams?.length ?? 0),
     signatures: fixtureSignatures(f),
     channelTypes: [...new Set(f.channels.filter(c => !c.isFine).map(c => c.type))],

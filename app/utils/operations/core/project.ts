@@ -20,6 +20,8 @@ const DigestFixtureSchema = z.object({
   y: z.number(),
   z: z.number(),
   rotation: z.number().describe('Yaw in degrees, clockwise on the 2D canvas.'),
+  tiltX: z.number().optional().describe('Tilt in degrees (fixture frame); only present when non-zero.'),
+  rollZ: z.number().optional().describe('Roll in degrees (fixture frame); only present when non-zero.'),
   orientation: OrientationSchema.optional(),
   heads: z.number(),
   signatures: z.array(SignatureSchema),
@@ -35,7 +37,7 @@ export const projectDigest = defineCoreOperation({
   kind: 'query',
   description: [
     'Compact overview of the project: BPM, fixtures, groups, the modifier stack and live pages. Start every task with it.',
-    'Fixtures: id, name, kind (generated fixture kind, if any), x/y/z in normalized world space 0–1 (x left→right, y top→bottom on the 2D canvas, same space as plugin Sample.x/y; z = height above the floor normalized like x/y; rounded to 3 decimals), rotation (degrees), orientation (multi-head fixtures: runs "left→right" | "top→bottom" | …, axis { dx, dy }, firstHead / lastHead world x/y), heads (pixel/beam count), signatures (rgb = color, panTilt = moving head, scalar = any channel), groupIds.',
+    'Fixtures: id, name, kind (generated fixture kind, if any), x/y/z in normalized world space 0–1 (x left→right, y top→bottom on the 2D canvas, same space as plugin Sample.x/y; z = height above the floor normalized like x/y; rounded to 3 decimals), rotation (degrees), tiltX / rollZ (degrees, only when non-zero), orientation (multi-head fixtures: runs "left→right" | "top→bottom" | … | "bottom→top (vertical)" | "top→bottom (vertical)", axis { dx, dy, dz }, firstHead / lastHead true 3D world x/y/z), heads (pixel/beam count), signatures (rgb = color, panTilt = moving head, scalar = any channel), groupIds.',
     ROTATION_CONVENTION,
     'To see the layout instead of reading coordinates, call the `screenshot` tool (if available).',
     'Modifiers: id, plugin alias/name, signature, number of targeted fixtures (null = all), strength, blend. Use modifiers.list / fixtures.get / live.listPages for details.',
@@ -61,7 +63,10 @@ export const projectDigest = defineCoreOperation({
   run(ctx) {
     const fixtures = ctx.read.fixtures().map(f => ({
       id: f.id, name: f.name, kind: f.kind, x: r3(f.x), y: r3(f.y), z: r3(f.z),
-      rotation: r3(f.rotation), ...orientationField(f.id),
+      rotation: r3(f.rotation),
+      // Tilt / roll only when set, so the digest stays compact for flat rigs.
+      ...(f.tiltX ? { tiltX: r3(f.tiltX) } : {}), ...(f.rollZ ? { rollZ: r3(f.rollZ) } : {}),
+      ...orientationField(f.id),
       heads: f.heads, signatures: f.signatures, groupIds: f.groupIds,
     }));
     const modifiers = ctx.read.modifiers().map((m) => {
