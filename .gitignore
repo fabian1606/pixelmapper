@@ -53,3 +53,6 @@ src-tauri/resources/firmware/firmware-meta.json
 
 # Supabase CLI link state
 supabase/.temp/
+
+# Claude Code agent worktrees (local working copies, never tracked)
+.claude/worktrees/
