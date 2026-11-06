@@ -189,7 +189,7 @@ for each effect:
     [repeat: u16]                        // ≥ 1
     [easing: u8]                         // 0 linear, 1 ease-in, 2 ease-out, 3 ease-in-out
     [strength: f32]                      // 0–1
-    [pattern_order: u8][pattern_fold: u8]    // 0 drawn, 1 patch, 3 random; fold n = every n-th, 0 = pairs / halves (informational)
+    [pattern_order: u8][pattern_fold: u8]    // 0 drawn, 1 patch; fold n = every n-th, 0 = pairs / halves / random (informational)
     [rank_count: u16 LE]                 // v2: distinct folded ranks (s = rank / rank_count)
     [rank_entries: u16 LE]               // pattern only: ranks resolved + folded in TS (effects/pattern.ts)
     ([fixture_index: u16 LE][head: u16 LE][rank: u16 LE]) × rank_entries

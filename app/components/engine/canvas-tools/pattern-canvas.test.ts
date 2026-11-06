@@ -5,7 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { cellFromHandle, cellHandlePoint, cellSize, MIN_CELL, shapeCell } from '~/utils/effects/pattern-shapes';
-import { MANY_HEADS, MAX_GRID_LINES, MAX_HEAD_DIGITS, nearestHead, patternBadges, screenHeads, spaceGridView } from './pattern-canvas';
+import { createMotionSegment } from '~/utils/effects/defaults';
+import { MANY_HEADS, MAX_GRID_LINES, MAX_HEAD_DIGITS, moveLinePatch, nearestHead, patternBadges, screenHeads, spaceGridView } from './pattern-canvas';
 
 /** Identity projection scaled to px (1 unit = 1000 px). */
 const project = (p: { x: number; y: number }) => ({ x: p.x * 1000, y: p.y * 1000 });
@@ -49,10 +50,23 @@ describe('space grid', () => {
     expect(v.steps.length).toBeLessThanOrEqual(MAX_GRID_LINES * 2 + 1);
   });
 
-  it('sectors have rays and no cell handle', () => {
-    const v = spaceGridView({ ...space, shape: 'sectors' }, project, 1000, { width: 800, height: 600 });
+  it('the move handle sits in the middle and shifts line and grid, keeping cell and shape', () => {
+    const v = spaceGridView(space, project, 1000, { width: 800, height: 600 });
+    expect(v.move.x).toBeCloseTo(300);
+    const seg = createMotionSegment('pattern', { id: 's', pattern: { unit: 'space', shape: 'rings', cell: 0.05, order: 'drawn', fold: 2, line: space } });
+    const patch = moveLinePatch(seg, space, { x: 0.3, y: 0.1 }, { x: 0.4, y: 0.3 });
+    expect(patch.pattern).toMatchObject({ unit: 'space', shape: 'rings', cell: 0.05 });
+    expect(patch.pattern!.line!.from.x).toBeCloseTo(0.2);
+    expect(patch.pattern!.line!.from.y).toBeCloseTo(0.3);
+    expect(patch.pattern!.line!.to.x).toBeCloseTo(0.6);
+    expect(patch.origin).toEqual(patch.pattern!.line!.from);
+  });
+
+  it('sectors have one ray per sector and no cell handle', () => {
+    const v = spaceGridView({ ...space, shape: 'sectors', sectors: 6 }, project, 1000, { width: 800, height: 600 });
     expect(v.handle).toBeNull();
     expect(v.steps).toEqual([]);
+    expect(v.sectorAngles).toEqual([0, 60, 120, 180, 240, 300]);
   });
 
   it('cell size follows the handle along the line, with a minimum', () => {

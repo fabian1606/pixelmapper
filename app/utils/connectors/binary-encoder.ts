@@ -366,8 +366,8 @@ export const NOISE_PARAMS: readonly { key: string; default: number }[] = [
 const MOTION_KIND_ID: Record<MotionSegment['kind'], number> = { travel: 0, expand: 1, rotate: 2, pattern: 3 };
 const FRONT_ID: Record<MotionSegment['front'], number> = { band: 0, ring: 1, spot: 2 };
 const EASING_ID: Record<MotionSegment['easing'], number> = { 'linear': 0, 'ease-in': 1, 'ease-out': 2, 'ease-in-out': 3 };
-const PATTERN_ORDER_ID: Record<string, number> = { drawn: 0, patch: 1, random: 3 };
-/** Wire fold (informational): n for every n-th, 0 for pairs and halves. */
+const PATTERN_ORDER_ID: Record<string, number> = { drawn: 0, patch: 1 };
+/** Wire fold (informational): n for every n-th, 0 for pairs, halves and random. */
 const patternFoldId = (fold: unknown) => (typeof fold === 'number' ? Math.max(1, Math.min(255, Math.round(fold))) : 0);
 /** Head of a packet 0x17 v3 rank entry that ranks every head of the fixture. */
 export const ALL_HEADS = 0xffff;

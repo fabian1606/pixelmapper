@@ -8,8 +8,17 @@ import type { PatternShape, Vec2 } from './types';
 
 /** Shape of a pattern without one. */
 export const DEFAULT_SHAPE: PatternShape = 'checker';
-/** Sectors of the `sectors` shape. */
+/** Sectors of the `sectors` shape without a count. */
 export const SECTOR_COUNT = 8;
+/** Range of the sector count ("Sectors" fader). */
+export const MIN_SECTORS = 2;
+export const MAX_SECTORS = 32;
+
+/** Sector count of a pattern (whole number in MIN_SECTORS … MAX_SECTORS, default SECTOR_COUNT). */
+export function sectorCount(sectors: number | undefined): number {
+  if (typeof sectors !== 'number' || !Number.isFinite(sectors)) return SECTOR_COUNT;
+  return Math.min(MAX_SECTORS, Math.max(MIN_SECTORS, Math.round(sectors)));
+}
 /** Smallest cell (normalized world units). */
 export const MIN_CELL = 0.002;
 
@@ -44,9 +53,9 @@ export function cellFromHandle(from: Vec2, to: Vec2, p: Vec2): number {
 
 /**
  * Raw cell index of `p` (any integer; equal = same cell). `s` runs along
- * the line, `q` across it, both in cells.
+ * the line, `q` across it, both in cells; `sectors` = sector count.
  */
-export function shapeCell(shape: PatternShape, p: Vec2, from: Vec2, to: Vec2, cell: number): number {
+export function shapeCell(shape: PatternShape, p: Vec2, from: Vec2, to: Vec2, cell: number, sectors = SECTOR_COUNT): number {
   const { ux, uy } = lineAxis(from, to);
   const px = p.x - from.x;
   const py = p.y - from.y;
@@ -59,7 +68,8 @@ export function shapeCell(shape: PatternShape, p: Vec2, from: Vec2, to: Vec2, ce
     case 'sectors': {
       let a = Math.atan2(q, s);
       if (a < 0) a += 2 * Math.PI;
-      return Math.min(SECTOR_COUNT - 1, Math.floor(a / (2 * Math.PI / SECTOR_COUNT)));
+      const n = sectorCount(sectors);
+      return Math.min(n - 1, Math.floor(a / (2 * Math.PI / n)));
     }
     default: return Math.floor(s) + Math.floor(q);
   }

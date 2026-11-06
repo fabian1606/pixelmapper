@@ -1,6 +1,6 @@
 /**
  * Phase 5 panel (plan §4.6): Motion PT-A (Pattern kind, ORDER group with
- * Reassign/Done and Every, Order source under More, Random reshuffles, no
+ * Reassign/Done and the fold (Random reshuffles, Lit at once), Order source under More, no
  * Front control), Texture X-A / A-A (Sparkle and Strobe groups, strobe rate
  * in Hz in time mode, anchor options, "In an area" creates the area, More
  * opens by itself, empty-state text, a first texture adopts the longest
@@ -21,6 +21,9 @@ import PanelSelectRow from './PanelSelectRow.vue';
 // ── Fake active effect (the panel's only data/edit seam) ─────────────────────
 
 const fake = vi.hoisted(() => ({ state: null as unknown as { effect: { value: Effect | null } } }));
+
+// Sidebar pattern groups come from the engine store (a worker); none here.
+vi.mock('~/components/engine/canvas-tools/use-pattern-groups', () => ({ usePatternGroups: () => computed(() => []) }));
 
 vi.mock('~/composables/effects/use-active-effect', () => ({
   useActiveEffect: () => {
@@ -108,20 +111,28 @@ describe('MotionTab · Pattern (PT-A)', () => {
     expect(pattern.order).toBe('drawn');
   });
 
-  it('Fold and the Order source (Random again reshuffles) edit the pattern', async () => {
+  it('Fold (Random again reshuffles, Lit at once) and the Order source edit the pattern', async () => {
     show(patternEffect(), 'motion', 'p');
     const w = mount(MotionTab);
+    const pattern = () => fake.state.effect.value!.motion.items[0]!.pattern!;
     row(w, 'Fold')!.vm.$emit('update', '3');
-    expect(fake.state.effect.value!.motion.items[0]!.pattern!.fold).toBe(3);
+    expect(pattern().fold).toBe(3);
     row(w, 'Fold')!.vm.$emit('update', 'pairs');
-    expect(fake.state.effect.value!.motion.items[0]!.pattern!.fold).toBe('pairs');
-    await w.find('[data-more]').trigger('click');
-    row(w, 'Order')!.vm.$emit('update', 'random');
-    const seed = fake.state.effect.value!.motion.items[0]!.pattern!.seed;
-    expect(fake.state.effect.value!.motion.items[0]!.pattern!.order).toBe('random');
+    expect(pattern().fold).toBe('pairs');
+    expect(w.find('[data-lit-at-once]').exists()).toBe(false);
+    row(w, 'Fold')!.vm.$emit('update', 'random');
+    await w.vm.$nextTick();
+    const seed = pattern().seed;
+    expect(pattern().fold).toBe('random');
+    expect(w.find('[data-lit-at-once]').exists()).toBe(true);
+    expect(w.find('[data-reassign]').attributes('disabled')).toBeDefined();
     vi.spyOn(Math, 'random').mockReturnValue(0.123);
-    row(w, 'Order')!.vm.$emit('update', 'random');
-    expect(fake.state.effect.value!.motion.items[0]!.pattern!.seed).not.toBe(seed);
+    row(w, 'Fold')!.vm.$emit('update', 'random');
+    expect(pattern().seed).not.toBe(seed);
+    await w.find('[data-more]').trigger('click');
+    expect(row(w, 'Order')!.props('options').map((o: { value: string }) => o.value)).toEqual(['drawn', 'patch']);
+    row(w, 'Order')!.vm.$emit('update', 'patch');
+    expect(pattern().order).toBe('patch');
   });
 
   it('a travel segment shows no ORDER group and no Order source', async () => {

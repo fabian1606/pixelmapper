@@ -64,6 +64,7 @@ import { useEffectPanelActions } from '~/components/engine/effect-panel/use-effe
 import { usePatternGroups } from './use-pattern-groups';
 import { usePatternCanvas } from './use-pattern-canvas';
 import PatternCanvasExtras from './PatternCanvasExtras.vue';
+import { moveLinePatch } from './pattern-canvas';
 import GradientGlyph from './GradientGlyph.vue';
 import AreaGlyph from './AreaGlyph.vue';
 
@@ -246,6 +247,8 @@ const pattern = usePatternCanvas({
   viewport: () => ({ width: props.editorWidth, height: props.editorHeight }),
   trackCamera,
   hitTestFixture: props.hitTestFixture,
+  // Dragging the selected pattern's line, cell or move handle shows every head digit.
+  editing: () => drag.value?.type === 'handle' && drag.value.id === selectedPattern.value?.id,
 });
 const { badges, ghosts: patternGhosts, grid: patternGrid, reassignHint, hint: repeatHint } = pattern;
 
@@ -343,8 +346,11 @@ function onAreaBodyDown(e: MouseEvent, id: string) {
 interface HandleDrag {
   type: 'handle';
   id: string;
-  /** `width` = spot width (FR-C), `cell` = space cell size (SH-A). */
-  role: HandleRole | 'width' | 'cell';
+  /** `width` = spot width (FR-C), `cell` = space cell size, `move` = shift the space line (SH-A). */
+  role: HandleRole | 'width' | 'cell' | 'move';
+  /** `move`: pointer and line at drag start (normalized world). */
+  grab?: Vec2;
+  line?: { from: Vec2; to: Vec2 };
 }
 
 /** A running gradient line-end or stop drag. */
@@ -410,6 +416,15 @@ function onHandleDown(e: MouseEvent, id: string, role: HandleRole | 'width' | 'c
   startDrag(e, { type: 'handle', id, role });
 }
 
+/** Starts moving the selected space pattern's line and grid (keeps direction and cell). */
+function onPatternMoveDown(e: MouseEvent) {
+  const seg = selectedPattern.value;
+  if (!seg) return;
+  const p = viewportPoint(e);
+  const line = seg.pattern?.line ?? { from: seg.origin, to: seg.target ?? seg.origin };
+  startDrag(e, { type: 'handle', id: seg.id, role: 'move', grab: unproject(p.x, p.y), line });
+}
+
 /** Starts dragging a gradient line end (and selects its stop). */
 function onGradientEndDown(e: MouseEvent, end: 'from' | 'to', stopIndex: number | null) {
   if (stepIndex.value === null) return;
@@ -473,7 +488,8 @@ function onWindowMove(e: MouseEvent) {
       const effect0 = active.effect.value!;
       const patch = d.role === 'width'
         ? widthDragPatch(seg, world, rig.value)
-        : d.role === 'cell' ? pattern.cellPatch(effect0, seg, world) : handleDragPatch(seg, d.role, world);
+        : d.role === 'cell' ? pattern.cellPatch(effect0, seg, world)
+          : d.role === 'move' ? moveLinePatch(seg, d.line!, d.grab!, world) : handleDragPatch(seg, d.role, world);
       // A moved pattern line end re-detects "inside one fixture" live (S-A).
       const lineEnd = d.role === 'lineFrom' || d.role === 'lineTo';
       preview((effect) => {
@@ -518,7 +534,10 @@ function onWindowUp() {
   switch (d.type) {
     case 'handle': {
       if (d.role === 'lineFrom' || d.role === 'lineTo') flashRepeatChange(d.id);
-      commitPreview(d.role === 'width' ? 'Change Spot Width' : d.role === 'cell' ? 'Change Cell Size' : handleDragLabel(d.role));
+      const label = d.role === 'width' ? 'Change Spot Width'
+        : d.role === 'cell' ? 'Change Cell Size'
+          : d.role === 'move' ? 'Move Pattern' : handleDragLabel(d.role);
+      commitPreview(label);
       return;
     }
     case 'area':
@@ -713,6 +732,8 @@ onBeforeUnmount(() => {
     class="absolute inset-0"
     :class="[ownsPointer ? 'pointer-events-auto' : 'pointer-events-none', crosshair ? 'cursor-crosshair' : '']"
     @mousedown="onLayerDown"
+    @mousemove="ev => pattern.hoverAt(viewportPoint(ev))"
+    @mouseleave="pattern.hoverAt(null)"
   >
     <svg
       v-if="glyphs.length > 0 || draft || gradientView || areas.length > 0 || badges.items.length > 0 || patternGrid || patternGhosts.length > 0"
@@ -834,6 +855,7 @@ onBeforeUnmount(() => {
         :grid="patternGrid"
         :ghosts="patternGhosts"
         @cell-down="ev => selectedPattern && onHandleDown(ev, selectedPattern.id, 'cell')"
+        @move-down="onPatternMoveDown"
       />
 
       <!-- Pattern numbers (N-A): badges per fixture, digits on heads; Reassign numbers (yellow) -->

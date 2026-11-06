@@ -76,16 +76,18 @@ export type PatternShape = 'stripes' | 'checker' | 'rings' | 'diamonds' | 'secto
 /**
  * Where the order of a `pattern` segment comes from (approved UX PT-A):
  * `drawn` = projection on the drawn line (symmetry detected when the line
- * starts inside the rig), `patch` = fixture list / sidebar order,
- * `random` = seeded shuffle. Unused for `space` (the shape is the order).
+ * starts inside the rig), `patch` = fixture list / sidebar order. Unused
+ * for `space` (the shape is the order) and for the `random` fold.
  */
-export type PatternOrder = 'drawn' | 'patch' | 'random';
+export type PatternOrder = 'drawn' | 'patch';
 
 /**
  * Fold of the order (approved UX F-A): 1 = one by one, n = every n-th
- * (1-2-1-2 … for 2), `pairs` = 1-1-2-2, `halves` = first half / second half.
+ * (1-2-1-2 … for 2), `pairs` = 1-1-2-2, `halves` = first half / second half,
+ * `random` = seeded random steps of `MotionPattern.lit` units each
+ * (follow-up 2026-11-06: Random moved from the order source to the fold).
  */
-export type PatternFold = 1 | 2 | 3 | 4 | 'pairs' | 'halves';
+export type PatternFold = 1 | 2 | 3 | 4 | 'pairs' | 'halves' | 'random';
 
 /** Order of a `pattern` segment (see `app/utils/effects/pattern.ts`). */
 export interface MotionPattern {
@@ -96,6 +98,8 @@ export interface MotionPattern {
   shape?: PatternShape;
   /** `space` only: cell size in normalized world units; absent = a quarter of the line. */
   cell?: number;
+  /** `sectors` shape: number of sectors (absent = 8). */
+  sectors?: number;
   order: PatternOrder;
   fold: PatternFold;
   /** Drawn order line (normalized world); absent = the selection's main axis. */
@@ -106,7 +110,9 @@ export interface MotionPattern {
    * (units without one are placed by it).
    */
   ranks?: Record<string, number>;
-  /** Seed of the `random` order (choosing Random again draws a new one). */
+  /** `random` fold: units lit at once (absent = 1). */
+  lit?: number;
+  /** Seed of the `random` fold (choosing Random again draws a new one). */
   seed?: number;
 }
 

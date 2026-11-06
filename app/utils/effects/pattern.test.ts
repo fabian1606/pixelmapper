@@ -8,8 +8,9 @@ import { FixtureGroup } from '~/utils/engine/core/group';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { createEffect, createMotionSegment } from './defaults';
 import {
-  autoPatternRepeat, foldRanks, patternGhostLines, patternNumbers, patternRanks, setPatternCell, setPatternFold,
-  setPatternLine, setPatternOrder, setPatternRanks, setPatternShape, setPatternUnit, sidebarPatternGroups,
+  autoPatternRepeat, foldRanks, patternGhostLines, patternNumbers, patternRanks, patternUnitCount, setPatternCell,
+  setPatternFold, setPatternLine, setPatternLit, setPatternOrder, setPatternRanks, setPatternSectors, setPatternShape,
+  setPatternUnit, sidebarPatternGroups,
 } from './pattern';
 import type { PatternFixture } from './pattern';
 import type { MotionPattern } from './types';
@@ -64,12 +65,31 @@ describe('pattern order (fixture unit)', () => {
     expect(patternNumbers(effect, seg({ order: 'patch' }), shuffled)).toEqual({ f3: 1, f0: 2, f4: 3, f1: 4, f2: 5 });
   });
 
-  it('shuffles reproducibly with the seed', () => {
-    const a = patternNumbers(effect, seg({ order: 'random', seed: 7 }), fixtures);
-    expect(patternNumbers(effect, seg({ order: 'random', seed: 7 }), fixtures)).toEqual(a);
+  it('random fold: reproducible with the seed, one unit per step by default', () => {
+    const a = patternNumbers(effect, seg({ fold: 'random', seed: 7 }), fixtures);
+    expect(patternNumbers(effect, seg({ fold: 'random', seed: 7 }), fixtures)).toEqual(a);
     expect(Object.values(a).sort()).toEqual([1, 2, 3, 4, 5]);
-    const others = [1, 2, 3, 4, 5, 6].map(s => JSON.stringify(patternNumbers(effect, seg({ order: 'random', seed: s }), fixtures)));
+    const others = [1, 2, 3, 4, 5, 6].map(s => JSON.stringify(patternNumbers(effect, seg({ fold: 'random', seed: s }), fixtures)));
     expect(new Set(others).size).toBeGreaterThan(1);
+  });
+
+  it('random fold lights `lit` units per step', () => {
+    const { entries, rankCount } = patternRanks(effect, seg({ fold: 'random', seed: 3, lit: 2 }), fixtures);
+    expect(rankCount).toBe(3); // 5 fixtures, 2 at once → 2 + 2 + 1
+    const perStep = [0, 1, 2].map(r => entries.filter(e => e.rank === r).length).sort();
+    expect(perStep).toEqual([1, 2, 2]);
+  });
+
+  it('random fold draws each container on its own', () => {
+    const bars = [bar('A', 0.2, 0.5, 8), bar('B', 0.6, 0.5, 8)];
+    const fx = createEffect('intensity', ['A', 'B'], 'r');
+    const n = patternNumbers(fx, seg({ unit: 'head', repeat: 'container', fold: 'random', seed: 5 }), bars);
+    const a = [0, 1, 2, 3, 4, 5, 6, 7].map(i => n[`A#${i}`]);
+    const b = [0, 1, 2, 3, 4, 5, 6, 7].map(i => n[`B#${i}`]);
+    expect([...a].sort()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(a).not.toEqual(b);
+    expect(patternUnitCount(fx, seg({ unit: 'head', repeat: 'container' }), bars)).toBe(8);
+    expect(patternUnitCount(fx, seg({ unit: 'head' }), bars)).toBe(16);
   });
 
   it('lets Reassign ranks override the order source', () => {
@@ -214,6 +234,14 @@ describe('space unit', () => {
     expect([rings['p0#0'], rings['p1#0'], rings['p3#0']]).toEqual([1, 2, 3]);
   });
 
+  it('sectors use their count', () => {
+    const ring = [0, 1, 2, 3].map(k => ({ id: `r${k}`, fixturePosition: { x: 0.5 + Math.cos(k * Math.PI / 2 + 0.1) * 0.1, y: 0.5 + Math.sin(k * Math.PI / 2 + 0.1) * 0.1 } }));
+    const rfx = createEffect('intensity', ring.map(f => f.id), 'ring');
+    const center = { from: { x: 0.5, y: 0.5 }, to: { x: 1, y: 0.5 } };
+    expect(patternRanks(rfx, seg({ unit: 'space', shape: 'sectors', sectors: 2, line: center }), ring).rankCount).toBe(2);
+    expect(patternRanks(rfx, seg({ unit: 'space', shape: 'sectors', sectors: 4, line: center }), ring).rankCount).toBe(4);
+  });
+
   it('ranks every head on its own (head entries)', () => {
     const b = bar('B', 0.5, 0.5, 4);
     const one = createEffect('intensity', ['B'], 'one');
@@ -240,10 +268,12 @@ describe('auto repeat (S-A)', () => {
 describe('pattern edits', () => {
   const base = seg({ fold: 2, ranks: { f0: 0 } });
 
-  it('order changes clear ranks; random draws a seed', () => {
+  it('order changes clear ranks; the random fold draws a seed every time', () => {
     expect(setPatternOrder(base, 'patch').pattern).toEqual({ unit: 'fixture', order: 'patch', fold: 2 });
-    expect(setPatternOrder(base, 'random', 42).pattern).toEqual({ unit: 'fixture', order: 'random', fold: 2, seed: 42 });
-    expect(setPatternOrder(base, 'random').pattern!.seed).toEqual(expect.any(Number));
+    expect(setPatternFold(base, 'random', 42).pattern).toMatchObject({ fold: 'random', seed: 42 });
+    expect(setPatternFold(base, 'random').pattern!.seed).toEqual(expect.any(Number));
+    expect(setPatternLit(base, 3.4).pattern!.lit).toBe(3);
+    expect(setPatternLit(base, 0).pattern!.lit).toBe(1);
   });
 
   it('a drawn line sets the drawn order and ends the custom order', () => {
@@ -257,6 +287,8 @@ describe('pattern edits', () => {
     expect(setPatternFold(base, 'halves').pattern!.fold).toBe('halves');
     expect(setPatternShape(base, 'rings').pattern!.shape).toBe('rings');
     expect(setPatternCell(base, 0.05).pattern!.cell).toBe(0.05);
+    expect(setPatternSectors(base, 5).pattern!.sectors).toBe(5);
+    expect(setPatternSectors(base, 99).pattern!.sectors).toBe(32);
     expect(setPatternRanks(base, { f1: 0, f2: 1 }).pattern!.ranks).toEqual({ f1: 0, f2: 1 });
     expect(setPatternRanks(base, {}).pattern!.ranks).toBeUndefined();
   });

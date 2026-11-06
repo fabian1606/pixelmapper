@@ -5,7 +5,7 @@
  * thing.
  */
 import type { Component } from 'vue';
-import { Boxes, CircleDashed, CircleDot, Columns4, Grid2x2, Grid3x3, MoveRight, RotateCw, Sparkle, Waves, Zap } from 'lucide-vue-next';
+import { Boxes, CircleDashed, CircleDot, Columns4, Grid2x2, Grid3x3, MoveRight, RotateCw, Shuffle, Sparkle, Waves, Zap } from 'lucide-vue-next';
 import type { Easing, MotionKind, PatternFold, PatternOrder, PatternRepeat, PatternShape, PatternUnit, TextureKind } from '~/utils/effects/types';
 import { FOLD_PICTOGRAMS, SHAPE_PICTOGRAMS } from './pattern-pictograms';
 
@@ -59,7 +59,7 @@ export function patternStepValue(unit: PatternUnit, repeat: PatternRepeat | unde
   return each ? `${unit}-each` : unit;
 }
 
-/** Fold of a pattern (approved UX F-A): pictogram + label. */
+/** Fold of a pattern (approved UX F-A, + Random): pictogram + label. */
 export const PATTERN_FOLDS: { value: PatternFold; label: string; icon: Component }[] = [
   { value: 1, label: 'One by one', icon: FOLD_PICTOGRAMS[1]! },
   { value: 2, label: 'Every 2nd', icon: FOLD_PICTOGRAMS[2]! },
@@ -67,6 +67,7 @@ export const PATTERN_FOLDS: { value: PatternFold; label: string; icon: Component
   { value: 4, label: 'Every 4th', icon: FOLD_PICTOGRAMS[4]! },
   { value: 'pairs', label: 'Pairs', icon: FOLD_PICTOGRAMS.pairs! },
   { value: 'halves', label: 'Halves', icon: FOLD_PICTOGRAMS.halves! },
+  { value: 'random', label: 'Random', icon: Shuffle },
 ];
 
 /** Cell shapes of the space unit (approved UX SH-A). */
@@ -78,11 +79,10 @@ export const PATTERN_SHAPE_OPTIONS: { value: PatternShape; label: string; icon: 
   { value: 'sectors', label: 'Sectors', icon: SHAPE_PICTOGRAMS.sectors },
 ];
 
-/** Order source of a pattern (under "More"; choosing Random again reshuffles). */
+/** Order source of a pattern (under "More"; Random is a fold). */
 export const PATTERN_ORDERS: { value: PatternOrder; label: string }[] = [
   { value: 'drawn', label: 'Drawn' },
   { value: 'patch', label: 'Patch order' },
-  { value: 'random', label: 'Random' },
 ];
 
 /** Easing options under "More". */

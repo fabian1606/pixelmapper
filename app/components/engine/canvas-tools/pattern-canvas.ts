@@ -4,10 +4,11 @@
  * its cell handle in viewport px, Reassign hits on heads and the cell drag.
  * Rendered by `PatternCanvasExtras.vue` and the badges of the overlay.
  */
+import { setPatternLine } from '~/utils/effects/pattern';
 import { headsOf, patternHeadKey } from '~/utils/effects/pattern-units';
 import type { PatternFixture } from '~/utils/effects/pattern-units';
-import { cellFromHandle, cellHandlePoint, SECTOR_COUNT } from '~/utils/effects/pattern-shapes';
-import type { PatternShape, PatternUnit, Vec2 } from '~/utils/effects/types';
+import { cellFromHandle, cellHandlePoint, sectorCount } from '~/utils/effects/pattern-shapes';
+import type { MotionSegment, PatternShape, PatternUnit, Vec2 } from '~/utils/effects/types';
 import type { ScreenPoint } from './glyph-geometry';
 import { distanceToSegment, FIXTURE_HIT_PX, numberBadges } from './pattern-overlay';
 import type { NumberBadge, ScreenFixture } from './pattern-overlay';
@@ -97,6 +98,10 @@ export interface SpaceGridView {
   reach: number;
   /** Cell-size handle (absent for sectors). */
   handle: ScreenPoint | null;
+  /** Move handle (middle of the line): shifts line and grid together. */
+  move: ScreenPoint;
+  /** Ray angles (deg, in the line frame) of the sectors shape; empty otherwise. */
+  sectorAngles: number[];
 }
 
 /**
@@ -104,7 +109,7 @@ export interface SpaceGridView {
  * origin; the number of lines is capped (`MAX_GRID_LINES`).
  */
 export function spaceGridView(
-  space: { from: Vec2; to: Vec2; cell: number; shape: PatternShape },
+  space: { from: Vec2; to: Vec2; cell: number; shape: PatternShape; sectors?: number },
   project: (p: Vec2) => ScreenPoint,
   pxPerUnit: number,
   viewport: { width: number; height: number },
@@ -118,13 +123,26 @@ export function spaceGridView(
   const n = Math.min(MAX_GRID_LINES, Math.ceil(reach / cell));
   const steps = space.shape === 'sectors' ? [] : Array.from({ length: n * 2 + 1 }, (_, i) => i - n);
   const handle = space.shape === 'sectors' ? null : project(cellHandlePoint(space.from, space.to, space.cell));
-  return { shape: space.shape, x: a.x, y: a.y, angle, cell, steps, reach, handle };
+  const move = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const sectors = sectorCount(space.sectors);
+  const sectorAngles = space.shape === 'sectors' ? Array.from({ length: sectors }, (_, k) => (k * 360) / sectors) : [];
+  return { shape: space.shape, x: a.x, y: a.y, angle, cell, steps, reach, handle, move, sectorAngles };
 }
 
-/** Ray angles (deg, in the line frame) of the sectors shape. */
-export const SECTOR_ANGLES = Array.from({ length: SECTOR_COUNT }, (_, k) => (k * 360) / SECTOR_COUNT);
 
 /** Cell size from the dragged handle at `p` (normalized world). */
 export function cellDrag(space: { from: Vec2; to: Vec2 }, p: Vec2): number {
   return cellFromHandle(space.from, space.to, p);
+}
+
+/**
+ * Move-handle drag: the line drawn at drag start, shifted by the pointer
+ * offset `p − grab` (direction, length, cell and shape stay).
+ */
+export function moveLinePatch(seg: MotionSegment, line: { from: Vec2; to: Vec2 }, grab: Vec2, p: Vec2): Partial<MotionSegment> {
+  const dx = p.x - grab.x;
+  const dy = p.y - grab.y;
+  const from = { x: line.from.x + dx, y: line.from.y + dy };
+  const to = { x: line.to.x + dx, y: line.to.y + dy };
+  return { pattern: setPatternLine(seg, from, to).pattern, origin: from, target: to };
 }

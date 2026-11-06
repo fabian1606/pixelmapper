@@ -5,9 +5,11 @@
  * the unit (group, fixture, head, space cell) decides what shares a
  * number, the repeat whether the order restarts in each container
  * (`pattern-units.ts`), the order source ranks the units of a partition
- * (drawn line with symmetry detection, patch order, seeded random; explicit
- * Reassign ranks first), the space unit numbers shape cells instead
- * (`pattern-shapes.ts`). Ranks are then folded (every n-th, pairs, halves).
+ * (drawn line with symmetry detection, patch order; explicit Reassign
+ * ranks first), the space unit numbers shape cells instead
+ * (`pattern-shapes.ts`). Ranks are then folded (every n-th, pairs, halves);
+ * the `random` fold instead deals the units into seeded random steps of
+ * `lit` units each.
  * `buildEffectsBin` sends them per fixture or per head in packet 0x17; the
  * canvas shows `patternNumbers` (1-based).
  */
@@ -17,7 +19,7 @@ import { DEFAULT_SNAP, lineStartsInside, resolveRanks } from '~/utils/engine/dis
 import type { OrderPoint, RankSpacing, ResolvedRanks } from '~/utils/engine/distribution/order';
 import { permutation } from '~/utils/engine/distribution/sample';
 import { analyzeSelection } from '~/utils/engine/distribution/selection-shape';
-import { cellRanks, cellSize, DEFAULT_SHAPE, shapeCell } from './pattern-shapes';
+import { cellRanks, cellSize, DEFAULT_SHAPE, sectorCount, shapeCell } from './pattern-shapes';
 import {
   fixtureHoldingLine, fromFrame, headsOf, headTemplates, parseHeadKey, patternHeadKey, patternPartitions,
   referencePartition, toFrame,
@@ -33,8 +35,8 @@ export { patternHeadKey, parseHeadKey } from './pattern-units';
 /** Default pattern of a new segment: whole fixtures, drawn order, every 2nd. */
 export const DEFAULT_PATTERN: Readonly<MotionPattern> = { unit: 'fixture', order: 'drawn', fold: 2 };
 
-const ORDERS: readonly PatternOrder[] = ['drawn', 'patch', 'random'];
-const FOLDS: readonly PatternFold[] = [1, 2, 3, 4, 'pairs', 'halves'];
+const ORDERS: readonly PatternOrder[] = ['drawn', 'patch'];
+const FOLDS: readonly PatternFold[] = [1, 2, 3, 4, 'pairs', 'halves', 'random'];
 const UNITS: readonly PatternUnit[] = ['group', 'fixture', 'head', 'space'];
 
 /** The segment's pattern with defaults for missing or unknown fields. */
@@ -69,9 +71,31 @@ export function sidebarPatternGroups(nodes: readonly SceneNode[]): PatternGroup[
 
 // ── Folding ──────────────────────────────────────────────────────────────────
 
-/** Folds compact ranks: every n-th (rank mod n), pairs (1-1-2-2) or halves. */
-export function foldRanks(resolved: ResolvedRanks, fold: PatternFold): ResolvedRanks {
+/** Units lit at once by the `random` fold (≥ 1, whole number). */
+export function patternLit(pattern: Pick<MotionPattern, 'lit'>): number {
+  const lit = pattern.lit;
+  return typeof lit === 'number' && Number.isFinite(lit) ? Math.max(1, Math.round(lit)) : 1;
+}
+
+/**
+ * Random fold: deals the ranks into seeded random steps of `lit` each
+ * (rank r → ⌊perm[r] / lit⌋, ⌈count / lit⌉ steps).
+ */
+export function randomFold(resolved: ResolvedRanks, seed: number, lit: number): ResolvedRanks {
+  const n = Math.max(1, Math.round(lit));
+  const perm = permutation(resolved.rankCount, seed);
+  const ranks: Record<string, number> = {};
+  for (const [k, r] of Object.entries(resolved.ranks)) ranks[k] = Math.floor(perm[r]! / n);
+  return { ranks, rankCount: Math.ceil(resolved.rankCount / n) };
+}
+
+/**
+ * Folds compact ranks: every n-th (rank mod n), pairs (1-1-2-2), halves, or
+ * random (`randomFold` with `random.seed` / `random.lit`, default 1 / 1).
+ */
+export function foldRanks(resolved: ResolvedRanks, fold: PatternFold, random?: { seed: number; lit: number }): ResolvedRanks {
   const { rankCount } = resolved;
+  if (fold === 'random') return randomFold(resolved, random?.seed ?? 1, random?.lit ?? 1);
   let map: (r: number) => number;
   let count: number;
   if (fold === 'pairs') {
@@ -154,6 +178,8 @@ function orderPartition(
   explicit: Record<string, number>,
 ): ResolvedRanks {
   const points: OrderPoint[] = units.map(u => ({ id: u.key, x: u.x, y: u.y }));
+  // Random: every unit on its own, dealt into random steps by `randomFold`.
+  if (pattern.fold === 'random') return { ranks: Object.fromEntries(points.map((p, i) => [String(p.id), i])), rankCount: points.length };
   if (Object.keys(explicit).length > 0 || pattern.order === 'drawn') {
     // Heads cluster by their own pitch, not by the gaps between fixtures.
     const spacing: RankSpacing = pattern.unit === 'head' ? 'every' : 'robust';
@@ -161,9 +187,9 @@ function orderPartition(
     const mirror = !!line && lineStartsInside(points, line.a, line.b, spacing);
     return resolveRanks({ order: { ranks: explicit, line, mirror, snap: DEFAULT_SNAP } }, points, spacing);
   }
+  // Patch order: the fixture list / sidebar order.
   const ranks: Record<string, number> = {};
-  const perm = pattern.order === 'random' ? permutation(points.length, pattern.seed ?? 1) : null;
-  points.forEach((p, i) => (ranks[String(p.id)] = perm ? perm[i]! : i));
+  points.forEach((p, i) => (ranks[String(p.id)] = i));
   return { ranks, rankCount: points.length };
 }
 
@@ -177,11 +203,11 @@ function spaceRanks(pattern: MotionPattern, targeted: readonly PatternFixture[])
   for (const f of targeted) {
     headsOf(f).forEach((h, i) => {
       const key = patternHeadKey(f.id, i);
-      cells.set(key, shapeCell(shape, h, from, to, cell));
+      cells.set(key, shapeCell(shape, h, from, to, cell, sectorCount(pattern.sectors)));
       targets.set(key, { fixtureId: f.id, head: i });
     });
   }
-  const folded = foldRanks(cellRanks(cells), pattern.fold);
+  const folded = foldRanks(cellRanks(cells), pattern.fold, { seed: pattern.seed ?? 1, lit: patternLit(pattern) });
   const entries = [...targets].map(([k, t]) => ({ ...t, rank: folded.ranks[k]! }));
   return { entries, rankCount: folded.rankCount };
 }
@@ -209,7 +235,7 @@ export function patternRanks(
   const templates = pattern.unit === 'head' && pattern.repeat === 'container' ? headTemplates(ranks, targeted) : null;
   const entries: PatternRankEntry[] = [];
   let rankCount = 0;
-  for (const p of partitions) {
+  for (const [index, p] of partitions.entries()) {
     if (p.units.length === 0) continue;
     const explicit: Record<string, number> = {};
     for (const u of p.units) {
@@ -217,11 +243,36 @@ export function patternRanks(
       const r = explicitRank(u, ranks, p.frame ? templates : null, id => counts.get(id) ?? 1);
       if (r !== undefined) explicit[u.key] = r;
     }
-    const folded = foldRanks(orderPartition(p.units, pattern, lineOf(p), explicit), pattern.fold);
+    // Every container draws its own random steps (seed mixed with its index).
+    const random = { seed: ((pattern.seed ?? 1) + index * 0x9e3779b1) >>> 0, lit: patternLit(pattern) };
+    const folded = foldRanks(orderPartition(p.units, pattern, lineOf(p), explicit), pattern.fold, random);
     for (const u of p.units) for (const t of u.targets) entries.push({ ...t, rank: folded.ranks[u.key]! });
     rankCount = Math.max(rankCount, folded.rankCount);
   }
   return { entries, rankCount };
+}
+
+/**
+ * Units of the largest partition (the most a `random` fold can light at
+ * once): groups, fixtures, heads per container, or cells of a space pattern.
+ */
+export function patternUnitCount(
+  effect: Effect,
+  segment: MotionSegment,
+  fixtures: readonly PatternFixture[],
+  groups: readonly PatternGroup[] = [],
+): number {
+  if (segment.kind !== 'pattern') return 0;
+  const targeted = effectFixtures(effect, fixtures);
+  const pattern = patternOf(segment);
+  if (pattern.unit === 'space') {
+    const { from, to } = effectiveLine(pattern, targeted);
+    const cell = cellSize(pattern.cell, from, to);
+    const shape = pattern.shape ?? DEFAULT_SHAPE;
+    const sectors = sectorCount(pattern.sectors);
+    return new Set(targeted.flatMap(f => headsOf(f).map(h => shapeCell(shape, h, from, to, cell, sectors)))).size;
+  }
+  return Math.max(0, ...patternPartitions(pattern, targeted, groups).map(p => p.units.length));
 }
 
 /** Canvas numbers (1-based, after folding) by fixture id or head key (`patternHeadKey`). */
@@ -264,11 +315,11 @@ export function patternSpace(
   effect: Effect,
   segment: MotionSegment,
   fixtures: readonly PatternFixture[],
-): { from: Vec2; to: Vec2; cell: number; shape: PatternShape } | null {
+): { from: Vec2; to: Vec2; cell: number; shape: PatternShape; sectors: number } | null {
   const pattern = patternOf(segment);
   if (segment.kind !== 'pattern' || pattern.unit !== 'space') return null;
   const { from, to } = effectiveLine(pattern, effectFixtures(effect, fixtures));
-  return { from, to, cell: cellSize(pattern.cell, from, to), shape: pattern.shape ?? DEFAULT_SHAPE };
+  return { from, to, cell: cellSize(pattern.cell, from, to), shape: pattern.shape ?? DEFAULT_SHAPE, sectors: sectorCount(pattern.sectors) };
 }
 
 /**
@@ -299,19 +350,29 @@ export function newPatternSeed(): number {
   return Math.floor(Math.random() * 0xffffffff) >>> 0;
 }
 
+/** Chooses the order source (Drawn, Patch order); clears explicit ranks. */
+export function setPatternOrder(seg: MotionSegment, order: PatternOrder): MotionSegment {
+  return { ...seg, pattern: { ...withoutRanks(seg), order } };
+}
+
 /**
- * Chooses the order source. Clears explicit ranks; `random` always draws a
- * new seed (choosing Random again reshuffles).
+ * Sets the fold (one by one, every 2nd / 3rd / 4th, pairs, halves, random).
+ * `random` always draws a new seed: choosing Random again reshuffles.
  */
-export function setPatternOrder(seg: MotionSegment, order: PatternOrder, seed: number = newPatternSeed()): MotionSegment {
-  const pattern: MotionPattern = { ...withoutRanks(seg), order };
-  if (order === 'random') pattern.seed = seed;
+export function setPatternFold(seg: MotionSegment, fold: PatternFold, seed: number = newPatternSeed()): MotionSegment {
+  const pattern: MotionPattern = { ...patternOf(seg), fold };
+  if (fold === 'random') pattern.seed = seed;
   return { ...seg, pattern };
 }
 
-/** Sets the fold (one by one, every 2nd / 3rd / 4th, pairs, halves). */
-export function setPatternFold(seg: MotionSegment, fold: PatternFold): MotionSegment {
-  return { ...seg, pattern: { ...patternOf(seg), fold } };
+/** Sector count of the `sectors` shape (clamped to 2 … 32). */
+export function setPatternSectors(seg: MotionSegment, sectors: number): MotionSegment {
+  return { ...seg, pattern: { ...patternOf(seg), sectors: sectorCount(sectors) } };
+}
+
+/** Units lit at once by the `random` fold (whole number ≥ 1). */
+export function setPatternLit(seg: MotionSegment, lit: number): MotionSegment {
+  return { ...seg, pattern: { ...patternOf(seg), lit: Math.max(1, Math.round(lit)) } };
 }
 
 /** Chooses the unit and its repeat ("Step by"); clears explicit ranks (their keys change meaning). */

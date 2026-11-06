@@ -3,11 +3,12 @@
  * Extras of the selected pattern on the canvas (approved UX S-A + SH-A):
  * the faint space grid around the drawn line (stripes, checker, rings,
  * diamonds or sectors), copies of the line in every other container
- * ("Heads · each fixture", "Fixtures · each group") and the square
- * cell-size handle on the line. Only the handle takes presses.
+ * ("Heads · each fixture", "Fixtures · each group"), the square
+ * cell-size handle on the line and the round move handle in its middle
+ * (round = move, square = size, as for texture areas). Only the handles
+ * take presses.
  */
 import type { ScreenPoint } from './glyph-geometry';
-import { SECTOR_ANGLES } from './pattern-canvas';
 import type { SpaceGridView } from './pattern-canvas';
 
 defineProps<{
@@ -15,7 +16,7 @@ defineProps<{
   ghosts: { start: ScreenPoint; end: ScreenPoint }[];
 }>();
 
-const emit = defineEmits<{ 'cell-down': [MouseEvent] }>();
+const emit = defineEmits<{ 'cell-down': [MouseEvent]; 'move-down': [MouseEvent] }>();
 
 /** Grid and ghost stroke (light blue) and handle colors of the approved mockups. */
 const FX = '#6f9fd8';
@@ -49,7 +50,7 @@ const HANDLE_FILL = '#fafafa';
       </template>
       <template v-if="grid.shape === 'sectors'">
         <line
-          v-for="a in SECTOR_ANGLES" :key="`s${a}`" x1="0" y1="0"
+          v-for="a in grid.sectorAngles" :key="`s${a}`" x1="0" y1="0"
           :x2="Math.cos(a * Math.PI / 180) * grid.reach" :y2="Math.sin(a * Math.PI / 180) * grid.reach"
         />
       </template>
@@ -61,7 +62,22 @@ const HANDLE_FILL = '#fafafa';
       <circle :cx="l.start.x" :cy="l.start.y" r="2.5" :fill="FX_LIGHT" />
     </g>
 
-    <!-- Cell size: square handle on the line -->
+    <!-- Move: round handle in the middle of the line, shifts line and grid together -->
+    <g
+      v-if="grid"
+      class="handle" data-handle="move"
+      style="pointer-events: visiblePainted; cursor: move"
+      @mousedown="emit('move-down', $event)"
+    >
+      <circle :cx="grid.move.x" :cy="grid.move.y" r="7" :fill="HANDLE_FILL" :stroke="FX" stroke-width="2.5" />
+      <path
+        :d="`M${grid.move.x - 3.5} ${grid.move.y}h7M${grid.move.x} ${grid.move.y - 3.5}v7`"
+        :stroke="FX" stroke-width="1.5" stroke-linecap="round" pointer-events="none"
+      />
+      <title>Move pattern</title>
+    </g>
+
+    <!-- Cell size: square handle on the line (drawn above the move handle) -->
     <rect
       v-if="grid?.handle"
       :x="grid.handle.x - 5" :y="grid.handle.y - 5" width="10" height="10" rx="1.5"

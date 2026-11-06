@@ -6,7 +6,7 @@
  * dropdown incl. Pattern, Strength) → ORDER (pattern only: Step by, then
  * Reassign or Shape + Fold, `PatternOrderGroup`) → ENVELOPE (preset +
  * repeat, curve) → More (Easing; pattern except Space: Order source Drawn ·
- * Patch order · Random). No Front control (FR-C:
+ * Patch order; Random is a fold in ORDER). No Front control (FR-C:
  * the spot width is a canvas handle); direction, start and reach are edited
  * on the canvas.
  */
@@ -80,7 +80,7 @@ function setStrength(strength: number) {
 
 // ── Pattern (U-A, F-A, SH-A) ──────────────────────────────────────────────
 
-const { reassigning, order, isSpace, setStep, setFold, setShape, setOrder } = usePatternPanel(segment);
+const { reassigning, order, isSpace, unitCount, lit, sectors, setStep, setFold, setShape, setOrder } = usePatternPanel(segment);
 
 /** Envelope drag preview. */
 function previewEnvelope(envelope: Envelope) {
@@ -161,11 +161,18 @@ function previewEnvelope(envelope: Envelope) {
           v-if="segment.kind === 'pattern'"
           :segment="segment"
           :reassigning="reassigning"
+          :unit-count="unitCount"
           @start-reassign="editor.startReassign(segment.id)"
           @finish-reassign="finishReassign"
           @set-step="setStep"
           @set-fold="setFold"
           @set-shape="setShape"
+          @lit-start="lit.start"
+          @set-lit="lit.set"
+          @lit-end="lit.end"
+          @sectors-start="sectors.start"
+          @set-sectors="sectors.set"
+          @sectors-end="sectors.end"
           @dropdown-open-change="v => emit('dropdown-open-change', v)"
         />
 

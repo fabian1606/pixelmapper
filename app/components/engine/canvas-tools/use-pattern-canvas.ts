@@ -1,6 +1,7 @@
 /**
  * Pattern units on the canvas overlay (approved UX U-A, S-A, SH-A, plan
- * §4.7): numbers of the selected pattern per fixture or head, its ghost
+ * §4.7): numbers of the selected pattern per fixture or head (head digits
+ * only on demand, so they never hide the live colors), its ghost
  * lines and space grid, the Reassign hit by unit, the "line inside one
  * fixture" auto repeat with its hint pill, and the cell drag.
  */
@@ -11,7 +12,7 @@ import { updateSegment } from '~/utils/effects/effect-edits';
 import { reassignNumbers } from '~/utils/effects/editor-state';
 import type { EditorState } from '~/utils/effects/editor-state';
 import {
-  autoPatternRepeat, patternGhostLines, patternNumbers, patternOf, patternSpace, setPatternCell,
+  autoPatternRepeat, parseHeadKey, patternGhostLines, patternNumbers, patternOf, patternSpace, setPatternCell,
 } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
 import type { PatternGroup } from '~/utils/effects/pattern-units';
@@ -41,6 +42,8 @@ export interface PatternCanvasContext {
   trackCamera: () => void;
   /** Fixture id under a viewport point (canvas hit test), if available. */
   hitTestFixture?: (vx: number, vy: number) => string | number | null;
+  /** True while a handle of the selected pattern is dragged (all head digits show). */
+  editing: () => boolean;
 }
 
 /** Pattern canvas state and helpers of the overlay. */
@@ -60,6 +63,33 @@ export function usePatternCanvas(ctx: PatternCanvasContext) {
     return seg && r?.segmentId === seg.id ? r : null;
   });
 
+  /** Fixture under the pointer (its heads show their digits). */
+  const hovered = ref<string | null>(null);
+
+  /** Pointer moved over the layer: remembers the fixture under it (head numbering only). */
+  function hoverAt(p: ScreenPoint | null) {
+    const seg = ctx.selectedPattern.value;
+    const unit = seg ? patternOf(seg).unit : null;
+    if (!p || (unit !== 'head' && unit !== 'space')) {
+      hovered.value = null;
+      return;
+    }
+    const hit = ctx.hitTestFixture?.(p.x, p.y);
+    const id = hit ?? nearestFixture(screenFixtures(), p)?.id ?? null;
+    hovered.value = id === null ? null : String(id);
+  }
+
+  /**
+   * Head digits cover the head's live color, so they only show on demand:
+   * during a Reassign session, while the pattern is edited, or for the
+   * hovered fixture. Fixture and group badges sit beside the fixture and
+   * always show.
+   */
+  function onDemand(items: PatternBadge[], all: boolean): PatternBadge[] {
+    if (all) return items;
+    return items.filter(b => !b.head || parseHeadKey(b.id)?.fixtureId === hovered.value);
+  }
+
   /** Numbers: the selected pattern's, or the Reassign session's (yellow). */
   const badges = computed<{ items: PatternBadge[]; session: boolean }>(() => {
     ctx.trackCamera();
@@ -70,7 +100,7 @@ export function usePatternCanvas(ctx: PatternCanvasContext) {
     if (session.value) return { items: patternBadges(reassignNumbers(ctx.state.value), screenFixtures(), heads, null), session: true };
     const numbers = patternNumbers(effect, seg, patternFx.value, ctx.groups.value);
     const line = seg.pattern?.line ? { start: ctx.project(seg.pattern.line.from), end: ctx.project(seg.pattern.line.to) } : null;
-    return { items: patternBadges(numbers, screenFixtures(), heads, line), session: false };
+    return { items: onDemand(patternBadges(numbers, screenFixtures(), heads, line), ctx.editing()), session: false };
   });
 
   /** Copies of the line in the other containers (px). */
@@ -149,5 +179,5 @@ export function usePatternCanvas(ctx: PatternCanvasContext) {
     return space ? { pattern: setPatternCell(seg, cellDrag(space, p)).pattern } : {};
   }
 
-  return { badges, ghosts, grid, reassignHint, hint, reassignKeyAt, flashRepeat, withAutoRepeat, cellPatch };
+  return { badges, ghosts, grid, reassignHint, hint, hoverAt, reassignKeyAt, flashRepeat, withAutoRepeat, cellPatch };
 }
