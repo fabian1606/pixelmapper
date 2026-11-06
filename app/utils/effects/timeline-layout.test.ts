@@ -259,3 +259,27 @@ describe('groups (several effects of one layer)', () => {
     expect(texture.map(l => [l.key, l.effectId, l.visible])).toEqual([['texture:new', null, true]]);
   });
 });
+
+describe('all channels (further categories)', () => {
+  it('adds the further categories as read-only groups on the shared axis', () => {
+    const pos = createEffect('position', 'motion', [1], 'p');
+    pos.motion.timing.speed = beats(16);
+    pos.motion.items = [createMotionSegment('travel', { id: 's-p' })];
+    const layout = computeTimelineLayout({
+      category: 'color',
+      effect: effectWith(beats(8)),
+      steps: null,
+      others: [{ category: 'position', steps: chaser(2, beats(4)), groups: groupsInput({ motion: [pos], texture: [] }) }],
+      activeLayer: 'motion',
+      bpm: 120,
+    });
+    const other = layout.layers.filter(l => !l.main);
+    expect(other.filter(l => l.visible).map(l => l.key)).toEqual(['position/steps', 'position/motion:p']);
+    expect(other.every(l => !l.active && l.category === 'position')).toBe(true);
+    // The axis spans the longest section of all categories.
+    expect(layout.total).toBe(16);
+    expect(timelineGroup(layout, 'position/steps')?.chaser?.stepsCount).toBe(2);
+    expect(timelineLayer(layout, 'steps').main).toBe(true);
+  });
+});
+

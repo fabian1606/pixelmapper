@@ -448,3 +448,64 @@ describe('groups of a mixed selection', () => {
     wrapper.unmount();
   });
 });
+
+// ── All channels ─────────────────────────────────────────────────────────────
+
+describe('all channels', () => {
+  /** Color is edited; Position (one motion segment) is a further category. */
+  function mountChannels(categories: ('color' | 'position')[]) {
+    const store = useEffectEditorStore();
+    const color = motionEffect();
+    const pos = createEffect('position', 'motion', [1], 'p');
+    pos.motion.timing.speed = beats(8);
+    pos.motion.items = [createMotionSegment('travel', { id: 's-p' })];
+    store.openEffect('sel', { steps: ['0'], motion: color.motion.items.map(s => s.id), texture: [] });
+    const data: TimelineData = {
+      groupEffects: { 'motion:new': color, 'texture:new': color, 'position/motion:p': pos, 'position/texture:new': pos },
+      steps: null,
+      stepColors: [],
+      category: 'color',
+      categories,
+      bpm: 120,
+    };
+    const Wrapper = defineComponent({
+      setup() {
+        const layout = computed(() => computeTimelineLayout({
+          category: 'color',
+          effect: color,
+          steps: null,
+          others: store.allChannels && categories.length > 1
+            ? [{ category: 'position', steps: null, groups: groupsInput({ motion: [pos], texture: [] }) }]
+            : [],
+          activeLayer: store.activeTab,
+          bpm: 120,
+        }));
+        return () => h(EffectTimeline, { layout: layout.value, data, playhead: null, port: fakePort() });
+      },
+    });
+    return { store, wrapper: mount(Wrapper, { attachTo: document.body }) };
+  }
+
+  it('shows the toggle only with more than one channel category', () => {
+    const one = mountChannels(['color']);
+    expect(one.wrapper.find('[data-testid="timeline-all-channels"]').exists()).toBe(false);
+    one.wrapper.unmount();
+    const two = mountChannels(['color', 'position']);
+    expect(two.wrapper.find('[data-testid="timeline-all-channels"]').exists()).toBe(true);
+    two.wrapper.unmount();
+  });
+
+  it('lists the further categories under headings; a press opens that category with the element', async () => {
+    const { store, wrapper } = mountChannels(['color', 'position']);
+    await wrapper.find('[data-testid="timeline-all-channels"]').trigger('click');
+    expect(store.allChannels).toBe(true);
+    expect(wrapper.findAll('[data-testid="timeline-category"]').map(h => h.text())).toEqual(['Color', 'Position']);
+
+    await wrapper.find('[data-testid="timeline-block"][data-id="s-p"]').trigger('pointerdown', { button: 0 });
+    expect(store.categoryRequest).toEqual({ category: 'position', select: { layer: 'motion', id: 's-p' } });
+    // The edited category's selection is untouched until the panel switches.
+    expect(store.selection).toBeNull();
+    wrapper.unmount();
+  });
+});
+

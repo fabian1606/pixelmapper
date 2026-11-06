@@ -107,6 +107,8 @@ Opening the panel never splits; only the first edit does (one undo step together
 
 The editor store's session key is the selection (`panelSelectionKey`: category + fixture ids), not an effect id, so splits and creates never re-key it; a selected motion/texture element the next selection still shows is carried over (`openEffect`), which keeps member mode on while clicks grow the selection.
 
+**All channels (2026-11-06).** For selections with more than one channel category (e.g. a moving head: Color + Position), the timeline header shows an "All channels" toggle (`effectEditorStore.allChannels`). When on, every further category follows the edited one under a small heading, with its own steps and groups on the shared axis (`TimelineInput.others`, keys prefixed `<category>/`, `TimelineLayer.main = false`, steps playhead from `TimelineLayer.chaser`). Those rows are read-only; a press on a block, label or heading asks the panel to open that category (`requestCategory`), and `useActiveEffectSync` selects the pressed element / switches the tab once the new session is open.
+
 **Cycles with layer effects.** Each effect restarts with its own layer and the representative steps (`effectCycle`, sent per effect in packet 0x17). A chaser restarts with the longest of all effects its fixture is in (`applyEffectCycles`); the timeline axis spans the longest section over the steps and every group, each group repeats on its effect's cycle.
 
 ### 2.3 Timing math (shared by Rust and TS)

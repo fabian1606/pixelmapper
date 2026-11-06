@@ -72,6 +72,42 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     timelineSnap.value = !timelineSnap.value;
   }
 
+  // ── All channels (outside the reducer) ──────────────────────────────────────
+
+  /** Timeline header toggle: show every channel category of the selection, not only the panel's. */
+  const allChannels = shallowRef(false);
+
+  /** Switches "all channels" on/off. */
+  function toggleAllChannels() {
+    allChannels.value = !allChannels.value;
+  }
+
+  /** What the timeline asks the panel to open: a category, then a tab or an element. */
+  interface CategoryRequest {
+    category: ChannelCategoryKey;
+    /** Element to select once the category's session is open (switches the tab). */
+    select?: { layer: EffectLayer; id: string };
+    /** Tab to switch to when nothing is selected. */
+    tab?: EffectLayer;
+  }
+
+  /**
+   * Pending request from the timeline (a press in another category). The
+   * properties panel opens the category; `useActiveEffectSync` applies the
+   * selection / tab once the new session is open and clears the request.
+   */
+  const categoryRequest = shallowRef<CategoryRequest | null>(null);
+
+  /** Asks the panel to open `category` (then select / switch tab). */
+  function requestCategory(category: ChannelCategoryKey, then: Omit<CategoryRequest, 'category'> = {}) {
+    categoryRequest.value = { category, ...then };
+  }
+
+  /** Drops the request (applied or obsolete). */
+  function clearCategoryRequest() {
+    categoryRequest.value = null;
+  }
+
   // ── Assign mode (outside the reducer) ───────────────────────────────────────
 
   /**
@@ -232,6 +268,11 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     assigning,
     setAssigning,
     assignOrigins,
+    allChannels,
+    toggleAllChannels,
+    categoryRequest,
+    requestCategory,
+    clearCategoryRequest,
     selectedGradientStop,
     reassign,
     setGradientStop,

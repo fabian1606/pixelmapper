@@ -73,6 +73,11 @@ const effectEditor = useEffectEditorStore();
 watchEffect(() => {
   effectEditor.setPanelContext(activeTab.value, activeTab.value ? getSelectedFixtures() : []);
 });
+// The timeline (all channels) asks for another category: open it here; the
+// effect sync applies the requested selection once its session is open.
+watch(() => effectEditor.categoryRequest, (req) => {
+  if (req && req.category !== activeTab.value) activeTab.value = req.category;
+});
 useActiveEffectSync();
 
 /**

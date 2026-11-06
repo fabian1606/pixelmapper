@@ -12,6 +12,12 @@
  * group and starts assign mode, so canvas clicks add / remove fixtures
  * (`use-effect-membership.ts`); Esc or the button again ends it.
  *
+ * All channels (header toggle, from two channel categories in the
+ * selection): the further categories follow below, each under a small
+ * heading; they are read-only here — a press on one of their blocks,
+ * labels or headings makes the panel open that category (and select the
+ * pressed element / switch the tab).
+ *
  * Interaction (design rules 1–3, 6, 7, 23–30):
  * - click selects (shared store selection: panel + canvas follow); a click
  *   on a greyed block switches the tab and selects in ONE click; a click on
@@ -54,7 +60,9 @@ import type { ViewState } from './timeline-view';
 import TimelineGroup from './TimelineGroup.vue';
 import type { BlockPress } from './TimelineGroup.vue';
 import TimelineRuler from './TimelineRuler.vue';
-import { Magnet, Maximize2, X } from 'lucide-vue-next';
+import { Layers, Magnet, Maximize2, X } from 'lucide-vue-next';
+import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
+import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 
 const props = defineProps<{
   layout: TimelineLayout;
@@ -64,7 +72,7 @@ const props = defineProps<{
 }>();
 
 const editor = useEffectEditorStore();
-const { selection, timelineSnap, assigning, activeTab } = storeToRefs(editor);
+const { selection, timelineSnap, assigning, activeTab, allChannels } = storeToRefs(editor);
 
 const rootRef = ref<HTMLElement | null>(null);
 const bodyRef = ref<HTMLElement | null>(null);
@@ -184,17 +192,37 @@ function rowAt(clientY: number, key: string): number | undefined {
 /** Groups shown: content beyond the default, or the active tab (fixed order). */
 const groups = computed(() => props.layout.layers.filter(l => l.visible));
 
+/** "All channels" toggle: only when the selection has more than one channel category. */
+const multiChannel = computed(() => (props.data.categories?.length ?? 0) > 1);
+
+/** Display name of a channel category. */
+function categoryName(cat: ChannelCategoryKey | undefined): string {
+  return CHANNEL_CATEGORIES.find(c => c.id === cat)?.label ?? String(cat ?? '');
+}
+
+/** Groups with the category heading before the first group of each category (all channels). */
+const rows = computed(() => {
+  const showHeadings = allChannels.value && multiChannel.value;
+  let last: string | undefined;
+  return groups.value.map((group) => {
+    const cat = group.main ? props.data.category : group.category;
+    const heading = showHeadings && cat !== last ? cat : undefined;
+    last = cat;
+    return { group, heading };
+  });
+});
+
 /** Group of the selected element (the focused effect), or null. */
 const focusedKey = computed(() => {
   const sel = selection.value;
   if (!sel || sel.layer === 'steps') return null;
-  return props.layout.layers.find(l => l.layer === sel.layer && l.blocks.some(b => b.id === sel.id))?.key ?? null;
+  return props.layout.layers.find(l => l.main && l.layer === sel.layer && l.blocks.some(b => b.id === sel.id))?.key ?? null;
 });
 
 /** Group assign mode works on: the focused one, else the active layer's only effect group. */
 const assignKey = computed(() => {
   if (focusedKey.value) return focusedKey.value;
-  const own = props.layout.layers.filter(l => l.layer === activeTab.value && l.effectId !== null);
+  const own = props.layout.layers.filter(l => l.main && l.layer === activeTab.value && l.effectId !== null);
   return own.length === 1 ? own[0]!.key : null;
 });
 
@@ -207,6 +235,14 @@ const assignKey = computed(() => {
 function onPressLabel(group: TimelineLayer) {
   focusRoot();
   const first = group.blocks[0];
+  if (!group.main) {
+    // Another category: the panel opens it, then selects the group / switches the tab.
+    if (group.category) {
+      const select = group.layer !== 'steps' && first ? { layer: group.layer, id: first.id } : undefined;
+      editor.requestCategory(group.category, select ? { select } : { tab: group.layer });
+    }
+    return;
+  }
   if (group.layer !== 'steps' && group.effectId !== null && first) {
     if (focusedKey.value !== group.key) editor.select(group.layer, first.id);
     return;
@@ -232,12 +268,12 @@ function onAssign(group: TimelineLayer) {
 
 /** Effect id of the group holding element `id` of `layer` (null = placeholder / none). */
 function effectIdOf(layer: TimelineLayer['layer'], id: string): string | null {
-  return props.layout.layers.find(l => l.layer === layer && l.blocks.some(b => b.id === id))?.effectId ?? null;
+  return props.layout.layers.find(l => l.main && l.layer === layer && l.blocks.some(b => b.id === id))?.effectId ?? null;
 }
 
 /** Group of a layer in the current layout. */
 function layerOf(layer: TimelineLayer['layer']): TimelineLayer | undefined {
-  return props.layout.layers.find(l => l.layer === layer);
+  return props.layout.layers.find(l => l.main && l.layer === layer);
 }
 
 /** Own playhead marker of a foreign-unit layer (M2). */
@@ -289,6 +325,11 @@ function focusRoot() {
  */
 function onPressBlock(event: PointerEvent, group: TimelineLayer, press: BlockPress) {
   focusRoot();
+  if (!group.main) {
+    // Another category (all channels): open it with this element selected.
+    if (group.category) editor.requestCategory(group.category, { select: { layer: group.layer, id: press.block.id } });
+    return;
+  }
   editor.select(group.layer, press.block.id);
   if (!group.active || press.pass.ghost) return;
   const target = dragTargetOf(group, press);
@@ -313,6 +354,10 @@ function passAt(group: TimelineLayer, axis: number): LayerPass | null {
  * group it switches the tab like rule 2.
  */
 function onDblEmpty(event: MouseEvent, group: TimelineLayer) {
+  if (!group.main) {
+    if (group.category) editor.requestCategory(group.category, { tab: group.layer });
+    return;
+  }
   if (!group.active) {
     editor.selectTab(group.layer);
     return;
@@ -472,6 +517,20 @@ const overlayStyle = {
         >
           <Maximize2 class="size-3.5" />
         </button>
+        <!-- All channels: every channel category of the selection (only from two). -->
+        <button
+          v-if="multiChannel"
+          type="button"
+          class="grid size-[26px] place-items-center rounded-md"
+          :class="allChannels ? 'bg-primary/15 text-primary hover:bg-primary/25' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
+          :aria-pressed="allChannels"
+          :title="allChannels ? 'All channels: on (every channel of the selection)' : 'All channels: off (only the open channel)'"
+          aria-label="Show all channels"
+          data-testid="timeline-all-channels"
+          @click="editor.toggleAllChannels()"
+        >
+          <Layers class="size-4" />
+        </button>
         <button
           type="button"
           class="grid size-[26px] place-items-center rounded-md"
@@ -500,24 +559,35 @@ const overlayStyle = {
     <!-- Body -->
     <div ref="bodyRef" class="relative flex flex-col" @pointerdown="onPressEmpty" @wheel="onWheel">
       <TimelineRuler :total="layout.total" :unit="layout.unit" :view="view" :lane-width="laneWidth" />
-      <TimelineGroup
-        v-for="group in groups"
-        :key="group.key"
-        :group="group"
-        :view="view"
-        :effect="data.groupEffects[group.key]!"
-        :label="data.groupLabels?.[group.key] ?? null"
-        :focused="group.key === (assigning ? assignKey : focusedKey)"
-        :assigning="assigning && group.key === assignKey"
-        :selection="selection"
-        :step-colors="data.stepColors"
-        :marker="markerOf(group)"
-        @press-block="(e, press) => onPressBlock(e, group, press)"
-        @dbl-empty="(e) => onDblEmpty(e, group)"
-        @add="onAdd(group)"
-        @assign="onAssign(group)"
-        @press-label="onPressLabel(group)"
-      />
+      <template v-for="{ group, heading } in rows" :key="group.key">
+        <!-- Category heading (all channels); another category's opens it in the panel. -->
+        <div
+          v-if="heading"
+          class="flex h-[20px] items-center border-b border-border/60 bg-muted/50 px-2.5 text-[10px] font-semibold uppercase tracking-wide"
+          :class="group.main ? 'text-foreground' : 'cursor-pointer text-muted-foreground hover:text-foreground'"
+          :data-category="heading"
+          data-testid="timeline-category"
+          @pointerdown.stop="!group.main && group.category && editor.requestCategory(group.category, { tab: activeTab })"
+        >
+          {{ categoryName(heading) }}
+        </div>
+        <TimelineGroup
+          :group="group"
+          :view="view"
+          :effect="data.groupEffects[group.key]!"
+          :label="data.groupLabels?.[group.key] ?? null"
+          :focused="group.main && group.key === (assigning ? assignKey : focusedKey)"
+          :assigning="group.main && assigning && group.key === assignKey"
+          :selection="group.main ? selection : null"
+          :step-colors="group.main ? data.stepColors : (data.stepColorsByCategory?.[group.category ?? ''] ?? [])"
+          :marker="markerOf(group)"
+          @press-block="(e, press) => onPressBlock(e, group, press)"
+          @dbl-empty="(e) => onDblEmpty(e, group)"
+          @add="onAdd(group)"
+          @assign="onAssign(group)"
+          @press-label="onPressLabel(group)"
+        />
+      </template>
 
       <!-- Playhead and snap guide over the lanes. -->
       <div class="pointer-events-none absolute bottom-0" :style="{ ...overlayStyle, top: `${RULER_HEIGHT_PX - 10}px` }">

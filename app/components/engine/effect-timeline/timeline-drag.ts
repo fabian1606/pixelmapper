@@ -84,10 +84,10 @@ export function dragLayer(target: DragTarget): EffectLayer {
 /** Timeline group of a drag target: the steps, or the motion/texture group holding the element. */
 export function dragGroup(layout: TimelineLayout, target: DragTarget): TimelineLayer {
   const layer = dragLayer(target);
-  if (layer === 'steps') return layout.layers.find(l => l.layer === 'steps')!;
+  if (layer === 'steps') return layout.layers.find(l => l.main && l.layer === 'steps')!;
   const id = (target as { id: string }).id;
-  return layout.layers.find(l => l.layer === layer && l.blocks.some(b => b.id === id))
-    ?? layout.layers.find(l => l.layer === layer)!;
+  return layout.layers.find(l => l.main && l.layer === layer && l.blocks.some(b => b.id === id))
+    ?? layout.layers.find(l => l.main && l.layer === layer)!;
 }
 
 /**

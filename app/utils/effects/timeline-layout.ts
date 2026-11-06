@@ -29,6 +29,10 @@
  * axis (the longest section of the axis unit over steps and every group),
  * while each group repeats on the cycle the engine plays for its effect:
  * its own layer together with the steps (`effectCycle`).
+ *
+ * All channels: `others` adds the steps and groups of further channel
+ * categories of the selection (key prefix `<category>/`). They share the
+ * axis, are never active, and repeat with their own category's steps.
  */
 import type { ChannelChaserConfig } from '~/utils/engine/types';
 import { compactRowMap, rowOf } from './element-rows';
@@ -37,6 +41,7 @@ import type { LayerSection, TimeUnit } from './timing';
 import { convertLength, speedLengthIn, unitFactor } from './timeline-units';
 import { createLayerTiming, DEFAULT_LAYER_BEATS } from './defaults';
 import type { Effect, EffectLayer, LayerTiming, MotionKind, Playback, TextureKind } from './types';
+import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -51,8 +56,20 @@ export interface TimelineGroupInput {
   items: readonly GroupItem[];
 }
 
+/** Steps and groups of one further channel category ("all channels"). */
+export interface TimelineCategoryInput {
+  category: ChannelCategoryKey;
+  /** Representative steps chaser of the category's channels (null = none). */
+  steps: ChannelChaserConfig | null;
+  groups: { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] };
+}
+
 /** Input of `computeTimelineLayout`. */
 export interface TimelineInput {
+  /** Category of the edited (panel) groups; set on their layers. */
+  category?: ChannelCategoryKey;
+  /** Further categories shown below (all channels), never active. */
+  others?: readonly TimelineCategoryInput[];
   /**
    * Single motion/texture pair (one group per layer). Used when `groups` is
    * absent — tests and the single-step helper.
@@ -119,6 +136,12 @@ export interface TimelineLayer {
   effectId: string | null;
   /** Timing of a motion/texture group (playhead); undefined for steps. */
   timing?: LayerTiming;
+  /** Channel category of the group (when given in the input). */
+  category?: ChannelCategoryKey;
+  /** The edited category's group (false for the further categories of "all channels"). */
+  main: boolean;
+  /** Steps groups: their chaser (playhead of a further category); undefined otherwise. */
+  chaser?: ChannelChaserConfig | null;
   /** Group of the active tab (expanded, coloured). */
   active: boolean;
   /** Content beyond the default (≥ 2 playing steps, ≥ 1 segment / texture). */
@@ -166,6 +189,10 @@ const EPS = 1e-9;
 interface LayerFacts {
   layer: EffectLayer;
   key: string;
+  category?: ChannelCategoryKey;
+  main: boolean;
+  /** Steps chaser of the fact's category. */
+  steps: ChannelChaserConfig | null;
   effectId: string | null;
   timing?: LayerTiming;
   items: readonly GroupItem[];
@@ -184,22 +211,32 @@ interface LayerFacts {
   fill?: boolean;
 }
 
-/** Groups per layer from the input (an empty layer gets one placeholder group). */
-function inputGroups(input: TimelineInput): { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] } {
-  const g = input.groups ?? {
-    motion: input.effect ? [{ effectId: null, ...input.effect.motion }] : [],
-    texture: input.effect ? [{ effectId: null, ...input.effect.texture }] : [],
-  };
+/** Groups per layer (an empty layer gets one placeholder group). */
+function withPlaceholders(g: { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] }): { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] } {
   const orPlaceholder = (list: readonly TimelineGroupInput[]): readonly TimelineGroupInput[] =>
     list.length > 0 ? list : [{ effectId: null, timing: createLayerTiming(), items: [] }];
   return { motion: orPlaceholder(g.motion), texture: orPlaceholder(g.texture) };
 }
 
-/** Facts of the steps and of every motion/texture group (steps missing → empty beat layer). */
-function layerFacts(input: TimelineInput): LayerFacts[] {
-  const { steps } = input;
+/** Groups of the edited category from the input. */
+function inputGroups(input: TimelineInput): { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] } {
+  return withPlaceholders(input.groups ?? {
+    motion: input.effect ? [{ effectId: null, ...input.effect.motion }] : [],
+    texture: input.effect ? [{ effectId: null, ...input.effect.texture }] : [],
+  });
+}
+
+/** Facts of one category: its steps and every motion/texture group (steps missing → empty beat layer). */
+function categoryFacts(
+  steps: ChannelChaserConfig | null,
+  groups: { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] },
+  prefix: string,
+  category: ChannelCategoryKey | undefined,
+  main: boolean,
+): LayerFacts[] {
   const stepsPlay = steps ? chaserSection(steps) !== null : false;
-  const stepsBase = { layer: 'steps' as const, key: 'steps', effectId: null, items: [], only: true };
+  const shared = { category, main, steps };
+  const stepsBase = { ...shared, layer: 'steps' as const, key: `${prefix}steps`, effectId: null, items: [], only: true };
   const stepsFacts: LayerFacts = steps
     ? {
         ...stepsBase,
@@ -211,12 +248,12 @@ function layerFacts(input: TimelineInput): LayerFacts[] {
         fill: !stepsPlay,
       }
     : { ...stepsBase, unit: 'beat', length: 0, offset: 0, playback: 'loop', hasContent: false };
-  const groups = inputGroups(input);
   const fromGroup = (layer: 'motion' | 'texture', g: TimelineGroupInput, only: boolean): LayerFacts => {
     const section = timingSection(g.timing);
     return {
+      ...shared,
       layer,
-      key: `${layer}:${g.effectId ?? 'new'}`,
+      key: `${prefix}${layer}:${g.effectId ?? 'new'}`,
       effectId: g.effectId,
       timing: g.timing,
       items: g.items,
@@ -232,6 +269,14 @@ function layerFacts(input: TimelineInput): LayerFacts[] {
     stepsFacts,
     ...groups.motion.map(g => fromGroup('motion', g, groups.motion.length === 1)),
     ...groups.texture.map(g => fromGroup('texture', g, groups.texture.length === 1)),
+  ];
+}
+
+/** Facts of the edited category, then of every further category. */
+function layerFacts(input: TimelineInput): LayerFacts[] {
+  return [
+    ...categoryFacts(input.steps ?? null, inputGroups(input), '', input.category, true),
+    ...(input.others ?? []).flatMap(o => categoryFacts(o.steps, withPlaceholders(o.groups), `${o.category}/`, o.category, false)),
   ];
 }
 
@@ -400,28 +445,38 @@ function groupSection(f: LayerFacts): LayerSection | null {
   return f.layer !== 'steps' && f.hasContent && f.timing ? timingSection(f.timing) : null;
 }
 
+/** Steps section of a chaser (null without one or when static). */
+function stepsSectionOf(steps: ChannelChaserConfig | null): LayerSection | null {
+  return steps ? chaserSection(steps) : null;
+}
+
 /** Computes the full timeline model (see file header). */
 export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
-  const { steps, activeLayer, bpm } = input;
+  const { activeLayer, bpm } = input;
   const facts = layerFacts(input);
-  const active = facts.find(f => f.layer === activeLayer)!;
+  const active = facts.find(f => f.main && f.layer === activeLayer)!;
   const unit = active.unit;
-  const stepsSection = steps ? chaserSection(steps) : null;
-  // The axis spans the longest section over the steps and every group.
-  const sections = [
-    ...(stepsSection ? [stepsSection] : []),
-    ...facts.map(groupSection).filter((x): x is LayerSection => x !== null),
-  ].filter(x => x.length > 0);
+  // Sections per category (steps + groups with elements); the axis spans all.
+  const byCategory = new Map<string, LayerSection[]>();
+  for (const f of facts) {
+    const key = f.main ? '' : f.category ?? '';
+    const list = byCategory.get(key) ?? [];
+    const section = f.layer === 'steps' ? stepsSectionOf(f.steps) : groupSection(f);
+    if (section && section.length > 0) list.push(section);
+    byCategory.set(key, list);
+  }
+  const sections = [...byCategory.values()].flat();
   const total = axisTotal(facts, sections, unit, active, bpm);
 
   const layers = facts.map((f): TimelineLayer => {
     const foreign = f.unit !== unit;
     const factor = unitFactor(f.unit, unit, bpm);
-    // Steps restart with the longest of all groups (the chasers' cycle);
-    // a group restarts with its own layer and the steps (its effect's cycle).
+    // Steps restart with the longest of their category's groups (the chasers'
+    // cycle); a group restarts with its own layer and the steps (its effect's cycle).
     const own = groupSection(f);
+    const stepsSection = stepsSectionOf(f.steps);
     const groupSections = f.layer === 'steps'
-      ? sections
+      ? byCategory.get(f.main ? '' : f.category ?? '') ?? []
       : [...(stepsSection ? [stepsSection] : []), ...(own ? [own] : [])].filter(x => x.length > 0);
     const cycle = cycleFor(groupSections, f.unit);
     // Static steps span the whole axis once (no repetitions).
@@ -432,14 +487,17 @@ export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
     const original = passes.find(p => !p.ghost && p.kind === 'pass' && !p.clipStart);
     const gapEnd = original ? original.start : 0;
     const blocks = f.layer === 'steps'
-      ? (steps ? stepBlocks(steps, bpm) : [])
+      ? (f.steps ? stepBlocks(f.steps, bpm) : [])
       : itemBlocks(f.layer, f.items);
-    const isActive = f.layer === activeLayer;
+    const isActive = f.main && f.layer === activeLayer;
     return {
       layer: f.layer,
       key: f.key,
       effectId: f.effectId,
       timing: f.timing,
+      category: f.category,
+      main: f.main,
+      chaser: f.layer === 'steps' ? f.steps : undefined,
       active: isActive,
       hasContent: f.hasContent,
       // Steps always show once the channels have any (a single step too); an
@@ -476,9 +534,9 @@ export function singleStepSpan(groups: TimelineInput['groups'] | null, steps: Ch
   return timelineLayer(computeTimelineLayout({ groups: groups ?? undefined, steps, activeLayer: 'steps', bpm }), 'steps').length;
 }
 
-/** The first group of one layer in a layout (steps: the only one). */
+/** The first group of one layer of the edited category (steps: the only one). */
 export function timelineLayer(layout: TimelineLayout, layer: EffectLayer): TimelineLayer {
-  return layout.layers.find(l => l.layer === layer)!;
+  return layout.layers.find(l => l.main && l.layer === layer)!;
 }
 
 /** The group with `key`, or undefined. */

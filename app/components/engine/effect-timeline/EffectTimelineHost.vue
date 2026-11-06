@@ -16,6 +16,11 @@
  * channel revision so drags show live); auto-open (rules 18/19) runs in the
  * editor store's reducer, fed by `useActiveEffectSync` — this host only
  * reads `timelineOpen` and never closes the timeline itself (rule 22).
+ *
+ * All channels (header toggle, selections with more than one channel
+ * category): every further category of the selection is added below with
+ * its own steps and groups (`others`), read-only here; a press there makes
+ * the panel open that category (`requestCategory`).
  * The host is always mounted on the project page, so it also installs the
  * Delete/Backspace gate of the Motion/Texture tabs (`effect-delete-key.ts`).
  */
@@ -29,8 +34,12 @@ import { useEffectClock } from '~/composables/effects/use-effect-clock';
 import { useHistory } from '~/components/engine/composables/use-history';
 import { createEffect } from '~/utils/effects/defaults';
 import { deleteElement } from '~/utils/effects/effect-edits';
+import { effectsForSelection, findEffectForSelection } from '~/utils/effects/effect-identity';
 import { computeTimelineLayout, groupsInput } from '~/utils/effects/timeline-layout';
+import type { TimelineCategoryInput } from '~/utils/effects/timeline-layout';
 import type { Effect } from '~/utils/effects/types';
+import { CHANNEL_CATEGORIES, getAvailableCategories } from '~/utils/engine/channel-categories';
+import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import { effectMembersLabel } from '~/utils/engine/fixture-set-label';
 import { useEffectDeleteKey } from './effect-delete-key';
 import { stepColors } from './step-colors';
@@ -42,8 +51,8 @@ import TimelineButton from './TimelineButton.vue';
 
 const engineStore = useEngineStore();
 const editor = useEffectEditorStore();
-const { effectId, timelineOpen, activeTab } = storeToRefs(editor);
-const { channelsRevision, sceneNodes, flatFixtures } = storeToRefs(engineStore);
+const { effectId, timelineOpen, activeTab, allChannels } = storeToRefs(editor);
+const { channelsRevision, sceneNodes, flatFixtures, effects } = storeToRefs(engineStore);
 const history = useHistory();
 const active = useActiveEffect();
 
@@ -74,6 +83,42 @@ function groupLabel(effect: Effect, selected: ReadonlySet<string | number>): str
   return effectMembersLabel(effect.fixtureIds, selected, id => fixtureNames.value.get(id), sceneNodes.value);
 }
 
+/** Channel categories of the selection, in panel order. */
+const availableCategories = computed<ChannelCategoryKey[]>(() => {
+  const counts = getAvailableCategories(active.fixtures.value);
+  return CHANNEL_CATEGORIES.map(c => c.id).filter(id => (counts[id] ?? 0) > 0);
+});
+
+/** One further category shown with "all channels". */
+interface OtherCategory {
+  input: TimelineCategoryInput;
+  effects: { motion: Effect[]; texture: Effect[] };
+  stepColors: string[];
+}
+
+/** The further categories while "all channels" is on (read-only rows below the edited one). */
+const others = computed<OtherCategory[]>(() => {
+  void channelsRevision.value;
+  void history.version.value;
+  const cat = active.category.value;
+  if (!allChannels.value || !cat || availableCategories.value.length < 2) return [];
+  const ids = active.fixtures.value.map(f => f.id);
+  return availableCategories.value.filter(c => c !== cat).map((c) => {
+    const fixtures = active.fixtures.value.filter(f => f.channels.some(ch => inCategory(c, ch.type, ch.role)));
+    const chaser = representativeChaser(fixtures, c);
+    const groups = {
+      motion: effectsForSelection(effects.value, c, 'motion', ids),
+      texture: effectsForSelection(effects.value, c, 'texture', ids),
+    };
+    const stepsEffect = findEffectForSelection(effects.value, c, 'steps', ids).effect;
+    return {
+      input: { category: c, steps: chaser, groups: groupsInput(groups) },
+      effects: groups,
+      stepColors: stepColors(fixtures, chaser?.stepsCount ?? 0, (t, r) => inCategory(c, t, r), stepsEffect),
+    };
+  });
+});
+
 /** Everything the timeline renders. */
 const data = computed<TimelineData | null>(() => {
   const cat = active.category.value;
@@ -93,18 +138,43 @@ const data = computed<TimelineData | null>(() => {
       if (label) groupLabels[`${layer}:${e.id}`] = label;
     }
   }
+  // Further categories (all channels): their groups by prefixed key.
+  const stepColorsByCategory: Record<string, string[]> = {};
+  for (const o of others.value) {
+    const c = o.input.category;
+    stepColorsByCategory[c] = o.stepColors;
+    for (const layer of ['motion', 'texture'] as const) {
+      if (o.effects[layer].length === 0) groupEffects[`${c}/${layer}:new`] = createEffect(c, layer, ids, 'new');
+      for (const e of o.effects[layer]) {
+        groupEffects[`${c}/${layer}:${e.id}`] = e;
+        const label = groupLabel(e, selected);
+        if (label) groupLabels[`${c}/${layer}:${e.id}`] = label;
+      }
+    }
+  }
   return {
     groupEffects,
     groupLabels,
     steps: chaser,
     stepColors: stepColors(active.fixtures.value, chaser?.stepsCount ?? 0, (t, r) => inCategory(cat, t, r), active.stepsEffect.value),
+    stepColorsByCategory,
+    category: cat,
+    categories: availableCategories.value,
     bpm: engineStore.engine.globalBpm.value,
   };
 });
 
 const layout = computed(() => {
   const d = data.value;
-  return d ? computeTimelineLayout({ groups: groupsInput(active.groups.value), steps: d.steps, activeLayer: activeTab.value, bpm: d.bpm }) : null;
+  if (!d) return null;
+  return computeTimelineLayout({
+    category: d.category,
+    groups: groupsInput(active.groups.value),
+    steps: d.steps,
+    others: others.value.map(o => o.input),
+    activeLayer: activeTab.value,
+    bpm: d.bpm,
+  });
 });
 
 /** Live playhead from the engine clock (only computed while shown). */

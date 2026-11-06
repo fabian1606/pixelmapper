@@ -70,11 +70,13 @@ export function computePlayhead(
     let progress = 0;
     let stepIndex: number | null = null;
     if (l.layer === 'steps') {
-      if (steps && l.hasContent) {
-        const pos = chaserStepPosition({ ...steps, cycle: l.cycle }, clock.beatTime, clock.timeMs);
+      // Steps of a further category (all channels) run on their own chaser.
+      const chaser = l.chaser ?? steps;
+      if (chaser && l.hasContent) {
+        const pos = chaserStepPosition({ ...chaser, cycle: l.cycle }, clock.beatTime, clock.timeMs);
         stepIndex = pos?.index ?? null;
         progress = layerProgress(
-          { speed: { ...steps.stepDuration, beatValue: l.length, timeMs: l.length }, playback: l.playback },
+          { speed: { ...chaser.stepDuration, beatValue: l.length, timeMs: l.length }, playback: l.playback },
           l.cycle, clock.beatTime, clock.timeMs,
         );
       }
@@ -91,7 +93,7 @@ export function computePlayhead(
     }
     const head: LayerPlayhead = { layer: l.layer, progress, axis: own, foreignUnit: l.foreignUnit, stepIndex };
     groups[l.key] = head;
-    layers[l.layer] ??= head;
+    if (l.main) layers[l.layer] ??= head;
   }
   return { axis, label: formatPosition(axis, layout.unit), layers, groups };
 }

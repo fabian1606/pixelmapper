@@ -6,6 +6,7 @@
  * resolved, split or stored.
  */
 import type { ChannelChaserConfig } from '~/utils/engine/types';
+import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import type { Effect } from '~/utils/effects/types';
 import type { TimelineStepsPort } from './use-timeline-steps';
 
@@ -47,6 +48,12 @@ export interface TimelineData {
   steps: ChannelChaserConfig | null;
   /** CSS colour per step (swatches, tint). */
   stepColors: string[];
+  /** Step colours of the further categories (all channels), by category. */
+  stepColorsByCategory?: Record<string, string[]>;
+  /** The edited (panel) category. */
+  category?: ChannelCategoryKey;
+  /** Every channel category of the selection (the all-channels toggle shows from two). */
+  categories?: ChannelCategoryKey[];
   /** Global BPM. */
   bpm: number;
 }

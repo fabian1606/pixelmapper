@@ -239,7 +239,17 @@ export function useActiveEffectSync(): void {
       return;
     }
     if (k !== editor.effectId) editor.openEffect(k, ids.value);
+    applyCategoryRequest();
   }, { immediate: true });
+
+  /** A timeline press in another category: once its session is open, select / switch tab. */
+  function applyCategoryRequest() {
+    const req = editor.categoryRequest;
+    if (!req || req.category !== active.category.value) return;
+    editor.clearCategoryRequest();
+    if (req.select) editor.select(req.select.layer, req.select.id);
+    else if (req.tab) editor.selectTab(req.tab);
+  }
 
   // Element ids from any source (rule 18 growth, pruning).
   watch(ids, (next, prev) => {

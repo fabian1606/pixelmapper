@@ -211,4 +211,20 @@ describe('useActiveEffect', () => {
     membership.toggle(a); // the group leaves again
     expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [loose.id]], ['eb', [a, b]]]);
   });
+
+  it('applies a timeline category request once the session of that category is open', async () => {
+    const { editor, engine, fixtures } = await setup();
+    const [a, b] = fixtures.map(f => f.id) as [string, string];
+    engine.setEffects([textureEffect('ea', [a, b])]);
+    editor.setPanelContext('intensity', fixtures);
+    await nextTick();
+    editor.requestCategory('color', { select: { layer: 'texture', id: 't-ea' } });
+    // The panel (sidebar) opens the category.
+    editor.setPanelContext('color', fixtures);
+    await nextTick();
+    expect(editor.selection).toEqual({ layer: 'texture', id: 't-ea' });
+    expect(editor.activeTab).toBe('texture');
+    expect(editor.categoryRequest).toBeNull();
+  });
 });
+
