@@ -30,7 +30,7 @@ import {
   reduceEditorState,
 } from '~/utils/effects/editor-state';
 import type { EditorAction, EditorState, LayerElementIds, LayerTools } from '~/utils/effects/editor-state';
-import type { EffectLayer } from '~/utils/effects/types';
+import type { Effect, EffectLayer } from '~/utils/effects/types';
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import type { Fixture } from '~/utils/engine/core/fixture';
 
@@ -86,6 +86,13 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
   function setAssigning(on: boolean) {
     assigning.value = on;
   }
+
+  /**
+   * Per effect id: the effect each fixture came from when assign mode added
+   * it, so removing it puts it back there (`assignMembers`). Session data,
+   * not reactive; kept when the mode ends so a later removal still works.
+   */
+  const assignOrigins = new Map<string, Map<string | number, Effect>>();
 
   // ── Getters ────────────────────────────────────────────────────────────────
 
@@ -224,6 +231,7 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     toggleTimelineSnap,
     assigning,
     setAssigning,
+    assignOrigins,
     selectedGradientStop,
     reassign,
     setGradientStop,

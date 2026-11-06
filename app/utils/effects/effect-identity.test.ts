@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createEffect, createMotionSegment } from './defaults';
-import { effectsForSelection, findEffectForSelection, removeFixturesFromEffects, resolveEffectForEdit, toggleEffectMember } from './effect-identity';
+import { assignMembers, effectsForSelection, findEffectForSelection, removeFixturesFromEffects, resolveEffectForEdit, toggleEffectMember } from './effect-identity';
 import type { Effect } from './types';
 
 /** Deterministic id source for new effects. */
@@ -196,5 +196,38 @@ describe('toggleEffectMember', () => {
 
   it('returns null for an unknown effect', () => {
     expect(toggleEffectMember([], 'x', 1)).toBeNull();
+  });
+});
+
+describe('assignMembers', () => {
+  it('moves a whole group in at once (one change per touched effect)', () => {
+    const list = [withMotion('a', [1]), withMotion('b', [2, 3]), withMotion('c', [4])];
+    const r = assignMembers(list, 'a', [2, 3, 4], true)!;
+    expect(r.effects.map(e => [e.id, e.fixtureIds])).toEqual([['a', [1, 2, 3, 4]]]);
+    expect(r.changes.map(c => [c.effectId, c.after?.fixtureIds ?? null])).toEqual([['a', [1, 2, 3, 4]], ['b', null], ['c', null]]);
+    expect([...r.left.entries()].map(([f, e]) => [f, e.id])).toEqual([[2, 'b'], [3, 'b'], [4, 'c']]);
+  });
+
+  it('puts leaving fixtures back where they came from', () => {
+    const list = [withMotion('a', [1]), withMotion('b', [2, 3])];
+    const joined = assignMembers(list, 'a', [2], true)!;
+    const back = assignMembers(joined.effects, 'a', [2], false, joined.left)!;
+    expect(back.effects.map(e => [e.id, e.fixtureIds])).toEqual([['a', [1]], ['b', [3, 2]]]);
+  });
+
+  it('re-creates an origin that was deleted when it emptied', () => {
+    const list = [withMotion('a', [1]), withMotion('b', [2])];
+    const joined = assignMembers(list, 'a', [2], true)!;
+    expect(joined.effects.map(e => e.id)).toEqual(['a']);
+    const back = assignMembers(joined.effects, 'a', [2], false, joined.left)!;
+    expect(back.effects.map(e => [e.id, e.fixtureIds])).toEqual([['a', [1]], ['b', [2]]]);
+    // The motion of b comes back too.
+    expect(back.effects[1]!.motion.items).toHaveLength(1);
+    expect(back.changes.find(c => c.effectId === 'b')).toMatchObject({ before: null });
+  });
+
+  it('just leaves without an origin', () => {
+    const r = assignMembers([withMotion('a', [1, 2])], 'a', [2], false)!;
+    expect(r.effects.map(e => [e.id, e.fixtureIds])).toEqual([['a', [1]]]);
   });
 });

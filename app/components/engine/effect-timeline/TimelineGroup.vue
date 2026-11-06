@@ -13,7 +13,9 @@
  * Several effects of one layer (a mixed selection) are several groups; the
  * label then names the fixtures of each ("Front", "Robe Pixel 8",
  * "3 of 5", shared naming in `fixture-set-label.ts`). The focused group (its
- * element is selected: member mode) gets a highlighted label column.
+ * element is selected) gets a highlighted label column and the assign
+ * button (group icon) on the label's right — it starts assign mode for this
+ * group's effect and stays visible while it runs.
  *
  * Emits presses; selection, drags and creation live in `EffectTimeline`.
  * Presses on empty lane space bubble to the timeline body (rule 6).
@@ -32,7 +34,7 @@ import type { BlockPart } from './TimelineBlock.vue';
 import TimelineGhost from './TimelineGhost.vue';
 import { axisPct } from './timeline-view';
 import type { TimelineView } from './timeline-view';
-import { Plus, Timer } from 'lucide-vue-next';
+import { Group, Plus, Timer } from 'lucide-vue-next';
 
 /** A pressed block with the pass it was drawn in. */
 export interface BlockPress {
@@ -51,6 +53,8 @@ const props = defineProps<{
   label: string | null;
   /** The group's effect is focused (an element of it is selected). */
   focused: boolean;
+  /** Assign mode runs on this group's effect (button pressed). */
+  assigning: boolean;
   selection: EditorSelection | null;
   /** CSS colour per step (swatch, tint, once-hold line). */
   stepColors: readonly string[];
@@ -62,7 +66,12 @@ const emit = defineEmits<{
   pressBlock: [event: PointerEvent, press: BlockPress];
   dblEmpty: [event: MouseEvent];
   add: [];
+  /** Assign button: start / stop assign mode for this group's effect. */
+  assign: [];
 }>();
+
+/** Assign button: on a selected motion/texture effect group (and while its mode runs). */
+const showAssign = computed(() => props.group.layer !== 'steps' && props.group.effectId !== null && (props.focused || props.assigning));
 
 /** Fallback colour of motion blocks and the once-hold line (FX blue). */
 const FX_COLOR = '#6f9fd8';
@@ -159,8 +168,9 @@ function onLaneDblClick(event: MouseEvent) {
   >
     <!-- Label column (the focused group: primary tint + edge) -->
     <div
-      class="flex min-w-0 shrink-0 select-none flex-col border-l-2 px-2.5"
+      class="relative flex min-w-0 shrink-0 select-none flex-col border-l-2 pl-2.5"
       :class="[
+        showAssign ? 'pr-7' : 'pr-2.5',
         group.active ? 'justify-start pt-[7px]' : 'justify-center',
         focused ? 'border-primary bg-primary/10' : 'border-transparent bg-muted/30',
       ]"
@@ -176,6 +186,29 @@ function onLaneDblClick(event: MouseEvent) {
       <span v-else class="flex items-center gap-1 truncate whitespace-nowrap text-[11px] text-muted-foreground/80">
         <Timer v-if="group.foreignUnit" class="size-3 shrink-0" />{{ LAYER_NAMES[group.layer] }}<template v-if="label"> · <span data-testid="timeline-group-label">{{ label }}</span></template>
       </span>
+
+      <!-- Assign button: right of the label while the group is selected (or assigning). -->
+      <button
+        v-if="showAssign"
+        type="button"
+        class="absolute right-1 grid size-[22px] place-items-center rounded-md"
+        :class="[
+          group.active ? 'top-[5px]' : 'top-1/2 -translate-y-1/2',
+          assigning
+            ? 'bg-primary/20 text-primary hover:bg-primary/30'
+            : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+        ]"
+        :aria-pressed="assigning"
+        :title="assigning
+          ? 'Add or remove fixtures affected by this effect — click a group, double-click to go deeper (Esc to finish)'
+          : 'Add or remove fixtures affected by this effect'"
+        aria-label="Add or remove fixtures affected by this effect"
+        data-testid="timeline-assign"
+        @pointerdown.stop
+        @click.stop="emit('assign')"
+      >
+        <Group class="size-3.5" />
+      </button>
     </div>
 
     <!-- Lane -->

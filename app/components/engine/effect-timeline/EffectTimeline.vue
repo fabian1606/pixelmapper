@@ -7,10 +7,10 @@
  * has — the white playhead and — only while dragging — the dashed snap guide.
  *
  * A selected element focuses its group: its label is highlighted and every
- * edit, creation and deletion goes to that group's effect. The header's
- * assign button (next to the magnet, Motion/Texture tabs) starts assign
- * mode on the focused group — or the layer's only group — so canvas clicks
- * add / remove fixtures (`use-effect-membership.ts`); Esc ends it.
+ * edit, creation and deletion goes to that group's effect. Each effect
+ * group's assign button (group icon in its label, on hover) focuses that
+ * group and starts assign mode, so canvas clicks add / remove fixtures
+ * (`use-effect-membership.ts`); Esc or the button again ends it.
  *
  * Interaction (design rules 1–3, 6, 7, 23–30):
  * - click selects (shared store selection: panel + canvas follow); a click
@@ -54,7 +54,7 @@ import type { ViewState } from './timeline-view';
 import TimelineGroup from './TimelineGroup.vue';
 import type { BlockPress } from './TimelineGroup.vue';
 import TimelineRuler from './TimelineRuler.vue';
-import { Magnet, Maximize2, MousePointerClick, X } from 'lucide-vue-next';
+import { Magnet, Maximize2, X } from 'lucide-vue-next';
 
 const props = defineProps<{
   layout: TimelineLayout;
@@ -191,17 +191,27 @@ const focusedKey = computed(() => {
   return props.layout.layers.find(l => l.layer === sel.layer && l.blocks.some(b => b.id === sel.id))?.key ?? null;
 });
 
-/** Group assign mode would work on: the focused one, else the active layer's only effect group. */
+/** Group assign mode works on: the focused one, else the active layer's only effect group. */
 const assignKey = computed(() => {
   if (focusedKey.value) return focusedKey.value;
   const own = props.layout.layers.filter(l => l.layer === activeTab.value && l.effectId !== null);
   return own.length === 1 ? own[0]!.key : null;
 });
 
-/** Assign button: toggles the mode (needs a group to assign to). */
-function toggleAssign() {
-  if (!assigning.value && !assignKey.value) return;
-  editor.setAssigning(!assigning.value);
+/**
+ * Assign button of a group: stops the mode when it runs on this group;
+ * otherwise focuses the group (its first element; switches the tab of a
+ * greyed group) and starts the mode for it.
+ */
+function onAssign(group: TimelineLayer) {
+  if (assigning.value && assignKey.value === group.key) {
+    editor.setAssigning(false);
+    return;
+  }
+  const first = group.blocks[0];
+  if (first) editor.select(group.layer, first.id);
+  else if (group.layer !== activeTab.value) editor.selectTab(group.layer);
+  editor.setAssigning(true);
 }
 
 /** Effect id of the group holding element `id` of `layer` (null = placeholder / none). */
@@ -446,23 +456,6 @@ const overlayStyle = {
         >
           <Maximize2 class="size-3.5" />
         </button>
-        <!-- Assign mode: canvas clicks add / remove fixtures of the focused effect. -->
-        <button
-          v-if="activeTab !== 'steps'"
-          type="button"
-          class="grid size-[26px] place-items-center rounded-md disabled:pointer-events-none disabled:opacity-40"
-          :class="assigning ? 'bg-primary/15 text-primary hover:bg-primary/25' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
-          :disabled="!assigning && !assignKey"
-          :aria-pressed="assigning"
-          :title="assigning
-            ? 'Assign fixtures: on — click fixtures to add or remove them (Esc to finish)'
-            : assignKey ? 'Assign fixtures: click fixtures to add them to this effect or remove them' : 'Assign fixtures: select an element of an effect first'"
-          aria-label="Assign fixtures"
-          data-testid="timeline-assign"
-          @click="toggleAssign()"
-        >
-          <MousePointerClick class="size-4" />
-        </button>
         <button
           type="button"
           class="grid size-[26px] place-items-center rounded-md"
@@ -499,12 +492,14 @@ const overlayStyle = {
         :effect="data.groupEffects[group.key]!"
         :label="data.groupLabels?.[group.key] ?? null"
         :focused="group.key === (assigning ? assignKey : focusedKey)"
+        :assigning="assigning && group.key === assignKey"
         :selection="selection"
         :step-colors="data.stepColors"
         :marker="markerOf(group)"
         @press-block="(e, press) => onPressBlock(e, group, press)"
         @dbl-empty="(e) => onDblEmpty(e, group)"
         @add="onAdd(group)"
+        @assign="onAssign(group)"
       />
 
       <!-- Playhead and snap guide over the lanes. -->

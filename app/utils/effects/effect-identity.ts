@@ -251,45 +251,115 @@ export function removeFixturesFromEffects(
 
 // ── Membership ───────────────────────────────────────────────────────────────
 
-/** Result of `toggleEffectMember`. */
+/** Result of `assignMembers` / `toggleEffectMember`. */
 export interface MembershipChange {
   /** The next effect list (input list untouched). */
   effects: Effect[];
   /** Per-effect changes (one undo step); empty when nothing changed. */
   changes: EffectChange[];
-  /** True when the fixture joined the effect, false when it left. */
+  /** True when the fixtures joined the effect, false when they left. */
   joined: boolean;
+  /**
+   * Joining fixtures: the effect each one left (its state just before), so
+   * leaving later can put it back there (`origins` of the next call).
+   */
+  left: Map<FixtureId, Effect>;
 }
 
 /**
- * Member mode of the timeline: `fixtureId` joins the effect `effectId` —
- * leaving its old effect of the same (category, layer), which is deleted
- * when it empties — or, when it already is a member, leaves it (the effect
- * is deleted when it was the last member). Null for an unknown effect.
+ * Assign mode of the timeline: `fixtureIds` join the effect `effectId`
+ * (`join`) or leave it.
+ *
+ * - Joining takes each fixture out of its old effect of the same (category,
+ *   layer) — deleted when it empties — and reports that effect in `left`.
+ * - Leaving puts each fixture back into the effect it came from
+ *   (`origins`): into that effect when it still exists in the slot, else
+ *   into a re-created copy of it. Without an origin the fixture just leaves.
+ *   The target is deleted when its last fixture leaves.
+ *
+ * Null for an unknown effect.
+ */
+export function assignMembers(
+  effects: readonly Effect[],
+  effectId: string,
+  fixtureIds: readonly FixtureId[],
+  join: boolean,
+  origins: ReadonlyMap<FixtureId, Effect> = new Map(),
+): MembershipChange | null {
+  const target = effects.find(e => e.id === effectId);
+  if (!target) return null;
+  const work = new Map<string, Effect | null>(effects.map(e => [e.id, e] as const));
+  const created: string[] = [];
+  const left = new Map<FixtureId, Effect>();
+  /** Writable copy of an effect in the working set. */
+  const edit = (id: string): Effect => {
+    const cur = work.get(id)!;
+    const copy = effects.find(e => e.id === id) === cur ? cloneEffect(cur) : cur;
+    work.set(id, copy);
+    return copy;
+  };
+  /** Removes `f` from effect `id`; an emptied effect is deleted. */
+  const remove = (id: string, f: FixtureId) => {
+    const e = edit(id);
+    e.fixtureIds = e.fixtureIds.filter(x => x !== f);
+    if (e.fixtureIds.length === 0) work.set(id, null);
+  };
+
+  for (const f of new Set(fixtureIds)) {
+    const t = work.get(target.id) ?? null;
+    const member = !!t && t.fixtureIds.includes(f);
+    if (join && !member) {
+      if (!t) continue;
+      const old = [...work.values()].find(e => e && e.id !== target.id && inSlot(e, target.category, target.layer) && e.fixtureIds.includes(f));
+      if (old) {
+        left.set(f, cloneEffect(old));
+        remove(old.id, f);
+      }
+      edit(target.id).fixtureIds.push(f);
+    }
+    else if (!join && member) {
+      remove(target.id, f);
+      const origin = origins.get(f);
+      if (!origin || !inSlot(origin, target.category, target.layer) || origin.id === target.id) continue;
+      const back = work.get(origin.id);
+      if (back) {
+        if (!back.fixtureIds.includes(f)) edit(origin.id).fixtureIds.push(f);
+      }
+      else {
+        // The origin was deleted (emptied): bring it back with this fixture.
+        work.set(origin.id, { ...cloneEffect(origin), fixtureIds: [f] });
+        if (!effects.some(e => e.id === origin.id) && !created.includes(origin.id)) created.push(origin.id);
+      }
+    }
+  }
+
+  const changes: EffectChange[] = [];
+  const next: Effect[] = [];
+  for (const e of effects) {
+    const after = work.get(e.id) ?? null;
+    if (after !== e) changes.push({ effectId: e.id, before: e, after });
+    if (after) next.push(after);
+  }
+  for (const id of created) {
+    const after = work.get(id) ?? null;
+    if (!after) continue;
+    changes.push({ effectId: id, before: null, after });
+    next.push(after);
+  }
+  return { effects: next, changes, joined: join, left };
+}
+
+/**
+ * Single-fixture toggle: `fixtureId` joins the effect when it is no member,
+ * else leaves it (back to its origin, see `assignMembers`).
  */
 export function toggleEffectMember(
   effects: readonly Effect[],
   effectId: string,
   fixtureId: FixtureId,
+  origins: ReadonlyMap<FixtureId, Effect> = new Map(),
 ): MembershipChange | null {
   const target = effects.find(e => e.id === effectId);
   if (!target) return null;
-  const joined = !target.fixtureIds.includes(fixtureId);
-  const changes: EffectChange[] = [];
-  const next: Effect[] = [];
-  for (const e of effects) {
-    let after: Effect | null = e;
-    if (e.id === target.id) {
-      const ids = joined ? [...e.fixtureIds, fixtureId] : e.fixtureIds.filter(id => id !== fixtureId);
-      after = ids.length > 0 ? { ...cloneEffect(e), fixtureIds: ids } : null;
-    }
-    else if (joined && inSlot(e, target.category, target.layer) && e.fixtureIds.includes(fixtureId)) {
-      // Leaves its old effect of the slot (a fixture has one per slot).
-      const ids = e.fixtureIds.filter(id => id !== fixtureId);
-      after = ids.length > 0 ? { ...cloneEffect(e), fixtureIds: ids } : null;
-    }
-    if (after !== e) changes.push({ effectId: e.id, before: e, after });
-    if (after) next.push(after);
-  }
-  return { effects: next, changes, joined };
+  return assignMembers(effects, effectId, [fixtureId], !target.fixtureIds.includes(fixtureId), origins);
 }

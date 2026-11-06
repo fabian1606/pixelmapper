@@ -9,6 +9,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { effectScope, nextTick } from 'vue';
 import { Fixture } from '~/utils/engine/core/fixture';
+import { FixtureGroup } from '~/utils/engine/core/group';
 import { createEffect, createTexture } from '~/utils/effects/defaults';
 import { addTexture, updateTexture } from '~/utils/effects/effect-edits';
 
@@ -30,6 +31,11 @@ async function setup() {
   const editor = useEffectEditorStore();
   const engine = useEngineStore();
   const fixtures = [Fixture.createRGBFixture('a'), Fixture.createRGBFixture('b')];
+  // A sidebar group "Pair" with both fixtures plus a loose third one ('c').
+  const loose = Fixture.createRGBFixture('c');
+  const pair = new FixtureGroup('g-pair', 'Pair');
+  for (const f of fixtures) pair.addChild(f);
+  engine.sceneNodes = [pair, loose];
   editor.setPanelContext('color', fixtures);
   const { useEffectMembership } = await import('./use-effect-membership');
   const scope = effectScope();
@@ -40,7 +46,7 @@ async function setup() {
   await nextTick();
   // Edits go to the active tab's layer.
   editor.selectTab('texture');
-  return { editor, engine, history: useHistory(), active, membership, scope, fixtures };
+  return { editor, engine, history: useHistory(), active, membership, scope, fixtures, loose };
 }
 
 /** A texture effect with one noise texture (id `t-<id>`). */
@@ -129,7 +135,8 @@ describe('useActiveEffect', () => {
     expect(membership.toggle(b)).toBe(false);
     editor.setAssigning(true);
     expect(membership.target.value?.id).toBe('ea');
-    expect(membership.hint(b)).toMatchObject({ join: true, label: expect.stringMatching(/^Texture · /) });
+    // b sits in the sidebar group "Pair": a click works on the group.
+    expect(membership.hint(b)).toMatchObject({ join: true, label: expect.stringMatching(/^Pair → Texture/) });
 
     expect(membership.toggle(b)).toBe(true);
     expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [a, b]]]);
@@ -152,7 +159,7 @@ describe('useActiveEffect', () => {
     engine.setEffects([textureEffect('ea', [a])]);
     await nextTick();
     expect(membership.target.value?.id).toBe('ea');
-    expect(membership.hint(a)).toMatchObject({ join: false, label: expect.stringMatching(/^Texture · /) });
+    expect(membership.hint(a)).toMatchObject({ join: true, label: expect.stringMatching(/^Pair → Texture/) });
     expect(membership.toggle(b)).toBe(true);
     expect(engine.effects[0]!.fixtureIds).toEqual([a, b]);
   });
@@ -165,5 +172,43 @@ describe('useActiveEffect', () => {
     editor.setAssigning(true);
     editor.closeEffect();
     expect(editor.assigning).toBe(false);
+  });
+
+  it('assign clicks work on the group first; a double-click goes to the fixture (one step)', async () => {
+    const { editor, engine, history, membership, fixtures, loose } = await setup();
+    const [a, b] = fixtures.map(f => f.id) as [string, string];
+    engine.setEffects([textureEffect('ea', [loose.id as string]), textureEffect('eb', [a, b])]);
+    editor.setPanelContext('color', [...fixtures, loose]);
+    await nextTick();
+    editor.select('texture', 't-ea');
+    editor.setAssigning(true);
+
+    // Single click on a: the whole group "Pair" joins.
+    expect(membership.hint(a)).toMatchObject({ join: true, label: expect.stringMatching(/^Pair → Texture/) });
+    membership.toggle(a);
+    expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [loose.id, a, b]]]);
+
+    // Second click on a right away: double-click → only a (the group step is replaced).
+    const undoDepth = history.canUndo.value;
+    membership.toggle(a);
+    expect(undoDepth).toBe(true);
+    expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [loose.id, a]], ['eb', [b]]]);
+    history.undo();
+    expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [loose.id]], ['eb', [a, b]]]);
+  });
+
+  it('removing puts fixtures back into the effect they came from (re-created when emptied)', async () => {
+    const { editor, engine, membership, fixtures, loose } = await setup();
+    const [a, b] = fixtures.map(f => f.id) as [string, string];
+    engine.setEffects([textureEffect('ea', [loose.id as string]), textureEffect('eb', [a, b])]);
+    editor.setPanelContext('color', [...fixtures, loose]);
+    await nextTick();
+    editor.select('texture', 't-ea');
+    editor.setAssigning(true);
+    membership.toggle(a); // the group joins, eb empties and is deleted
+    expect(engine.effects.map(e => e.id)).toEqual(['ea']);
+    await new Promise(r => setTimeout(r, 350)); // no double-click
+    membership.toggle(a); // the group leaves again
+    expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [loose.id]], ['eb', [a, b]]]);
   });
 });

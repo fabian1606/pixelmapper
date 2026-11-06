@@ -386,18 +386,25 @@ describe('groups of a mixed selection', () => {
     wrapper.unmount();
   });
 
-  it('assign button: disabled without a focused group, toggles the mode with one; Esc ends it', async () => {
+  it('assign button sits in the selected group label; it toggles the mode, Esc ends it', async () => {
     const { store, wrapper } = mountGroups();
     const button = () => wrapper.find('[data-testid="timeline-assign"]');
-    expect(button().attributes('disabled')).toBeDefined();
+    // No group selected: no button.
+    expect(button().exists()).toBe(false);
 
-    store.select('motion', 's-a');
+    store.select('motion', 's-b');
     await wrapper.vm.$nextTick();
-    expect(button().attributes('disabled')).toBeUndefined();
+    const groups = wrapper.findAll('[data-testid="timeline-group"][data-layer="motion"]');
+    expect(groups[0]!.find('[data-testid="timeline-assign"]').exists()).toBe(false);
+    expect(groups[1]!.find('[data-testid="timeline-assign"]').exists()).toBe(true);
+
     await button().trigger('click');
     expect(store.assigning).toBe(true);
     expect(button().attributes('aria-pressed')).toBe('true');
+    await button().trigger('click');
+    expect(store.assigning).toBe(false);
 
+    await button().trigger('click');
     await wrapper.find('[data-testid="effect-timeline"]').trigger('keydown', { key: 'Escape' });
     expect(store.assigning).toBe(false);
     wrapper.unmount();
