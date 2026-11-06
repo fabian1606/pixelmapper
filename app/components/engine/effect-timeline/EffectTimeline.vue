@@ -199,6 +199,22 @@ const assignKey = computed(() => {
 });
 
 /**
+ * Press on a group's label: switches to its tab like a press on one of its
+ * blocks (rule 2). An effect group also gets selected (its first element,
+ * unless it already is), so its assign button shows; steps and an empty
+ * placeholder group only switch the tab.
+ */
+function onPressLabel(group: TimelineLayer) {
+  focusRoot();
+  const first = group.blocks[0];
+  if (group.layer !== 'steps' && group.effectId !== null && first) {
+    if (focusedKey.value !== group.key) editor.select(group.layer, first.id);
+    return;
+  }
+  editor.selectTab(group.layer);
+}
+
+/**
  * Assign button of a group: stops the mode when it runs on this group;
  * otherwise focuses the group (its first element; switches the tab of a
  * greyed group) and starts the mode for it.
@@ -500,6 +516,7 @@ const overlayStyle = {
         @dbl-empty="(e) => onDblEmpty(e, group)"
         @add="onAdd(group)"
         @assign="onAssign(group)"
+        @press-label="onPressLabel(group)"
       />
 
       <!-- Playhead and snap guide over the lanes. -->

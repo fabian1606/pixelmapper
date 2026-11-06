@@ -410,6 +410,34 @@ describe('groups of a mixed selection', () => {
     wrapper.unmount();
   });
 
+  it('a press on the greyed Steps label switches back to the Steps tab', async () => {
+    const { store, wrapper } = mountTimeline(motionEffect(), chaser(2, 2));
+    store.selectTab('motion');
+    await wrapper.vm.$nextTick();
+    await wrapper.find('[data-testid="timeline-group"][data-layer="steps"] [data-testid="timeline-label"]').trigger('pointerdown');
+    expect(store.activeTab).toBe('steps');
+    expect(wrapper.find('[data-testid="effect-timeline"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('a press on a group label switches the tab and selects that group', async () => {
+    const { store, wrapper } = mountGroups();
+    const label = (layer: string, i = 0) => wrapper.findAll(`[data-testid="timeline-group"][data-layer="${layer}"] [data-testid="timeline-label"]`)[i]!;
+    await label('motion', 1).trigger('pointerdown');
+    expect(store.activeTab).toBe('motion');
+    expect(store.selection).toEqual({ layer: 'motion', id: 's-b' });
+    await wrapper.vm.$nextTick();
+    // Steps has no blocks here (no chaser) → its label is hidden; switch via the store-visible tab instead.
+    store.selectTab('texture');
+    await wrapper.vm.$nextTick();
+    await label('texture').trigger('pointerdown');
+    expect(store.activeTab).toBe('texture');
+    await label('motion', 0).trigger('pointerdown');
+    expect(store.activeTab).toBe('motion');
+    expect(store.selection).toEqual({ layer: 'motion', id: 's-a' });
+    wrapper.unmount();
+  });
+
   it('deletes in the group of the selected element', async () => {
     const { store, port, wrapper } = mountGroups();
     store.select('motion', 's-b');

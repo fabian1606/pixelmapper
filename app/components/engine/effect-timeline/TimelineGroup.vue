@@ -68,6 +68,8 @@ const emit = defineEmits<{
   add: [];
   /** Assign button: start / stop assign mode for this group's effect. */
   assign: [];
+  /** Press on the label column: switch to this group's tab (and select the group). */
+  pressLabel: [];
 }>();
 
 /** Assign button: on a selected motion/texture effect group (and while its mode runs). */
@@ -168,7 +170,7 @@ function onLaneDblClick(event: MouseEvent) {
   >
     <!-- Label column (the focused group: primary tint + edge) -->
     <div
-      class="relative flex min-w-0 shrink-0 select-none flex-col border-l-2 pl-2.5"
+      class="relative flex min-w-0 shrink-0 cursor-pointer select-none flex-col border-l-2 pl-2.5"
       :class="[
         showAssign ? 'pr-7' : 'pr-2.5',
         group.active ? 'justify-start pt-[7px]' : 'justify-center',
@@ -177,6 +179,7 @@ function onLaneDblClick(event: MouseEvent) {
       :style="{ width: `${LABEL_WIDTH_PX}px` }"
       :title="labelTitle"
       data-testid="timeline-label"
+      @pointerdown.stop="emit('pressLabel')"
     >
       <template v-if="group.active">
         <span class="text-xs font-semibold text-foreground">{{ LAYER_NAMES[group.layer] }}</span>
