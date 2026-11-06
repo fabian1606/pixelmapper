@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
-import { defineComponent, h, nextTick, shallowRef } from 'vue';
+import { computed, defineComponent, h, nextTick, shallowRef } from 'vue';
 import { createEffect, createMotionSegment, createTexture } from '~/utils/effects/defaults';
 import { setPatternLine } from '~/utils/effects/pattern';
 import type { Effect, StepGradient } from '~/utils/effects/types';
@@ -22,6 +22,9 @@ let previewed: Effect | null = null;
 vi.mock('~/composables/effects/use-active-effect', () => ({
   useActiveEffect: () => ({
     effect,
+    stepsEffect: effect,
+    focused: effect,
+    groups: computed(() => ({ motion: effect.value ? [effect.value] : [], texture: effect.value ? [effect.value] : [] })),
     category: shallowRef('color'),
     fixtures,
     stepsChaser: shallowRef(null),
@@ -126,7 +129,7 @@ beforeEach(() => {
 
 describe('Gradient tool + overlay (Steps tab)', () => {
   it('takes the drag without touching the fixture selection, creates the gradient as one baked step', async () => {
-    const editor = showEffect(createEffect('color', ['a']), 'steps');
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'steps');
     editor.select('steps', '0');
     editor.setTool('steps', 'gradient');
     const { wrapper, parentDown } = mountOverlay();
@@ -147,7 +150,7 @@ describe('Gradient tool + overlay (Steps tab)', () => {
   });
 
   it('re-dragging on a gradient step only moves the line (stops kept)', async () => {
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.gradients = [gradient()];
     const editor = showEffect(e, 'steps');
     editor.select('steps', '0');
@@ -165,7 +168,7 @@ describe('Gradient tool + overlay (Steps tab)', () => {
   });
 
   it('shows end handles in their stop colors, a dot per middle stop and a yellow ring on the selected stop', async () => {
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.gradients = [gradient()];
     const editor = showEffect(e, 'steps');
     editor.select('steps', '0');
@@ -188,7 +191,7 @@ describe('Gradient tool + overlay (Steps tab)', () => {
   });
 
   it('drags a stop along the line and a line end, one undo step each', async () => {
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.gradients = [gradient()];
     const editor = showEffect(e, 'steps');
     editor.select('steps', '0');
@@ -209,7 +212,7 @@ describe('Gradient tool + overlay (Steps tab)', () => {
   });
 
   it('double-click on the line adds a stop and selects it', async () => {
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.gradients = [gradient(2)];
     const editor = showEffect(e, 'steps');
     editor.select('steps', '0');
@@ -223,7 +226,7 @@ describe('Gradient tool + overlay (Steps tab)', () => {
   });
 
   it('Backspace deletes the selected stop; the last but one turns the step solid (baked edit)', async () => {
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.gradients = [gradient()];
     const editor = showEffect(e, 'steps');
     editor.select('steps', '0');
@@ -252,7 +255,7 @@ describe('Pattern tool, numbers and Reassign (Motion tab)', () => {
   });
 
   it('drags a line into a new pattern segment and shows its numbers (1-2-1-2)', async () => {
-    const editor = showEffect(createEffect('color', ['f0', 'f1', 'f2', 'f3']), 'motion');
+    const editor = showEffect(createEffect('color', 'motion', ['f0', 'f1', 'f2', 'f3']), 'motion');
     editor.setTool('motion', 'pattern');
     const { wrapper } = mountOverlay();
     await nextTick();
@@ -280,7 +283,7 @@ describe('Pattern tool, numbers and Reassign (Motion tab)', () => {
   /** Effect with a selected pattern segment and a running Reassign session. */
   async function session(hit?: (x: number, y: number) => string | null) {
     const seg = setPatternLine(createMotionSegment('pattern'), { x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 });
-    const e = createEffect('color', ['f0', 'f1', 'f2', 'f3']);
+    const e = createEffect('color', 'motion', ['f0', 'f1', 'f2', 'f3']);
     e.motion.items = [seg];
     const editor = showEffect(e, 'motion');
     editor.startReassign(seg.id);
@@ -350,7 +353,7 @@ describe('spot width handle (FR-C)', () => {
   it('dragging the handle into the rig makes a spot, out again a band', async () => {
     fixtures.value = [[0.3, 0.3], [0.7, 0.7]].map(([x, y], i) => ({ id: `f${i}`, fixturePosition: { x: x!, y: y! }, channels: [] }));
     const seg = createMotionSegment('travel', { origin: { x: 0.2, y: 0.5 }, target: { x: 0.8, y: 0.5 } });
-    const e = createEffect('color', ['f0', 'f1']);
+    const e = createEffect('color', 'motion', ['f0', 'f1']);
     e.motion.items = [seg];
     const editor = showEffect(e, 'motion');
     editor.select('motion', seg.id);
@@ -382,7 +385,7 @@ describe('texture areas (AR-A)', () => {
     const t1 = createTexture('noise', { anchor: 'space', area: { center: { x: 0.3, y: 0.3 }, size: { x: 0.2, y: 0.2 } } });
     const t2 = createTexture('sparkle', { anchor: 'space', area: { center: { x: 0.7, y: 0.7 }, size: { x: 0.2, y: 0.2 } } });
     const t3 = createTexture('strobe');
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.texture.items = [t1, t2, t3];
     const editor = showEffect(e, 'texture');
     editor.select('texture', t1.id);

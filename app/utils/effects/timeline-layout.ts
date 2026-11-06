@@ -22,20 +22,44 @@
  *
  * Element blocks are stored in progress units (0–1 of the layer); the
  * helpers below project them onto a pass.
+ *
+ * Groups: motion and texture are separate effects, and a selection can
+ * touch several effects of one layer ("Motion A", "Motion B"). Each one is
+ * its own group (`TimelineLayer` with `effectId`); all groups share the
+ * axis (the longest section of the axis unit over steps and every group),
+ * while each group repeats on the cycle the engine plays for its effect:
+ * its own layer together with the steps (`effectCycle`).
  */
 import type { ChannelChaserConfig } from '~/utils/engine/types';
 import { compactRowMap, rowOf } from './element-rows';
-import { chaserSection, chaserStepLengths, cycleFor, effectSections, speedUnit, stepStarts, timingSection } from './timing';
+import { chaserSection, chaserStepLengths, cycleFor, speedUnit, stepStarts, timingSection } from './timing';
 import type { LayerSection, TimeUnit } from './timing';
 import { convertLength, speedLengthIn, unitFactor } from './timeline-units';
-import { createEffect, DEFAULT_LAYER_BEATS } from './defaults';
-import type { Effect, EffectLayer, MotionKind, Playback, TextureKind } from './types';
+import { createLayerTiming, DEFAULT_LAYER_BEATS } from './defaults';
+import type { Effect, EffectLayer, LayerTiming, MotionKind, Playback, TextureKind } from './types';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
+/** Item of a motion/texture group (segment or texture). */
+type GroupItem = { id: string; start: number; end: number; row?: number; kind: MotionKind | TextureKind };
+
+/** One effect of a layer shown as a group. */
+export interface TimelineGroupInput {
+  /** The effect's id; null = placeholder for "no effect yet" (created on the first edit). */
+  effectId: string | null;
+  timing: LayerTiming;
+  items: readonly GroupItem[];
+}
+
 /** Input of `computeTimelineLayout`. */
 export interface TimelineInput {
-  effect: Pick<Effect, 'motion' | 'texture'>;
+  /**
+   * Single motion/texture pair (one group per layer). Used when `groups` is
+   * absent — tests and the single-step helper.
+   */
+  effect?: Pick<Effect, 'motion' | 'texture'>;
+  /** The groups per layer (effects of the selection, list order). */
+  groups?: { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] };
   /** Representative steps chaser of the edited channels (null = no steps). */
   steps?: ChannelChaserConfig | null;
   /** Layer of the active tab; decides the axis unit. */
@@ -86,9 +110,15 @@ export interface TimelineBlock {
   fade?: number;
 }
 
-/** One layer's group in the timeline. */
+/** One group in the timeline: the steps, or one effect of the motion/texture layer. */
 export interface TimelineLayer {
   layer: EffectLayer;
+  /** Unique key of the group (`steps`, `motion:<effectId>`, `motion:new`, …). */
+  key: string;
+  /** Effect of a motion/texture group; null for steps and the placeholder group. */
+  effectId: string | null;
+  /** Timing of a motion/texture group (playhead); undefined for steps. */
+  timing?: LayerTiming;
   /** Group of the active tab (expanded, coloured). */
   active: boolean;
   /** Content beyond the default (≥ 2 playing steps, ≥ 1 segment / texture). */
@@ -122,7 +152,7 @@ export interface TimelineLayout {
   total: number;
   bpm: number;
   activeLayer: EffectLayer;
-  /** Groups in fixed order: steps, motion, texture. */
+  /** Groups in fixed layer order (steps, motion…, texture…), list order inside a layer. */
   layers: TimelineLayer[];
 }
 
@@ -135,6 +165,12 @@ const EPS = 1e-9;
 /** Unit, length, offset, playback and content of a layer before layout. */
 interface LayerFacts {
   layer: EffectLayer;
+  key: string;
+  effectId: string | null;
+  timing?: LayerTiming;
+  items: readonly GroupItem[];
+  /** The only group of its layer (a placeholder then still shows on the active tab). */
+  only: boolean;
   unit: TimeUnit;
   length: number;
   offset: number;
@@ -148,13 +184,25 @@ interface LayerFacts {
   fill?: boolean;
 }
 
-/** Facts of all three layers (steps missing → empty beat layer). */
+/** Groups per layer from the input (an empty layer gets one placeholder group). */
+function inputGroups(input: TimelineInput): { motion: readonly TimelineGroupInput[]; texture: readonly TimelineGroupInput[] } {
+  const g = input.groups ?? {
+    motion: input.effect ? [{ effectId: null, ...input.effect.motion }] : [],
+    texture: input.effect ? [{ effectId: null, ...input.effect.texture }] : [],
+  };
+  const orPlaceholder = (list: readonly TimelineGroupInput[]): readonly TimelineGroupInput[] =>
+    list.length > 0 ? list : [{ effectId: null, timing: createLayerTiming(), items: [] }];
+  return { motion: orPlaceholder(g.motion), texture: orPlaceholder(g.texture) };
+}
+
+/** Facts of the steps and of every motion/texture group (steps missing → empty beat layer). */
 function layerFacts(input: TimelineInput): LayerFacts[] {
-  const { effect, steps } = input;
+  const { steps } = input;
   const stepsPlay = steps ? chaserSection(steps) !== null : false;
+  const stepsBase = { layer: 'steps' as const, key: 'steps', effectId: null, items: [], only: true };
   const stepsFacts: LayerFacts = steps
     ? {
-        layer: 'steps',
+        ...stepsBase,
         unit: speedUnit(steps.stepDuration),
         length: stepsPlay ? stepStarts(chaserStepLengths(steps)).total : 0,
         offset: stepsPlay && steps.stepDuration.mode === 'beat' ? steps.stepDuration.beatOffset || 0 : 0,
@@ -162,20 +210,29 @@ function layerFacts(input: TimelineInput): LayerFacts[] {
         hasContent: stepsPlay,
         fill: !stepsPlay,
       }
-    : { layer: 'steps', unit: 'beat', length: 0, offset: 0, playback: 'loop', hasContent: false };
-  const fromTiming = (layer: 'motion' | 'texture'): LayerFacts => {
-    const { timing, items } = effect[layer];
-    const section = timingSection(timing);
+    : { ...stepsBase, unit: 'beat', length: 0, offset: 0, playback: 'loop', hasContent: false };
+  const groups = inputGroups(input);
+  const fromGroup = (layer: 'motion' | 'texture', g: TimelineGroupInput, only: boolean): LayerFacts => {
+    const section = timingSection(g.timing);
     return {
       layer,
+      key: `${layer}:${g.effectId ?? 'new'}`,
+      effectId: g.effectId,
+      timing: g.timing,
+      items: g.items,
+      only,
       unit: section.unit,
       length: section.length,
-      offset: timing.speed.mode === 'beat' ? timing.speed.beatOffset || 0 : 0,
-      playback: timing.playback,
-      hasContent: items.length > 0,
+      offset: g.timing.speed.mode === 'beat' ? g.timing.speed.beatOffset || 0 : 0,
+      playback: g.timing.playback,
+      hasContent: g.items.length > 0,
     };
   };
-  return [stepsFacts, fromTiming('motion'), fromTiming('texture')];
+  return [
+    stepsFacts,
+    ...groups.motion.map(g => fromGroup('motion', g, groups.motion.length === 1)),
+    ...groups.texture.map(g => fromGroup('texture', g, groups.texture.length === 1)),
+  ];
 }
 
 /**
@@ -338,19 +395,35 @@ function itemBlocks(layer: 'motion' | 'texture', items: readonly { id: string; s
 
 // ── Layout ───────────────────────────────────────────────────────────────────
 
+/** Section of a group's own layer (none without elements: empty layers never cut the others). */
+function groupSection(f: LayerFacts): LayerSection | null {
+  return f.layer !== 'steps' && f.hasContent && f.timing ? timingSection(f.timing) : null;
+}
+
 /** Computes the full timeline model (see file header). */
 export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
-  const { effect, steps, activeLayer, bpm } = input;
+  const { steps, activeLayer, bpm } = input;
   const facts = layerFacts(input);
   const active = facts.find(f => f.layer === activeLayer)!;
   const unit = active.unit;
-  const sections = effectSections(effect, steps);
+  const stepsSection = steps ? chaserSection(steps) : null;
+  // The axis spans the longest section over the steps and every group.
+  const sections = [
+    ...(stepsSection ? [stepsSection] : []),
+    ...facts.map(groupSection).filter((x): x is LayerSection => x !== null),
+  ].filter(x => x.length > 0);
   const total = axisTotal(facts, sections, unit, active, bpm);
 
   const layers = facts.map((f): TimelineLayer => {
     const foreign = f.unit !== unit;
     const factor = unitFactor(f.unit, unit, bpm);
-    const cycle = cycleFor(sections, f.unit);
+    // Steps restart with the longest of all groups (the chasers' cycle);
+    // a group restarts with its own layer and the steps (its effect's cycle).
+    const own = groupSection(f);
+    const groupSections = f.layer === 'steps'
+      ? sections
+      : [...(stepsSection ? [stepsSection] : []), ...(own ? [own] : [])].filter(x => x.length > 0);
+    const cycle = cycleFor(groupSections, f.unit);
     // Static steps span the whole axis once (no repetitions).
     const length = f.fill ? total / factor : f.length;
     // Layers without content take no part in the cycle; they repeat on their own.
@@ -360,13 +433,21 @@ export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
     const gapEnd = original ? original.start : 0;
     const blocks = f.layer === 'steps'
       ? (steps ? stepBlocks(steps, bpm) : [])
-      : itemBlocks(f.layer, effect[f.layer].items);
+      : itemBlocks(f.layer, f.items);
+    const isActive = f.layer === activeLayer;
     return {
       layer: f.layer,
-      active: f.layer === activeLayer,
+      key: f.key,
+      effectId: f.effectId,
+      timing: f.timing,
+      active: isActive,
       hasContent: f.hasContent,
-      // Steps always show once the channels have any (a single step too).
-      visible: f.hasContent || f.layer === activeLayer || (f.layer === 'steps' && blocks.length > 0),
+      // Steps always show once the channels have any (a single step too); an
+      // existing effect shows on its tab even when empty, the placeholder only
+      // as the layer's only group.
+      visible: f.hasContent
+        || (isActive && (f.effectId !== null || f.only))
+        || (f.layer === 'steps' && blocks.length > 0),
       unit: f.unit,
       foreignUnit: foreign,
       playback: f.playback,
@@ -390,15 +471,29 @@ export function computeTimelineLayout(input: TimelineInput): TimelineLayout {
  * timeline length with the steps tab active. Adding a second step splits it
  * (`splitSingleStep`), so the steps fill the timeline like the one step did.
  */
-export function singleStepSpan(effect: Effect | null, steps: ChannelChaserConfig, bpm: number): number {
-  // No effect yet: empty motion/texture (the default section length).
-  const shown = effect ?? createEffect('color', [], 'blank');
-  return timelineLayer(computeTimelineLayout({ effect: shown, steps, activeLayer: 'steps', bpm }), 'steps').length;
+export function singleStepSpan(groups: TimelineInput['groups'] | null, steps: ChannelChaserConfig, bpm: number): number {
+  // No groups: empty motion/texture (the default section length).
+  return timelineLayer(computeTimelineLayout({ groups: groups ?? undefined, steps, activeLayer: 'steps', bpm }), 'steps').length;
 }
 
-/** The group of one layer in a layout. */
+/** The first group of one layer in a layout (steps: the only one). */
 export function timelineLayer(layout: TimelineLayout, layer: EffectLayer): TimelineLayer {
   return layout.layers.find(l => l.layer === layer)!;
+}
+
+/** The group with `key`, or undefined. */
+export function timelineGroup(layout: TimelineLayout, key: string): TimelineLayer | undefined {
+  return layout.layers.find(l => l.key === key);
+}
+
+/** Group input of an effect (its own layer's timing and items). */
+export function groupInput(effect: Effect, layer: 'motion' | 'texture'): TimelineGroupInput {
+  return { effectId: effect.id, timing: effect[layer].timing, items: effect[layer].items };
+}
+
+/** Timeline groups of the motion and texture effects a selection touches. */
+export function groupsInput(groups: { motion: readonly Effect[]; texture: readonly Effect[] }): NonNullable<TimelineInput['groups']> {
+  return { motion: groups.motion.map(e => groupInput(e, 'motion')), texture: groups.texture.map(e => groupInput(e, 'texture')) };
 }
 
 /** Axis position of the playhead: the active unit's clock modulo the total. */

@@ -13,7 +13,7 @@ import { convertLength, formatBarBeat, formatPosition, formatSeconds, gridStep, 
 
 /** Effect with segments a (0..0.5) and b (0.5..1) on an 8-beat motion, and 2 steps of 2 beats. */
 function layout() {
-  const effect = createEffect('color', [1]);
+  const effect = createEffect('color', 'motion', [1]);
   effect.motion.items = [
     createMotionSegment('travel', { id: 'a', start: 0, end: 0.5 }),
     createMotionSegment('expand', { id: 'b', start: 0.5, end: 1 }),

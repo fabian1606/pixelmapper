@@ -64,7 +64,8 @@ const rateOptions = computed(() => strobeRateOptions(mode.value).map(o => ({ val
 const rate = computed(() => (current.value ? strobeRate(current.value, mode.value) : 0));
 
 /** Anchors offered ("On the front" needs motion). */
-const anchors = computed(() => anchorOptions((active.effect.value?.motion.items.length ?? 0) > 0, current.value?.anchor ?? 'progress'));
+// Motion is its own effect now: any motion on the selection offers the motion anchor.
+const anchors = computed(() => anchorOptions(active.groups.value.motion.some(e => e.motion.items.length > 0), current.value?.anchor ?? 'progress'));
 
 // ── Timing ────────────────────────────────────────────────────────────────
 

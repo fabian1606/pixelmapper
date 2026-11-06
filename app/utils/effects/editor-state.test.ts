@@ -285,9 +285,9 @@ describe('rule 12: tab switch restores the remembered selection', () => {
     expect(s.selection).toBeNull();
   });
 
-  it('opening a different effect forgets selections and keeps the tab', () => {
+  it('opening a different session forgets selections and keeps the tab', () => {
     let s = run(opened({ motion: ['m1'] }), { type: 'select', layer: 'motion', id: 'm1' });
-    s = run(s, { type: 'openEffect', effectId: 'fx2', ids: ids({ steps: ['s0'], motion: ['m1'] }) });
+    s = run(s, { type: 'openEffect', effectId: 'fx2', ids: ids({ steps: ['s0'], motion: ['m2'] }) });
     expect(s.activeTab).toBe('motion');
     expect(s.selection).toBeNull();
     expect(s.rememberedSelection.motion).toBeNull();
@@ -398,26 +398,28 @@ describe('rules 18–22: timeline open/close', () => {
   });
 });
 
-describe('rekeyEffect (first edit splits off or creates the shown effect)', () => {
-  it('keeps tab, selection, tools and timeline and moves the manually-closed mark', () => {
+describe('openEffect across sessions (another fixture selection)', () => {
+  it('carries a motion/texture selection the new selection still shows (member mode)', () => {
     const opened = run(
       createEditorState(),
-      { type: 'openEffect', effectId: 'pending', ids: ids({ texture: ['t1'] }) },
-      { type: 'select', layer: 'texture', id: 't1' },
-      { type: 'setTool', layer: 'motion', tool: 'arrow' },
-      { type: 'closeTimeline' },
+      { type: 'openEffect', effectId: 'sel:a', ids: ids({ motion: ['s1', 's2'] }) },
+      { type: 'select', layer: 'motion', id: 's1' },
     );
-    const next = reduceEditorState(opened, { type: 'rekeyEffect', effectId: 'e1' });
-    expect(next.effectId).toBe('e1');
-    expect(next.activeTab).toBe('texture');
-    expect(next.selection).toEqual({ layer: 'texture', id: 't1' });
-    expect(next.tool.motion).toBe('arrow');
-    expect(next.manuallyClosed).toEqual({ e1: true });
+    const next = reduceEditorState(opened, { type: 'openEffect', effectId: 'sel:b', ids: ids({ motion: ['s1'] }) });
+    expect(next.effectId).toBe('sel:b');
+    expect(next.selection).toEqual({ layer: 'motion', id: 's1' });
+    expect(next.activeTab).toBe('motion');
   });
 
-  it('does nothing without a shown effect', () => {
-    const s = createEditorState();
-    expect(reduceEditorState(s, { type: 'rekeyEffect', effectId: 'e1' })).toBe(s);
+  it('starts fresh when the selected element is gone', () => {
+    const opened = run(
+      createEditorState(),
+      { type: 'openEffect', effectId: 'sel:a', ids: ids({ motion: ['s1'] }) },
+      { type: 'select', layer: 'motion', id: 's1' },
+    );
+    const next = reduceEditorState(opened, { type: 'openEffect', effectId: 'sel:b', ids: ids({ motion: ['s9'] }) });
+    expect(next.selection).toBeNull();
+    expect(next.rememberedSelection.motion).toBeNull();
   });
 });
 

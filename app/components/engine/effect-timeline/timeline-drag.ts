@@ -44,7 +44,7 @@ export interface DragStart {
   pass: LayerPass;
   /** Pointer axis position at drag start. */
   axis0: number;
-  /** Effect at drag start (motion/texture drags). */
+  /** Effect of the dragged element's group at drag start (motion/texture drags). */
   effect: Effect;
   /** Representative steps chaser at drag start (steps drags). */
   steps: ChannelChaserConfig | null;
@@ -81,9 +81,13 @@ export function dragLayer(target: DragTarget): EffectLayer {
   return target.kind === 'step-boundary' || target.kind === 'step-end' ? 'steps' : target.layer;
 }
 
-/** Timeline group of a layer in a layout. */
-function groupOf(layout: TimelineLayout, layer: EffectLayer): TimelineLayer {
-  return layout.layers.find(l => l.layer === layer)!;
+/** Timeline group of a drag target: the steps, or the motion/texture group holding the element. */
+export function dragGroup(layout: TimelineLayout, target: DragTarget): TimelineLayer {
+  const layer = dragLayer(target);
+  if (layer === 'steps') return layout.layers.find(l => l.layer === 'steps')!;
+  const id = (target as { id: string }).id;
+  return layout.layers.find(l => l.layer === layer && l.blocks.some(b => b.id === id))
+    ?? layout.layers.find(l => l.layer === layer)!;
 }
 
 /**
@@ -130,7 +134,7 @@ function snapAxis(value: number, targets: readonly SnapTarget[], frame: DragFram
 export function computeDrag(start: DragStart, frame: DragFrame, targets: readonly SnapTarget[]): DragResult {
   const { target, layout, pass } = start;
   const delta = frame.axis - start.axis0;
-  const group = groupOf(layout, dragLayer(target));
+  const group = dragGroup(layout, target);
 
   if (target.kind === 'move' || target.kind === 'edge') {
     const el = start.effect[target.layer].items.find(it => it.id === target.id);

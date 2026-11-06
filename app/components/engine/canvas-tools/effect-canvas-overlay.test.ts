@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
-import { defineComponent, h, nextTick, shallowRef } from 'vue';
+import { computed, defineComponent, h, nextTick, shallowRef } from 'vue';
 import { createEffect, createMotionSegment } from '~/utils/effects/defaults';
 import type { Effect } from '~/utils/effects/types';
 
@@ -19,6 +19,9 @@ let previewed: Effect | null = null;
 vi.mock('~/composables/effects/use-active-effect', () => ({
   useActiveEffect: () => ({
     effect,
+    stepsEffect: effect,
+    focused: effect,
+    groups: computed(() => ({ motion: effect.value ? [effect.value] : [], texture: effect.value ? [effect.value] : [] })),
     category: shallowRef('color'),
     fixtures: shallowRef([{ id: 'a', fixturePosition: { x: 0.5, y: 0.5 } }]),
     stepsChaser: shallowRef(null),
@@ -48,7 +51,7 @@ const bakedCalls: { description: string; solid: unknown }[] = [];
 vi.mock('~/composables/effects/use-baked-effect-edit', () => ({
   useBakedEffectEdit: () => ({
     commit: (mutator: (e: Effect) => { effect: Effect; solid?: unknown }, description: string) => {
-      const out = mutator(effect.value ?? createEffect('color', ['a']));
+      const out = mutator(effect.value ?? createEffect('color', 'motion', ['a']));
       effect.value = out.effect;
       bakedCalls.push({ description, solid: out.solid ?? null });
       return true;
@@ -109,7 +112,7 @@ beforeEach(() => {
 
 describe('EffectCanvasOverlay gating', () => {
   it('lets presses through to the fixtures in the Steps tab', async () => {
-    showEffect(createEffect('color', ['a']), 'steps');
+    showEffect(createEffect('color', 'motion', ['a']), 'steps');
     const { wrapper } = mountOverlay();
     await nextTick();
     expect(wrapper.find('[data-effect-canvas-overlay]').classes()).toContain('pointer-events-none');
@@ -118,7 +121,7 @@ describe('EffectCanvasOverlay gating', () => {
 
   it('keeps presses away from the fixtures in the Motion tab and clears only the element selection', async () => {
     const seg = createMotionSegment('expand', { origin: { x: 0.5, y: 0.5 }, radius: 0.1 });
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.motion.items = [seg];
     const editor = showEffect(e, 'motion');
     editor.select('motion', seg.id);
@@ -135,7 +138,7 @@ describe('EffectCanvasOverlay gating', () => {
   });
 
   it('owns the pointer in the Texture tab too, without glyphs', async () => {
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.motion.items = [createMotionSegment('travel')];
     showEffect(e, 'texture');
     const { wrapper, parentDown } = mountOverlay();
@@ -151,7 +154,7 @@ describe('EffectCanvasOverlay glyphs', () => {
   it('draws the selected segment strong with handles and the others faded and clickable', async () => {
     const a = createMotionSegment('travel', { start: 0, end: 0.5 });
     const b = createMotionSegment('expand', { start: 0.5, end: 1, radius: 0.1 });
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.motion.items = [a, b];
     const editor = showEffect(e, 'motion');
     editor.select('motion', b.id);
@@ -171,7 +174,7 @@ describe('EffectCanvasOverlay glyphs', () => {
 
   it('previews a handle drag live and commits once on release', async () => {
     const seg = createMotionSegment('expand', { origin: { x: 0.5, y: 0.5 }, radius: 0.1 });
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.motion.items = [seg];
     const editor = showEffect(e, 'motion');
     editor.select('motion', seg.id);
@@ -190,7 +193,7 @@ describe('EffectCanvasOverlay glyphs', () => {
 
   it('cancels a handle drag with Esc (rule 7)', async () => {
     const seg = createMotionSegment('expand', { origin: { x: 0.5, y: 0.5 }, radius: 0.1 });
-    const e = createEffect('color', ['a']);
+    const e = createEffect('color', 'motion', ['a']);
     e.motion.items = [seg];
     const editor = showEffect(e, 'motion');
     editor.select('motion', seg.id);
@@ -213,7 +216,7 @@ describe('EffectCanvasOverlay glyphs', () => {
 
 describe('EffectCanvasOverlay gestures (rules 14–16)', () => {
   it('creates a travel from a dragged arrow, selects it and falls back to Select', async () => {
-    const editor = showEffect(createEffect('color', ['a']), 'motion');
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'motion');
     editor.setTool('motion', 'arrow');
     const { wrapper } = mountOverlay();
     await nextTick();
@@ -237,7 +240,7 @@ describe('EffectCanvasOverlay gestures (rules 14–16)', () => {
   });
 
   it('keeps the Arrow armed after a plain click', async () => {
-    const editor = showEffect(createEffect('color', ['a']), 'motion');
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'motion');
     editor.setTool('motion', 'arrow');
     const { wrapper } = mountOverlay();
     await nextTick();
@@ -250,7 +253,7 @@ describe('EffectCanvasOverlay gestures (rules 14–16)', () => {
   });
 
   it('creates an expand with a click of the Point tool', async () => {
-    const editor = showEffect(createEffect('color', ['a']), 'motion');
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'motion');
     editor.setTool('motion', 'point');
     const { wrapper } = mountOverlay();
     await nextTick();
@@ -264,7 +267,7 @@ describe('EffectCanvasOverlay gestures (rules 14–16)', () => {
   });
 
   it('caps a new expand radius so ring and size handle stay on the visible canvas', async () => {
-    showEffect(createEffect('color', ['a']), 'motion');
+    showEffect(createEffect('color', 'motion', ['a']), 'motion');
     useEffectEditorStore().setTool('motion', 'point');
     const { wrapper } = mountOverlay();
     await nextTick();
@@ -291,7 +294,7 @@ describe('CanvasToolbar (4A)', () => {
   });
 
   it('shows the active tab tools and arms a tool in primary', async () => {
-    const editor = showEffect(createEffect('color', ['a']), 'motion');
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'motion');
     const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
     expect(wrapper.findAll('[data-tool]').map(b => b.attributes('data-tool'))).toEqual(['select', 'arrow', 'point', 'rotate', 'pattern']);
     expect(wrapper.find('[data-tool="arrow"]').attributes('title')).toBe('Arrow · drag to add Travel');
@@ -301,7 +304,7 @@ describe('CanvasToolbar (4A)', () => {
   });
 
   it('runs Noise, Sparkle and Strobe as one-shots in the Texture tab', async () => {
-    const editor = showEffect(createEffect('color', ['a']), 'texture');
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'texture');
     const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
     for (const tool of ['noise', 'sparkle', 'strobe']) await wrapper.find(`[data-tool="${tool}"]`).trigger('click');
     expect(wrapper.emitted('one-shot')).toEqual([['texture', 'noise'], ['texture', 'sparkle'], ['texture', 'strobe']]);
@@ -310,7 +313,7 @@ describe('CanvasToolbar (4A)', () => {
   });
 
   it('has the fixed TB-A width in every tab', async () => {
-    const editor = showEffect(createEffect('color', ['a']), 'steps');
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'steps');
     const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
     expect(wrapper.find('[data-canvas-toolbar]').attributes('style')).toContain('width: 179px');
     expect(wrapper.findAll('[data-tool]').map(b => b.attributes('data-tool'))).toEqual(['select', 'gradient']);

@@ -241,9 +241,19 @@ function syncRemoteSelections(entries: Array<{ id: string; r: number; g: number;
   if (localCanvas) localCanvas.set_remote_selections(json);
 }
 
+/**
+ * Member mode of the effect timeline: members of the focused effect get the
+ * effect colour, selected non-members a dimmed outline. Empty lists end it.
+ * Drawing only (the worker canvas); hit tests do not depend on it.
+ */
+function syncEffectFocus(focus: { members: string[]; dimmed: string[] }) {
+  effectEngine?.setCanvasEffectFocus(JSON.stringify(focus));
+}
+
 defineExpose({
   // Hit-tests run synchronously against the local WasmCanvas mirror.
   sync: syncFixtures,
+  syncEffectFocus,
   draw: () => {}, // no-op: worker draws on its own tick
   syncRemoteSelections,
   hitTest: (x: number, y: number) => localCanvas?.hit_test(x, y),

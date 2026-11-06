@@ -21,6 +21,7 @@ import { userColor } from '~/composables/live-ops/colors';
 import CollaboratorCursors from './CollaboratorCursors.vue';
 import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useEffectMembership } from '~/composables/effects/use-effect-membership';
 import EffectCanvasOverlay from './canvas-tools/EffectCanvasOverlay.vue';
 import { overlayCapturesPointer } from './canvas-tools/canvas-gating';
 import { overlayClickSelection } from './canvas-tools/fixture-click';
@@ -75,12 +76,17 @@ function hitTestFixture(vx: number, vy: number): string | null {
   return fixtureCanvas.value?.hitTest(vx, vy) ?? null;
 }
 
+/** Member mode of the effect timeline (a motion/texture element is selected). */
+const effectMembership = useEffectMembership();
+
 /**
- * Select-tool click on the effect overlay (Motion / Texture tab): another
- * fixture moves the selection (the panel stays open on it), empty canvas
- * clears it (the panel closes).
+ * Select-tool click on the effect overlay (Motion / Texture tab): in member
+ * mode a fixture joins / leaves the focused effect; otherwise another
+ * fixture moves the selection (the panel stays open on it). Empty canvas
+ * clears the selection (the panel closes, member mode ends).
  */
 function onOverlayFixtureClick(id: string | number | null, additive: boolean) {
+  if (id !== null && effectMembership.toggle(id)) return;
   const fixture = id === null ? null : props.fixtures.find(f => String(f.id) === String(id)) ?? null;
   const next = overlayClickSelection(fixture as unknown as SceneNode | null, selectedIdsModel.value, additive);
   if (next) selectedIdsModel.value = next;
@@ -120,6 +126,12 @@ defineExpose({ zoomTo, zoomToFit });
 const selectedIdsModel = defineModel<Set<string | number>>('selectedIds', { default: () => new Set() });
 
 const fixtureCanvas = ref<InstanceType<typeof FixtureCanvas> | null>(null);
+
+// Member mode outlines on the canvas (effect blue members, dimmed selection);
+// re-sent when the canvas (re)mounts.
+watch([() => effectMembership.outlines.value, fixtureCanvas], ([outlines, canvas]) => {
+  canvas?.syncEffectFocus(outlines);
+}, { immediate: true });
 
 const { selectedIds, editingId, focusedHandle, interaction, alignmentGuides, onViewportMouseDown, onMouseMove, onMouseUp, tryDeleteHandleAt, deleteFocusedHandle } =
   useSelection(

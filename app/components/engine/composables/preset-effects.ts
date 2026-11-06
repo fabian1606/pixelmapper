@@ -77,9 +77,23 @@ function stableStringify(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** Fingerprint of an effect's content (category, motion, texture); ignores id and targets. */
+/** Fingerprint of an effect's content (category, layer, motion, texture); ignores id and targets. */
 export function effectContentFingerprint(effect: Effect): string {
-  return stableStringify({ category: effect.category, motion: effect.motion, texture: effect.texture });
+  return stableStringify({ category: effect.category, layer: effect.layer, motion: effect.motion, texture: effect.texture });
+}
+
+/**
+ * Key of one fixture's effect slot: a fixture has at most one effect per
+ * (category, layer). The fixture id comes last so ids containing ':' parse
+ * back with `slotKeyFixture`.
+ */
+export function effectSlotKey(fixtureId: FixtureId, effect: Pick<Effect, 'category' | 'layer'>): string {
+  return `${effect.category}:${effect.layer}:${fixtureId}`;
+}
+
+/** Fixture id part (as string) of an `effectSlotKey`. */
+export function slotKeyFixture(key: string): string {
+  return key.split(':').slice(2).join(':');
 }
 
 /**

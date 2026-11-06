@@ -1,29 +1,45 @@
 /**
- * Pure parts of `useActiveEffect`: placeholder key, element ids per layer,
- * representative chaser and how an edit becomes one undo step.
+ * Pure parts of `useActiveEffect`: session key, focused group, element ids
+ * per layer, representative chaser and how an edit becomes one undo step.
  */
 import { describe, expect, it } from 'vitest';
-import { createEffect, createTexture } from '~/utils/effects/defaults';
+import { createEffect, createMotionSegment, createTexture } from '~/utils/effects/defaults';
 import { resolveEffectForEdit } from '~/utils/effects/effect-identity';
 import { Fixture } from '~/utils/engine/core/fixture';
-import { editChanges, layerElementIds, panelEffectKey, representativeChaser, sameElementIds } from './active-effect-core';
+import { editChanges, focusedEffect, layerElementIds, panelSelectionKey, representativeChaser, sameElementIds } from './active-effect-core';
 
-describe('panelEffectKey', () => {
-  it('uses the effect id when an effect exists', () => {
-    expect(panelEffectKey(createEffect('color', [1], 'e1'), 'color', [1])).toBe('e1');
+describe('panelSelectionKey', () => {
+  it('is stable per category and selection (order and duplicates ignored)', () => {
+    expect(panelSelectionKey('color', [2, 1, 1])).toBe(panelSelectionKey('color', [1, 2]));
+    expect(panelSelectionKey('color', [1])).not.toBe(panelSelectionKey('intensity', [1]));
+  });
+});
+
+describe('focusedEffect', () => {
+  const a = createEffect('color', 'motion', [1], 'a');
+  a.motion.items.push(createMotionSegment('travel', { id: 's-a' }));
+  const b = createEffect('color', 'motion', [2], 'b');
+  b.motion.items.push(createMotionSegment('travel', { id: 's-b' }));
+  const groups = { motion: [a, b], texture: [] };
+
+  it('is the group of the selected element', () => {
+    expect(focusedEffect(groups, { layer: 'motion', id: 's-b' })?.id).toBe('b');
   });
 
-  it('is a stable placeholder per category and selection otherwise', () => {
-    expect(panelEffectKey(null, 'color', [2, 1, 1])).toBe(panelEffectKey(null, 'color', [1, 2]));
-    expect(panelEffectKey(null, 'color', [1])).not.toBe(panelEffectKey(null, 'intensity', [1]));
+  it('is null for steps, no selection or an unknown id', () => {
+    expect(focusedEffect(groups, null)).toBeNull();
+    expect(focusedEffect(groups, { layer: 'steps', id: '0' })).toBeNull();
+    expect(focusedEffect(groups, { layer: 'motion', id: 'nope' })).toBeNull();
   });
 });
 
 describe('layerElementIds', () => {
-  it('reports step indices and item ids', () => {
-    const e = createEffect('color', [1], 'e1');
-    e.texture.items.push(createTexture('noise', { id: 't1' }));
-    expect(layerElementIds(e, { stepsCount: 3 })).toEqual({ steps: ['0', '1', '2'], motion: [], texture: ['t1'] });
+  it('reports step indices and the item ids of every group', () => {
+    const t1 = createEffect('color', 'texture', [1], 'e1');
+    t1.texture.items.push(createTexture('noise', { id: 't1' }));
+    const t2 = createEffect('color', 'texture', [2], 'e2');
+    t2.texture.items.push(createTexture('noise', { id: 't2' }));
+    expect(layerElementIds({ motion: [], texture: [t1, t2] }, { stepsCount: 3 })).toEqual({ steps: ['0', '1', '2'], motion: [], texture: ['t1', 't2'] });
   });
 
   it('always has one step and empty layers without an effect', () => {
@@ -48,21 +64,21 @@ describe('representativeChaser', () => {
 
 describe('editChanges', () => {
   it('adds one entry for an edit of an existing effect', () => {
-    const e = createEffect('color', [1], 'e1');
-    const res = resolveEffectForEdit([e], 'color', [1])!;
+    const e = createEffect('color', 'motion', [1], 'e1');
+    const res = resolveEffectForEdit([e], 'color', 'motion', [1])!;
     const edited = { ...res.effect, texture: { ...res.effect.texture, items: [createTexture('noise', { id: 't' })] } };
     expect(editChanges(res, edited)).toEqual([{ effectId: 'e1', before: e, after: edited }]);
   });
 
   it('returns nothing for an unchanged existing effect', () => {
-    const e = createEffect('color', [1], 'e1');
-    const res = resolveEffectForEdit([e], 'color', [1])!;
+    const e = createEffect('color', 'motion', [1], 'e1');
+    const res = resolveEffectForEdit([e], 'color', 'motion', [1])!;
     expect(editChanges(res, res.effect)).toEqual([]);
   });
 
   it('folds the edit into the created effect (one undo step with the split)', () => {
-    const e = createEffect('color', [1, 2], 'e1');
-    const res = resolveEffectForEdit([e], 'color', [1], () => 'copy')!;
+    const e = createEffect('color', 'motion', [1, 2], 'e1');
+    const res = resolveEffectForEdit([e], 'color', 'motion', [1], { newId: () => 'copy' })!;
     const edited = { ...res.effect, texture: { ...res.effect.texture, items: [createTexture('noise', { id: 't' })] } };
     const changes = editChanges(res, edited);
     expect(changes).toHaveLength(2);

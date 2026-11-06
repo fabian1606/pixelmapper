@@ -7,7 +7,7 @@ import { deserializeProject, serializeProject, SCHEMA_VERSION } from './serializ
 
 describe('project snapshot effects', () => {
   it('round-trips the effect list and writes no live modifiers', () => {
-    const effect = createEffect('color', ['f1'], 'e1');
+    const effect = createEffect('color', 'motion', ['f1'], 'e1');
     effect.texture.items.push(createTexture('noise'));
     const snapshot = serializeProject([], [], {}, [], [], [], null, 120, 0, {}, [], [], undefined, [effect]);
     expect(snapshot.modifiers).toEqual([]);
@@ -21,8 +21,8 @@ describe('project snapshot effects', () => {
   it('reads snapshots without effects and drops duplicate ids', () => {
     const base = { schemaVersion: SCHEMA_VERSION, sceneNodes: [], savedPresets: [], pinnedModifiers: [], globalBases: {}, modifiers: [] };
     expect(deserializeProject(base).effects).toEqual([]);
-    const a = createEffect('color', [1], 'dup');
-    const b = createEffect('color', [2], 'dup');
+    const a = createEffect('color', 'motion', [1], 'dup');
+    const b = createEffect('color', 'motion', [2], 'dup');
     expect(deserializeProject({ ...base, effects: [a, b] }).effects.map(e => e.fixtureIds)).toEqual([[1]]);
   });
 });

@@ -175,7 +175,7 @@ describe('texture area (AR-A)', () => {
 describe('pattern gesture and expand cap', () => {
   it('creates a pattern segment ordered by the dragged line', () => {
     const g = { tool: 'pattern' as const, start: { x: 0.1, y: 0.5 }, end: { x: 0.9, y: 0.5 }, dragPx: 200 };
-    const res = applyMotionGesture(createEffect('color', ['a']), g)!;
+    const res = applyMotionGesture(createEffect('color', 'motion', ['a']), g)!;
     const seg = res.effect.motion.items[0]!;
     expect(seg.kind).toBe('pattern');
     expect(seg.pattern).toEqual({ unit: 'fixture', order: 'drawn', fold: 2, line: { from: { x: 0.1, y: 0.5 }, to: { x: 0.9, y: 0.5 } } });

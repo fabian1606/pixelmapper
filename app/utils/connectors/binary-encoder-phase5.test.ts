@@ -63,7 +63,7 @@ function texture(extra: Partial<Texture> = {}): Texture {
 /** An intensity effect on `fixtures` (4-beat layers). */
 function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Texture[] = []): Effect {
   return {
-    id: 'fx', category: 'intensity', fixtureIds: fixtures.map(f => f.id),
+    id: 'fx', category: 'intensity', layer: 'motion', fixtureIds: fixtures.map(f => f.id),
     motion: { timing: { speed: beats(4), playback: 'loop' }, items: segments },
     texture: { timing: { speed: beats(4), playback: 'loop' }, items: textures },
   };

@@ -19,7 +19,7 @@ function steps(n: number, beats: number, extra: Partial<ChannelChaserConfig> = {
 
 /** Preset with one effect row and one channel row. */
 function presetWith(effectBeats: { motion?: number; textureMs?: number }, chaserCfg?: ChannelChaserConfig): Preset {
-  const effect = createEffect('intensity', []);
+  const effect = createEffect('intensity', 'motion', []);
   if (effectBeats.motion) {
     effect.motion.items = [createMotionSegment('travel')];
     effect.motion.timing.speed.beatValue = effectBeats.motion;

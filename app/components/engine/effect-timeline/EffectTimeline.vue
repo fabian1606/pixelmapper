@@ -1,9 +1,14 @@
 <script setup lang="ts">
 /**
  * Body of the effect timeline overlay (approved T-A, plan §4.4/§4.5):
- * header ("Bar 7.2" + ×), ruler, one group per layer in the fixed order
- * Steps · Motion · Texture, the white playhead and — only while dragging —
- * the dashed snap guide.
+ * header ("Bar 7.2" + ×), ruler, the groups in the fixed layer order
+ * Steps · Motion · Texture — one group per effect of the selection, so a
+ * mixed selection shows "Motion A" and "Motion B" with the fixtures each one
+ * has — the white playhead and — only while dragging — the dashed snap guide.
+ *
+ * A selected element focuses its group (member mode, see
+ * `use-effect-membership.ts`): its label is highlighted and every edit,
+ * creation and deletion goes to that group's effect.
  *
  * Interaction (design rules 1–3, 6, 7, 23–30):
  * - click selects (shared store selection: panel + canvas follow); a click
@@ -163,10 +168,11 @@ onMounted(() => {
 });
 onBeforeUnmount(() => resizeObserver?.disconnect());
 
-/** Display row under a pointer y in the active group (moves). */
-function rowAt(clientY: number): number | undefined {
-  const el = rootRef.value?.querySelector('[data-testid="timeline-group"][data-active]');
-  const group = activeGroup.value;
+/** Display row under a pointer y inside the group with `key` (moves). */
+function rowAt(clientY: number, key: string): number | undefined {
+  const group = props.layout.layers.find(l => l.key === key);
+  const el = [...(rootRef.value?.querySelectorAll<HTMLElement>('[data-testid="timeline-group"]') ?? [])]
+    .find(e => e.dataset.groupKey === key);
   if (!el || !group) return undefined;
   return rowAtY(clientY - el.getBoundingClientRect().top, group.rowCount);
 }
@@ -175,7 +181,18 @@ function rowAt(clientY: number): number | undefined {
 
 /** Groups shown: content beyond the default, or the active tab (fixed order). */
 const groups = computed(() => props.layout.layers.filter(l => l.visible));
-const activeGroup = computed(() => props.layout.layers.find(l => l.active) ?? null);
+
+/** Group of the selected element (the focused effect), or null. */
+const focusedKey = computed(() => {
+  const sel = selection.value;
+  if (!sel || sel.layer === 'steps') return null;
+  return props.layout.layers.find(l => l.layer === sel.layer && l.blocks.some(b => b.id === sel.id))?.key ?? null;
+});
+
+/** Effect id of the group holding element `id` of `layer` (null = placeholder / none). */
+function effectIdOf(layer: TimelineLayer['layer'], id: string): string | null {
+  return props.layout.layers.find(l => l.layer === layer && l.blocks.some(b => b.id === id))?.effectId ?? null;
+}
 
 /** Group of a layer in the current layout. */
 function layerOf(layer: TimelineLayer['layer']): TimelineLayer | undefined {
@@ -184,7 +201,7 @@ function layerOf(layer: TimelineLayer['layer']): TimelineLayer | undefined {
 
 /** Own playhead marker of a foreign-unit layer (M2). */
 function markerOf(group: TimelineLayer): number | null {
-  const ph = props.playhead?.layers[group.layer];
+  const ph = props.playhead?.groups[group.key];
   return ph && ph.foreignUnit ? ph.axis : null;
 }
 
@@ -193,7 +210,8 @@ function markerOf(group: TimelineLayer): number | null {
 const drag = useTimelineDrag({
   port: () => props.port,
   layout: () => props.layout,
-  effect: () => props.data.effect,
+  // Steps drags have no group effect; they read the chaser instead.
+  effect: key => props.data.groupEffects[key] ?? Object.values(props.data.groupEffects)[0]!,
   steps: () => props.data.steps,
   axisAt,
   axisPerPx,
@@ -266,10 +284,11 @@ function onDblEmpty(event: MouseEvent, group: TimelineLayer) {
     addStepAt(p);
     return;
   }
-  const row = rowAt(event.clientY) ?? 0;
+  const row = rowAt(event.clientY, group.key) ?? 0;
   const element = group.layer === 'motion' ? createMotionSegment('travel') : createTexture('noise');
+  // Created in this group's effect (a placeholder group creates the effect).
   props.port.effect.update(e => createElementAt(e, group.layer as 'motion' | 'texture', element, p, { row }).effect,
-    group.layer === 'motion' ? 'Add Segment' : 'Add Texture');
+    group.layer === 'motion' ? 'Add Segment' : 'Add Texture', group.effectId);
   editor.elementCreated(group.layer, element.id);
 }
 
@@ -308,11 +327,14 @@ function onAdd(group: TimelineLayer) {
     return;
   }
   if (group.layer === 'motion') {
+    // The canvas gesture adds to the focused effect: focus this group first.
+    const first = group.blocks[0];
+    if (first) editor.select('motion', first.id);
     editor.setTool('motion', 'arrow');
     return;
   }
   const texture = createTexture('noise');
-  props.port.effect.update(e => addTexture(e, texture, props.data.steps).effect, 'Add Noise');
+  props.port.effect.update(e => addTexture(e, texture, props.data.steps).effect, 'Add Noise', group.effectId);
   editor.elementCreated('texture', texture.id);
 }
 
@@ -344,7 +366,7 @@ function onKeyDown(event: KeyboardEvent) {
     return;
   }
   const layer = sel.layer;
-  props.port.effect.update(e => deleteElement(e, layer, sel.id), layer === 'motion' ? 'Delete Segment' : 'Delete Texture');
+  props.port.effect.update(e => deleteElement(e, layer, sel.id), layer === 'motion' ? 'Delete Segment' : 'Delete Texture', effectIdOf(layer, sel.id));
 }
 
 /** `+`/`=` zoom in, `-` zoom out, `0` fit (no modifiers: Cmd+/- stays browser zoom). */
@@ -436,10 +458,12 @@ const overlayStyle = {
       <TimelineRuler :total="layout.total" :unit="layout.unit" :view="view" :lane-width="laneWidth" />
       <TimelineGroup
         v-for="group in groups"
-        :key="group.layer"
+        :key="group.key"
         :group="group"
         :view="view"
-        :effect="data.effect"
+        :effect="data.groupEffects[group.key]!"
+        :label="data.groupLabels?.[group.key] ?? null"
+        :focused="group.key === focusedKey"
         :selection="selection"
         :step-colors="data.stepColors"
         :marker="markerOf(group)"

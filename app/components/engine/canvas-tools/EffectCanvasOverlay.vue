@@ -9,7 +9,9 @@
  *   (`fixtureClick`): another fixture → the panel jumps to it, empty canvas
  *   → the selection clears and the panel closes. In the Steps tab it
  *   only takes presses on the gradient and while the Gradient tool is armed.
- * - Motion glyphs (Motion tab only, rule 5): every segment of the shown
+ * - Motion glyphs (Motion tab only, rule 5): every segment of every motion
+ *   group of the selection ("Motion A", "Motion B"; a click focuses its
+ *   group);
  *   effect; the selected one strong with handles, the others at 35 %
  *   without handles but clickable. Travel/Rotate get the spot width handle
  *   (FR-C), a selected Pattern its numbers (N-A).
@@ -162,6 +164,12 @@ function trackCamera() {
 const previewed = shallowRef<Effect | null>(null);
 const shown = computed(() => previewed.value ?? active.effect.value);
 
+/** All groups of a layer as drawn (the dragged one swapped for its preview). */
+function shownGroups(layer: 'motion' | 'texture'): Effect[] {
+  const p = previewed.value;
+  return active.groups.value[layer].map(e => (p && p.id === e.id ? p : e));
+}
+
 /** Live drag frame: preview in the engine and on the overlay. */
 function preview(mutator: (e: Effect) => Effect) {
   active.preview((e) => {
@@ -208,11 +216,10 @@ interface GlyphItem {
 /** Render model: one glyph per drawable segment, the selected one last (on top). */
 const glyphs = computed<GlyphItem[]>(() => {
   trackCamera();
-  const effect = shown.value;
-  if (!glyphsVisible.value || !effect) return [];
+  if (!glyphsVisible.value) return [];
   const session = reassign.value;
   const out: GlyphItem[] = [];
-  for (const seg of effect.motion.items) {
+  for (const seg of shownGroups('motion').flatMap(e => e.motion.items)) {
     // The selected pattern's line is hidden during its Reassign session.
     if (session && seg.id === session.segmentId) continue;
     const glyph = glyphFor(seg, project, pxPerUnit.value);
@@ -324,9 +331,8 @@ const selectedTextureId = computed(() => (selection.value?.layer === 'texture' ?
 /** Areas of the "In an area" textures, the selected one last (on top). */
 const areas = computed<{ id: string; view: AreaView; selected: boolean }[]>(() => {
   trackCamera();
-  const effect = shown.value;
-  if (!showsTextureAreas(state.value) || !effect) return [];
-  return effect.texture.items
+  if (!showsTextureAreas(state.value)) return [];
+  return shownGroups('texture').flatMap(e => e.texture.items)
     .filter(t => t.anchor === 'space')
     .map(t => ({ id: t.id, view: areaView(textureArea(t), project), selected: t.id === selectedTextureId.value }))
     .sort((a, b) => Number(a.selected) - Number(b.selected));

@@ -1,7 +1,7 @@
 import type { Preset, PresetCategory, PresetCategoryType, PresetChannelSnapshot } from '~/utils/engine/preset-types';
 import type { Effect } from '~/utils/effects/types';
 import { getCategoryType, getChannelFingerprint } from './preset-helpers';
-import { presetTypeForEffectCategory } from './preset-effects';
+import { effectSlotKey, presetTypeForEffectCategory } from './preset-effects';
 
 /** Per-fixture view of a preset; a variant's entries override its base's. */
 interface SnapshotMaps {
@@ -18,7 +18,7 @@ function flattenPreset(preset: Preset, maps: SnapshotMaps) {
         maps.channels.set(`${fId}:${ch.channelIndex}`, { fId, snap: ch });
       }
       if (cat.effect) {
-        maps.effects.set(`${fId}:${cat.effect.category}`, { fId, snap: cat.effect });
+        maps.effects.set(effectSlotKey(fId, cat.effect), { fId, snap: cat.effect });
       }
     }
   }

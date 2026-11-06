@@ -81,7 +81,7 @@ function texture(extra: Partial<Texture> = {}): Texture {
 /** An effect on the given fixtures. */
 function effect(fixtureIds: string[], extra: Partial<Effect> = {}): Effect {
   return {
-    id: 'fx-1', category: 'intensity', fixtureIds,
+    id: 'fx-1', category: 'intensity', layer: 'motion', fixtureIds,
     motion: { timing: { speed: beats(4), playback: 'loop' }, items: [] },
     texture: { timing: { speed: beats(4), playback: 'loop' }, items: [] },
     ...extra,

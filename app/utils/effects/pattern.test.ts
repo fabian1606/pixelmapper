@@ -36,7 +36,7 @@ function seg(pattern: Partial<MotionPattern>) {
 }
 
 const fixtures = rig([0.1, 0.3, 0.5, 0.7, 0.9]);
-const effect = createEffect('intensity', fixtures.map(f => f.id), 'fx');
+const effect = createEffect('intensity', 'motion', fixtures.map(f => f.id), 'fx');
 const line = { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } };
 
 describe('pattern order (fixture unit)', () => {
@@ -101,7 +101,7 @@ describe('pattern order (fixture unit)', () => {
   });
 
   it('only covers the effect fixtures and only pattern segments', () => {
-    const small = createEffect('intensity', ['f1', 'f3'], 'fx2');
+    const small = createEffect('intensity', 'motion', ['f1', 'f3'], 'fx2');
     expect(patternNumbers(small, seg({ order: 'patch' }), fixtures)).toEqual({ f1: 1, f3: 2 });
     expect(patternRanks(effect, createMotionSegment('travel'), fixtures)).toEqual({ entries: [], rankCount: 0 });
   });
@@ -151,7 +151,7 @@ describe('head unit', () => {
   const a = bar('A', 0.2, 0.5, 4);
   const b = bar('B', 0.6, 0.5, 4);
   const bars = [a, b];
-  const fx = createEffect('intensity', ['A', 'B'], 'bars');
+  const fx = createEffect('intensity', 'motion', ['A', 'B'], 'bars');
 
   it('numbers every head across the rig', () => {
     const { entries, rankCount } = patternRanks(fx, seg({ unit: 'head', line }), bars);
@@ -181,7 +181,7 @@ describe('head unit', () => {
 
   it('single-head fixtures follow the rig order', () => {
     const pars = [{ id: 'p0', fixturePosition: { x: 0.9, y: 0.5 } }, { id: 'p1', fixturePosition: { x: 0.8, y: 0.5 } }];
-    const all = createEffect('intensity', ['A', 'p0', 'p1'], 'mix');
+    const all = createEffect('intensity', 'motion', ['A', 'p0', 'p1'], 'mix');
     const inA = { from: { x: 0.168, y: 0.5 }, to: { x: 0.232, y: 0.5 } };
     const n = patternNumbers(all, seg({ unit: 'head', repeat: 'container', line: inA }), [a, ...pars]);
     expect([n['p1#0'], n['p0#0']]).toEqual([1, 2]);
@@ -218,7 +218,7 @@ describe('space unit', () => {
     { id: 'p0', fixturePosition: { x: 0.05, y: 0.05 } }, { id: 'p1', fixturePosition: { x: 0.15, y: 0.05 } },
     { id: 'p2', fixturePosition: { x: 0.05, y: 0.15 } }, { id: 'p3', fixturePosition: { x: 0.15, y: 0.15 } },
   ];
-  const fx = createEffect('intensity', square.map(f => f.id), 'sq');
+  const fx = createEffect('intensity', 'motion', square.map(f => f.id), 'sq');
   const axis = { from: { x: 0, y: 0 }, to: { x: 1, y: 0 } };
 
   it('checker every 2nd is a chessboard', () => {
@@ -244,7 +244,7 @@ describe('space unit', () => {
 
   it('ranks every head on its own (head entries)', () => {
     const b = bar('B', 0.5, 0.5, 4);
-    const one = createEffect('intensity', ['B'], 'one');
+    const one = createEffect('intensity', 'motion', ['B'], 'one');
     const { entries } = patternRanks(one, seg({ unit: 'space', shape: 'stripes', cell: 0.04, line: { from: { x: 0.46, y: 0.5 }, to: { x: 1, y: 0.5 } } }), [b]);
     expect(entries.map(e => [e.head, e.rank])).toEqual([[0, 0], [1, 0], [2, 1], [3, 1]]);
   });

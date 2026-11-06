@@ -1,13 +1,15 @@
 /**
  * `useActiveEffect` against the real stores: the first edit creates the
- * effect in one undo step and re-keys the editor store; a drag previews
- * without history and commits one step; Esc restores.
+ * effect of the active layer in one undo step (the session key stays); a
+ * drag previews without history and commits one step; Esc restores. A mixed
+ * selection shows one group per effect; a selected element focuses its
+ * group, and member mode moves fixtures between groups.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { effectScope, nextTick } from 'vue';
 import { Fixture } from '~/utils/engine/core/fixture';
-import { createTexture } from '~/utils/effects/defaults';
+import { createEffect, createTexture } from '~/utils/effects/defaults';
 import { addTexture, updateTexture } from '~/utils/effects/effect-edits';
 
 beforeAll(() => {
@@ -29,20 +31,31 @@ async function setup() {
   const engine = useEngineStore();
   const fixtures = [Fixture.createRGBFixture('a'), Fixture.createRGBFixture('b')];
   editor.setPanelContext('color', fixtures);
+  const { useEffectMembership } = await import('./use-effect-membership');
   const scope = effectScope();
-  const active = scope.run(() => {
+  const { active, membership } = scope.run(() => {
     useActiveEffectSync();
-    return useActiveEffect();
+    return { active: useActiveEffect(), membership: useEffectMembership() };
   })!;
   await nextTick();
-  return { editor, engine, history: useHistory(), active, scope };
+  // Edits go to the active tab's layer.
+  editor.selectTab('texture');
+  return { editor, engine, history: useHistory(), active, membership, scope, fixtures };
+}
+
+/** A texture effect with one noise texture (id `t-<id>`). */
+function textureEffect(id: string, fixtureIds: string[]) {
+  const e = createEffect('color', 'texture', fixtureIds, id);
+  e.texture.items.push(createTexture('noise', { id: `t-${id}` }));
+  return e;
 }
 
 describe('useActiveEffect', () => {
-  it('creates the effect on the first edit as one undo step and re-keys the store', async () => {
+  it('creates the effect on the first edit as one undo step; the session key stays', async () => {
     const { editor, engine, history, active } = await setup();
     expect(active.effect.value).toBeNull();
-    expect(editor.effectId).toMatch(/^pending:color:/);
+    const key = editor.effectId;
+    expect(key).toMatch(/^sel:color:/);
 
     let id = '';
     active.update((e) => {
@@ -53,7 +66,8 @@ describe('useActiveEffect', () => {
     editor.elementCreated('texture', id);
 
     expect(engine.effects).toHaveLength(1);
-    expect(editor.effectId).toBe(active.effect.value!.id);
+    expect(engine.effects[0]!.layer).toBe('texture');
+    expect(editor.effectId).toBe(key);
     expect(editor.selection).toEqual({ layer: 'texture', id });
 
     history.undo();
@@ -85,5 +99,46 @@ describe('useActiveEffect', () => {
     expect(undoBefore).toBe(true);
     history.undo();
     expect(engine.effects[0]!.texture.items[0]!.params.frequency).toBe(0.5);
+  });
+
+  it('shows one group per effect of a mixed selection and edits the focused one', async () => {
+    const { editor, engine, active, fixtures } = await setup();
+    const [a, b] = fixtures.map(f => f.id) as [string, string];
+    engine.setEffects([textureEffect('ea', [a]), textureEffect('eb', [b])]);
+    await nextTick();
+    expect(active.groups.value.texture.map(e => e.id)).toEqual(['ea', 'eb']);
+    // Nothing focused: a mixed selection edits no single effect.
+    expect(active.effect.value).toBeNull();
+
+    editor.select('texture', 't-eb');
+    expect(active.focused.value?.id).toBe('eb');
+    active.update(e => updateTexture(e, 't-eb', { params: { frequency: 0.9 } }), 'Change Noise');
+    expect(engine.effects.find(e => e.id === 'eb')!.texture.items[0]!.params.frequency).toBe(0.9);
+    expect(engine.effects.find(e => e.id === 'ea')!.texture.items[0]!.params.frequency).toBe(0.5);
+  });
+
+  it('member mode moves a clicked fixture into the focused effect (one undo step)', async () => {
+    const { editor, engine, history, active, membership, fixtures } = await setup();
+    const [a, b] = fixtures.map(f => f.id) as [string, string];
+    engine.setEffects([textureEffect('ea', [a]), textureEffect('eb', [b])]);
+    await nextTick();
+    editor.select('texture', 't-ea');
+    expect(membership.target.value?.id).toBe('ea');
+
+    expect(membership.toggle(b)).toBe(true);
+    expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [a, b]]]);
+    // The focus survives (element still shown).
+    await nextTick();
+    expect(editor.selection).toEqual({ layer: 'texture', id: 't-ea' });
+    expect(active.groups.value.texture.map(e => e.id)).toEqual(['ea']);
+
+    history.undo();
+    expect(engine.effects.map(e => e.id)).toEqual(['ea', 'eb']);
+  });
+
+  it('member mode is off without a focused element', async () => {
+    const { membership, fixtures } = await setup();
+    expect(membership.target.value).toBeNull();
+    expect(membership.toggle(fixtures[0]!.id)).toBe(false);
   });
 });

@@ -74,7 +74,10 @@ export interface ReassignSession {
 
 /** Full editor session state (never persisted, never part of undo — rule 30). */
 export interface EditorState {
-  /** Effect shown in the panel (opaque key; may name a not-yet-created effect). */
+  /**
+   * Panel session (opaque key: category + fixture selection, see
+   * `panelSelectionKey`); null while the panel is closed.
+   */
   effectId: string | null;
   /** Active tab = layer whose elements are clickable and whose tools show. */
   activeTab: EffectLayer;
@@ -110,7 +113,6 @@ export type EditorAction =
   | { type: 'openTimeline' }
   | { type: 'openEffect'; effectId: string; ids: LayerElementIds }
   | { type: 'closeEffect' }
-  | { type: 'rekeyEffect'; effectId: string }
   | { type: 'elementsChanged'; ids: LayerElementIds }
   | { type: 'setGradientStop'; index: number | null }
   | { type: 'startReassign'; segmentId: string }
@@ -308,20 +310,33 @@ function transition(state: EditorState, action: EditorAction): EditorState {
     }
 
     case 'openEffect': {
-      // A different effect starts without selection or memory; the tab is
-      // kept (the user stays in the layer they were working on). Reopening
-      // the same effect keeps selection + memory, pruned by the new ids.
-      const sameEffect = action.effectId === state.effectId;
-      const base: EditorState = sameEffect
+      // Another session (fixture selection) starts without selection or
+      // memory; the tab is kept (the user stays in the layer they were
+      // working on). Exception: a selected motion segment / texture that the
+      // new selection still shows stays selected — member mode adds the
+      // clicked fixture to the selection and keeps its focused effect.
+      // Reopening the same session keeps selection + memory, pruned by the
+      // new ids.
+      const sameSession = action.effectId === state.effectId;
+      const sel = state.selection;
+      const carried = !sameSession && sel && sel.layer !== 'steps' && action.ids[sel.layer].includes(sel.id) ? sel : null;
+      const base: EditorState = sameSession
         ? { ...state }
-        : {
-          ...state,
-          effectId: action.effectId,
-          selection: null,
-          rememberedSelection: emptyRemembered(),
-          tool: defaultTools(),
-          elements: emptyElementIds(),
-        };
+        : carried
+          ? {
+            ...state,
+            effectId: action.effectId,
+            rememberedSelection: { ...emptyRemembered(), [carried.layer]: carried.id },
+            elements: emptyElementIds(),
+          }
+          : {
+            ...state,
+            effectId: action.effectId,
+            selection: null,
+            rememberedSelection: emptyRemembered(),
+            tool: defaultTools(),
+            elements: emptyElementIds(),
+          };
       // Opening is not "growth": rule 19 decides, not rule 18.
       const pruned = applyElementIds({ ...base, elements: action.ids }, action.ids);
       return autoOpenForActiveTab(pruned);
@@ -341,19 +356,6 @@ function transition(state: EditorState, action: EditorAction): EditorState {
         tool: defaultTools(),
         elements: emptyElementIds(),
       };
-
-    case 'rekeyEffect': {
-      // The shown effect got a new id (first edit split it off or created
-      // it, plan §2.2): same effect for the user, so tab, selection, memory,
-      // tools and timeline stay; the "manually closed" mark moves along.
-      if (state.effectId === null || state.effectId === action.effectId) return state;
-      const manuallyClosed = { ...state.manuallyClosed };
-      if (manuallyClosed[state.effectId]) {
-        delete manuallyClosed[state.effectId];
-        manuallyClosed[action.effectId] = true;
-      }
-      return { ...state, effectId: action.effectId, manuallyClosed };
-    }
 
     case 'elementsChanged':
       // Without a shown effect there is nothing to track.

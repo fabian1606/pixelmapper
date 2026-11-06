@@ -61,7 +61,7 @@ function redToBlue(): StepGradient {
 
 /** Color effect over a, b, c. */
 function colorEffect(): Effect {
-  return createEffect('color', ['a', 'b', 'c'], 'fx');
+  return createEffect('color', 'steps', ['a', 'b', 'c'], 'fx');
 }
 
 // ── Creation ─────────────────────────────────────────────────────────────────
@@ -185,7 +185,7 @@ describe('bakeGradient', () => {
 describe('applyEffectGradients', () => {
   it('writes the gradient step, re-bakes when fixtures move, skips foreign fixtures', () => {
     const fixtures = rig();
-    const effect: Effect = { ...createEffect('color', ['a', 'b'], 'fx'), gradients: [redToBlue()] };
+    const effect: Effect = { ...createEffect('color', 'steps', ['a', 'b'], 'fx'), gradients: [redToBlue()] };
     expect(applyEffectGradients([effect], fixtures)).toBe(true);
     expect([value(fixtures[0]!, 'RED', 0), value(fixtures[1]!, 'RED', 0)]).toEqual([255, 128]);
     expect(value(fixtures[2]!, 'RED', 0)).toBe(255); // c is not in the effect
@@ -200,7 +200,7 @@ describe('applyEffectGradients', () => {
 
   it('ignores steps beyond the chaser', () => {
     const fixtures = [rgb('a', 0, [RED])];
-    const effect: Effect = { ...createEffect('color', ['a'], 'fx'), gradients: [{ ...redToBlue(), stepIndex: 3 }] };
+    const effect: Effect = { ...createEffect('color', 'steps', ['a'], 'fx'), gradients: [{ ...redToBlue(), stepIndex: 3 }] };
     expect(applyEffectGradients([effect], fixtures)).toBe(false);
     expect(fixtures[0]!.channels[0]!.chaserConfig.stepValues).toEqual([255]);
   });

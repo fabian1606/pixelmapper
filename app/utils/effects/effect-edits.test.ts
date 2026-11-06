@@ -15,7 +15,7 @@ import type { Effect, MotionSegment } from './types';
 
 /** Effect with the given motion segments. */
 function withSegments(...segments: MotionSegment[]): Effect {
-  const e = createEffect('color', [1], 'e');
+  const e = createEffect('color', 'motion', [1], 'e');
   e.motion.items = segments;
   return e;
 }
@@ -59,7 +59,7 @@ describe('addMotionSegment (rules 15, 16)', () => {
 
 describe('addTexture (rule 17 changed)', () => {
   it('covers the whole section in the next free row', () => {
-    let e = createEffect('color', [1]);
+    let e = createEffect('color', 'motion', [1]);
     e = addTexture(e, createTexture('noise', { id: 't1', start: 0.4, end: 0.5 })).effect;
     e = addTexture(e, createTexture('noise', { id: 't2' })).effect;
     expect(spans(e, 'texture')).toEqual([['t1', 0, 1, 0], ['t2', 0, 1, 1]]);
@@ -87,7 +87,7 @@ describe('addTexture (rule 17 changed)', () => {
   });
 
   it('keeps the length when the texture layer has textures or nothing else has content', () => {
-    const empty = createEffect('color', [1]);
+    const empty = createEffect('color', 'motion', [1]);
     expect(addTexture(empty, createTexture('noise')).effect.texture.timing).toEqual(empty.texture.timing);
     let e = withSegments(createMotionSegment('travel', { id: 'a' }));
     e = addTexture(e, createTexture('noise')).effect;
@@ -98,7 +98,7 @@ describe('addTexture (rule 17 changed)', () => {
 
 describe('setLayerTiming', () => {
   it('resets strobe rates when the texture layer switches unit, keeps them otherwise', () => {
-    const e = createEffect('color', [1]);
+    const e = createEffect('color', 'motion', [1]);
     e.texture.items = [createTexture('strobe', { id: 's', params: { rate: 0.125, flash: 0.3, scatter: 0 } })];
     const longer = setLayerTiming(e, 'texture', { ...e.texture.timing, speed: { ...e.texture.timing.speed, beatValue: 16 } });
     expect(longer.texture.items[0]!.params.rate).toBe(0.125);
@@ -110,7 +110,7 @@ describe('setLayerTiming', () => {
 
 describe('setTextureAnchor', () => {
   it('"In an area" creates the default area once; other anchors keep it', () => {
-    const e = createEffect('color', [1]);
+    const e = createEffect('color', 'motion', [1]);
     e.texture.items = [createTexture('noise', { id: 't' })];
     const space = setTextureAnchor(e, 't', 'space');
     expect(space.texture.items[0]!.area).toEqual({ center: { x: 0.5, y: 0.5 }, size: { x: 0.5, y: 0.5 } });
@@ -121,7 +121,7 @@ describe('setTextureAnchor', () => {
   });
 
   it('uses the given default area (right half of the rig)', () => {
-    const e = createEffect('color', [1]);
+    const e = createEffect('color', 'motion', [1]);
     e.texture.items = [createTexture('noise', { id: 't' })];
     const area = areaOverFixtures([{ x: 0.2, y: 0.4 }, { x: 0.6, y: 0.6 }]);
     expect(area.center.x).toBeCloseTo(0.52);
@@ -151,7 +151,7 @@ describe('createElementAt (rule 28)', () => {
   });
 
   it('works for textures', () => {
-    const e = createEffect('color', [1]);
+    const e = createEffect('color', 'motion', [1]);
     const { effect, id } = createElementAt(e, 'texture', createTexture('noise', { id: 't' }), 0.5);
     expect(id).toBe('t');
     expect(spans(effect, 'texture')).toEqual([['t', 0.5, 0.75, 0]]);

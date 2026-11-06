@@ -9,6 +9,11 @@
  * Layers in the other unit (M2) get a clock icon + their own length in the
  * label and a small playhead marker in their own lane only.
  *
+ * Several effects of one layer (a mixed selection) are several groups; the
+ * label then names the fixtures of each ("Front", "Robe Pixel 8",
+ * "3 of 5", shared naming in `fixture-set-label.ts`). The focused group (its
+ * element is selected: member mode) gets a highlighted label column.
+ *
  * Emits presses; selection, drags and creation live in `EffectTimeline`.
  * Presses on empty lane space bubble to the timeline body (rule 6).
  */
@@ -39,8 +44,12 @@ const props = defineProps<{
   group: TimelineLayer;
   /** Visible window of the lanes (zoom). */
   view: TimelineView;
-  /** Effect (texture strength curves). */
+  /** Effect of this group (texture strength curves). */
   effect: Pick<Effect, 'motion' | 'texture'>;
+  /** Which fixtures the group's effect has; null = the whole selection (no second line). */
+  label: string | null;
+  /** The group's effect is focused (an element of it is selected). */
+  focused: boolean;
   selection: EditorSelection | null;
   /** CSS colour per step (swatch, tint, once-hold line). */
   stepColors: readonly string[];
@@ -127,6 +136,9 @@ const pieces = computed(() => {
 /** Label: "Motion" + "8 bars" (active, bold) or "Steps · 3 bars" (inactive). */
 const lengthLabel = computed(() => formatLayerLength(props.group.length, props.group.unit));
 
+/** Full label as tooltip (the column truncates). */
+const labelTitle = computed(() => [LAYER_NAMES[props.group.layer], props.label, lengthLabel.value].filter(Boolean).join(' · '));
+
 /** Double-click on an empty spot (rule 28). */
 function onLaneDblClick(event: MouseEvent) {
   if ((event.target as Element | null)?.closest('[data-testid="timeline-block"], [data-testid="timeline-add"]')) return;
@@ -139,24 +151,31 @@ function onLaneDblClick(event: MouseEvent) {
     class="relative flex border-b border-border/60 last:border-b-0"
     :style="{ height: `${height}px` }"
     :data-layer="group.layer"
+    :data-group-key="group.key"
     :data-active="group.active || undefined"
+    :data-focused="focused || undefined"
     data-testid="timeline-group"
   >
-    <!-- Label column -->
+    <!-- Label column (the focused group: primary tint + edge) -->
     <div
-      class="flex shrink-0 select-none flex-col bg-muted/30 px-2.5"
-      :class="group.active ? 'justify-start pt-[7px]' : 'justify-center'"
+      class="flex min-w-0 shrink-0 select-none flex-col border-l-2 px-2.5"
+      :class="[
+        group.active ? 'justify-start pt-[7px]' : 'justify-center',
+        focused ? 'border-primary bg-primary/10' : 'border-transparent bg-muted/30',
+      ]"
       :style="{ width: `${LABEL_WIDTH_PX}px` }"
+      :title="labelTitle"
       data-testid="timeline-label"
     >
       <template v-if="group.active">
         <span class="text-xs font-semibold text-foreground">{{ LAYER_NAMES[group.layer] }}</span>
+        <span v-if="label" class="truncate text-[10.5px] font-medium text-foreground/80" data-testid="timeline-group-label">{{ label }}</span>
         <span class="flex items-center gap-1 text-[10.5px] text-muted-foreground">
           <Timer v-if="group.foreignUnit" class="size-3" />{{ lengthLabel }}
         </span>
       </template>
       <span v-else class="flex items-center gap-1 truncate whitespace-nowrap text-[11px] text-muted-foreground/80">
-        <Timer v-if="group.foreignUnit" class="size-3 shrink-0" />{{ LAYER_NAMES[group.layer] }} · {{ lengthLabel }}
+        <Timer v-if="group.foreignUnit" class="size-3 shrink-0" />{{ LAYER_NAMES[group.layer] }}<template v-if="label"> · <span data-testid="timeline-group-label">{{ label }}</span></template> · {{ lengthLabel }}
       </span>
     </div>
 

@@ -11,7 +11,8 @@
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { ChannelChaserConfig } from '~/utils/engine/types';
-import { chaserSection, effectCycle, speedUnit } from './timing';
+import { chaserSection, cycleFor, effectSections, speedUnit } from './timing';
+import type { LayerSection } from './timing';
 import type { Effect } from './types';
 
 /** Channel types of a category (empty for unknown categories). */
@@ -22,10 +23,17 @@ function categoryTypes(category: Effect['category']): ReadonlySet<string> {
 /**
  * Updates `cycle` on every chaser; chasers outside every effect lose it.
  * Returns true when any value changed (the channels packet must be rebuilt).
+ *
+ * With one effect per layer a fixture can sit in a motion effect and in a
+ * texture effect at once: its chasers restart with the longest of all of
+ * them — every motion/texture layer of every effect the fixture is in plus
+ * the effect's representative steps (the same sections `buildEffectsBin`
+ * sends per effect) — and a channel whose own steps are longer keeps them.
  */
 export function applyEffectCycles(effects: readonly Effect[], fixtures: readonly Fixture[]): boolean {
   const byId = new Map(fixtures.map(f => [f.id, f] as const));
-  const next = new Map<ChannelChaserConfig, number>();
+  /** Sections of every effect each chaser belongs to. */
+  const sections = new Map<ChannelChaserConfig, LayerSection[]>();
 
   for (const effect of effects) {
     const types = categoryTypes(effect.category);
@@ -35,13 +43,20 @@ export function applyEffectCycles(effects: readonly Effect[], fixtures: readonly
       if (!f) continue;
       for (const ch of f.channels) if (types.has(ch.type)) chasers.push(ch.chaserConfig);
     }
-    const representative = chasers[0] ?? null;
+    const own = effectSections(effect, chasers[0] ?? null);
     for (const chaser of chasers) {
-      const unit = speedUnit(chaser.stepDuration);
-      const own = chaserSection(chaser);
-      const ownLength = own && own.unit === unit ? own.length : 0;
-      next.set(chaser, Math.max(effectCycle(effect, representative, unit), ownLength));
+      const list = sections.get(chaser);
+      if (list) list.push(...own);
+      else sections.set(chaser, [...own]);
     }
+  }
+
+  const next = new Map<ChannelChaserConfig, number>();
+  for (const [chaser, list] of sections) {
+    const unit = speedUnit(chaser.stepDuration);
+    const own = chaserSection(chaser);
+    const ownLength = own && own.unit === unit ? own.length : 0;
+    next.set(chaser, Math.max(cycleFor(list, unit), ownLength));
   }
 
   let changed = false;

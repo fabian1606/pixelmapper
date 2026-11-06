@@ -31,7 +31,7 @@ const project = (p: Vec2) => ({ x: p.x * 1000, y: p.y * 1000 });
 
 /** Fresh empty color effect. */
 function effect(): Effect {
-  return createEffect('color', ['a', 'b']);
+  return createEffect('color', 'motion', ['a', 'b']);
 }
 
 // ── Gating ───────────────────────────────────────────────────────────────────
