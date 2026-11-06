@@ -73,6 +73,7 @@ import PatternCanvasExtras from './PatternCanvasExtras.vue';
 import { moveLinePatch } from './pattern-canvas';
 import GradientGlyph from './GradientGlyph.vue';
 import AreaGlyph from './AreaGlyph.vue';
+import { useEffectFaceMatch } from '~/components/engine/composables/use-view-switch';
 
 const props = defineProps<{
   editorWidth: number;
@@ -127,8 +128,14 @@ const rootEl = ref<HTMLElement | null>(null);
 
 // ── Gating ───────────────────────────────────────────────────────────────────
 
+/**
+ * View faces (plan Phase 5.5): the focused effect's glyphs and handles only
+ * show in the face it computes in. Elsewhere the whole layer is hidden
+ * (`v-show`), so it takes no presses and `isOnScreen()` mutes its keys.
+ */
+const faceMatches = useEffectFaceMatch();
 /** This layer takes every press (Motion / Texture tab, armed Gradient tool). */
-const ownsPointer = computed(() => overlayCapturesPointer(state.value));
+const ownsPointer = computed(() => faceMatches.value && overlayCapturesPointer(state.value));
 /** Glyphs show in the Motion tab only (rule 5). */
 const glyphsVisible = computed(() => showsMotionGlyphs(state.value));
 /** A motion creation tool is armed: glyphs and handles let the press through to the gesture. */
@@ -778,6 +785,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
+    v-show="faceMatches"
     ref="rootEl"
     data-effect-canvas-overlay
     class="absolute inset-0"
