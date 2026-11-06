@@ -1,7 +1,8 @@
 // ── View face engine tests ───────────────────────
 //
-// View faces plan, Phase 5: effects and modifier instances compute on the
-// projection of the heads onto their face. The rig is the "tower" case:
+// View faces plan, Phase 5: modifier instances and effect elements (motion
+// segments, textures; per element since ABI 8) compute on the projection
+// of the heads onto their face. The rig is the "tower" case:
 // six upright bars (a bar along its local x with rollZ 90 stands up) at
 // different x, five heads each from the floor (z 0) to z 0.4. A front-face
 // gradient from top to bottom must run along every bar, in sync across the
@@ -73,22 +74,64 @@ fn modifier_v3(view: u8, origin: (f32, f32), end: (f32, f32)) -> Vec<u8> {
     w.0
 }
 
-/// Effects packet v4 with one effect on all fixtures: a travel segment
-/// from `origin` to `target` (face `view`), triangle envelope, 4 beats.
-fn travel_effect(view: u8, origin: (f32, f32), target: (f32, f32)) -> Vec<u8> {
+/// One motion segment of `effect_v5` (window 0–1 of a 4-beat motion layer).
+struct Seg {
+    /// View face id the segment computes in.
+    view: u8,
+    /// Kind id (0 travel, 3 pattern).
+    kind: u8,
+    origin: (f32, f32),
+    target: (f32, f32),
+    /// attack, hold, release, gap.
+    env: [f32; 4],
+    strength: f32,
+    /// Pattern: rank count and (fixture index, rank) for whole fixtures.
+    rank_count: u16,
+    ranks: Vec<(u16, u16)>,
+}
+
+/// A travel band from `origin` to `target` in face `view`, triangle envelope.
+fn travel_seg(view: u8, origin: (f32, f32), target: (f32, f32), strength: f32) -> Seg {
+    Seg { view, kind: 0, origin, target, env: [1.0, 0.0, 1.0, 0.0], strength, rank_count: 0, ranks: vec![] }
+}
+
+/// A pattern in `top` with one rank per bar (bar b = rank b): one bar is lit
+/// for 1/6 of the round (hold 1, gap 5).
+fn pattern_per_bar(strength: f32) -> Seg {
+    let ranks = (0..BARS as u16).map(|b| (b, b)).collect();
+    Seg { view: 0, kind: 3, origin: (0.0, 0.0), target: (0.0, 0.0), env: [0.0, 1.0, 0.0, 5.0], strength, rank_count: BARS as u16, ranks }
+}
+
+/// Effects packet v5 with one effect on all fixtures and types: `segs`
+/// (each with its own view face byte), beat 4 layers, no textures.
+fn effect_v5(segs: &[Seg]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(4).u16(1);
-    w.u32(0xbeef).u8(view).u8(0).u16(0); // key, view, all types, all fixtures
+    w.u8(5).u16(1);
+    w.u32(0xbeef).u8(0).u16(0); // key, all types, all fixtures
     for _ in 0..2 {
         w.u8(1).f32(500.0).f32(4.0).f32(0.0).u8(0).f32(0.0); // beat 4, loop, no cycle
     }
-    w.u16(1);
-    w.f32(0.0).f32(1.0).u8(0).u8(0); // start, end, travel, band
-    w.f32(origin.0).f32(origin.1).f32(target.0).f32(target.1).f32(0.0).f32(0.0);
-    w.f32(1.0).f32(0.0).f32(1.0).f32(0.0).u16(1).u8(0).f32(1.0); // attack 1, release 1
-    w.u8(0).u8(1).u16(0).u16(0); // order, fold, no ranks
+    w.u16(segs.len() as u16);
+    for s in segs {
+        w.f32(0.0).f32(1.0).u8(s.view).u8(s.kind).u8(0); // start, end, view, kind, band
+        w.f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(0.0).f32(0.0);
+        for v in s.env {
+            w.f32(v);
+        }
+        w.u16(1).u8(0).f32(s.strength); // repeat 1, linear
+        w.u8(0).u8(1).u16(s.rank_count).u16(s.ranks.len() as u16); // order, fold, ranks
+        for &(f, r) in &s.ranks {
+            w.u16(f).u16(0xFFFF).u16(r);
+        }
+    }
     w.u16(0); // no textures
     w.0
+}
+
+/// Effects packet v5 with one effect: a travel segment from `origin` to
+/// `target` (face `view`), triangle envelope, 4 beats.
+fn travel_effect(view: u8, origin: (f32, f32), target: (f32, f32)) -> Vec<u8> {
+    effect_v5(&[travel_seg(view, origin, target, 1.0)])
 }
 
 /// Front face: top of the bars (z 0.4) at v = −0.4, floor at v = 0.
@@ -180,7 +223,7 @@ fn front_effect_runs_along_upright_bars_in_sync() {
     e.dispatch_bin(0x14, &upright());
     e.dispatch_bin(0x15, &all_200());
     assert_eq!(e.dispatch_bin(0x17, &travel_effect(FRONT, TOP_OF_BARS, FLOOR)), 1);
-    assert_eq!(e.effects[0].view, ViewFace::Front);
+    assert_eq!(e.effects[0].segments[0].view, ViewFace::Front);
 
     // Reference: the same rig laid flat as the front face sees it, top face.
     let (mut flat, _) = engine(vec![]);
@@ -211,5 +254,77 @@ fn top_effect_lights_each_upright_bar_evenly() {
     e.dispatch_bin(0x17, &travel_effect(0, (0.1, 0.5), (0.85, 0.5)));
     for bar in values(&mut e, 1.0) {
         assert!(bar.iter().all(|&x| x == bar[0]), "one value per bar: {bar:?}");
+    }
+}
+
+// ── Per-element faces ────────────────────────────
+
+/// Engine on the upright rig with `packet` as its only effect.
+fn upright_effect(packet: &[u8]) -> EffectEngine {
+    let (mut e, _) = engine(vec![]);
+    e.dispatch_bin(0x14, &upright());
+    e.dispatch_bin(0x15, &all_200());
+    assert_eq!(e.dispatch_bin(0x17, packet), 1);
+    e
+}
+
+#[test]
+fn pattern_in_top_and_travel_in_front_add_up_in_one_effect() {
+    // Row 0: pattern in top (one rank per bar); row 1: travel in front from
+    // the top of the bars to the floor; same window, both strength 0.7.
+    let both = effect_v5(&[pattern_per_bar(0.7), travel_seg(FRONT, TOP_OF_BARS, FLOOR, 0.7)]);
+    let mut e = upright_effect(&both);
+    assert_eq!(e.effects[0].segments[0].view, ViewFace::Top);
+    assert_eq!(e.effects[0].segments[1].view, ViewFace::Front);
+    // References: each part alone.
+    let mut pattern = upright_effect(&effect_v5(&[pattern_per_bar(0.7)]));
+    let mut travel = upright_effect(&effect_v5(&[travel_seg(FRONT, TOP_OF_BARS, FLOOR, 0.7)]));
+
+    let mut saw_clamp = false;
+    for beat in [0.5, 1.0, 1.7, 2.3, 3.2] {
+        let v = values(&mut e, beat);
+        let p = values(&mut pattern, beat);
+        let t = values(&mut travel, beat);
+        // Pattern part: one value per bar (whole fixtures), exactly one bar lit.
+        for bar in &p {
+            assert!(bar.iter().all(|&x| x == bar[0]), "beat {beat}: pattern per bar {bar:?}");
+        }
+        assert_eq!(p.iter().filter(|bar| bar[0] > 0.0).count(), 1, "beat {beat}: one bar selected {p:?}");
+        // Travel part: identical on every bar (front face), varying along it.
+        for bar in &t {
+            assert_eq!(bar, &t[0], "beat {beat}: travel in sync");
+        }
+        // Combined: the clamped sum of both mask parts.
+        for b in 0..BARS {
+            for k in 0..HEADS {
+                let sum = p[b][k] / 200.0 + t[b][k] / 200.0;
+                saw_clamp |= sum > 1.0;
+                let expected = 200.0 * sum.clamp(0.0, 1.0);
+                assert!((v[b][k] - expected).abs() < 1e-3, "beat {beat} bar {b} head {k}: {} vs {expected}", v[b][k]);
+            }
+        }
+    }
+    assert!(e.views.is_cached(ViewFace::Front), "front built for the travel segment");
+    // The travel varies along the bar at some beat.
+    let t = values(&mut travel, 1.7);
+    assert!(t[0].iter().any(|&x| (x - t[0][0]).abs() > 1.0), "travel along the bar: {:?}", t[0]);
+    assert!(saw_clamp, "some sample saturates (sum > 1)");
+}
+
+#[test]
+fn all_top_effect_ignores_height_and_builds_no_face() {
+    // An all-top effect reads world x/y only: the upright rig and the same
+    // rig flattened to z 0 render bit-identically, and no face is cached.
+    let packet = effect_v5(&[travel_seg(0, (0.1, 0.5), (0.85, 0.5), 1.0), pattern_per_bar(0.5)]);
+    let mut e = upright_effect(&packet);
+    let (mut flat, _) = engine(vec![]);
+    flat.dispatch_bin(0x14, &rig(|b, _| (bar_x(b), 0.5, 0.0)));
+    flat.dispatch_bin(0x15, &all_200());
+    flat.dispatch_bin(0x17, &packet);
+    for beat in [0.5, 1.0, 1.7, 3.2] {
+        assert_eq!(values(&mut e, beat), values(&mut flat, beat), "beat {beat}");
+    }
+    for id in 0..crate::view::VIEW_FACE_COUNT as u8 {
+        assert!(!e.views.is_cached(ViewFace::from_id(id)), "face {id} not cached");
     }
 }

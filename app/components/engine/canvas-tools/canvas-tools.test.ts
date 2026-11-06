@@ -51,9 +51,8 @@ describe('canvas gating (rules 5, 13)', () => {
     expect(canvasToolbarMode({ effectId: 'e', activeTab: 'steps' })).toBe('effect');
   });
 
-  it('hides the effect tools in a face other than the effect\'s (view faces)', () => {
-    expect(canvasToolbarMode({ effectId: 'e', activeTab: 'motion' }, false)).toBe('alignment');
-    expect(canvasToolbarMode({ effectId: 'e', activeTab: 'motion' }, true)).toBe('effect');
+  it('offers the effect tools while an effect is shown (in every view face)', () => {
+    expect(canvasToolbarMode({ effectId: 'e', activeTab: 'motion' })).toBe('effect');
   });
 
   it('gives the pointer to the effect in the Motion and Texture tabs', () => {

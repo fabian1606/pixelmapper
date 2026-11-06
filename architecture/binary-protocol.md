@@ -30,7 +30,7 @@ The ESP32 strips the header via a state-machine parser (`processByte` in `main.c
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
 | `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v3 since ABI 7) |
-| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v4 since ABI 7) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v5 since ABI 8) |
 | `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
 
 Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives plugin modules (`plugin-load`) and, next to each modifiers packet, the plugin table (index → content hash); these are worker messages, not framed packets.
@@ -165,14 +165,13 @@ Instances whose plugin manifest is unknown to the client are skipped until the p
 
 Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the pattern `group` unit and the "fixtures in each group" repeat).
 
-Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) adds the effect's `view` byte; the engine accepts only version 4.
+Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none); the engine accepts only version 5.
 
 ```
-[version: u8]              // 4
+[version: u8]              // 5
 [count: u16 LE]
 for each effect:
   [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
-  [view: u8]               // v4: view face (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right; unknown = top)
   [type_count: u8]
   [channel_type_id: u8] × type_count     // the category's channel types (CHANNEL_CATEGORIES)
   [mask_bytes: u16 LE]                   // always sent by the encoder (0 = all fixtures)
@@ -182,9 +181,10 @@ for each effect:
   [segment_count: u16 LE]
   for each segment:
     [start: f32][end: f32]               // window on the motion progress (0–1)
+    [view: u8]                           // v5: segment's view face (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right; unknown = top)
     [kind: u8]                           // 0 travel, 1 expand, 2 rotate, 3 pattern
     [front: u8]                          // 0 band, 1 ring, 2 spot (encoder: spot ⇔ width set on travel/rotate)
-    [origin_x, origin_y, target_x, target_y: f32]   // canvas coordinates of the effect's view face; no target → origin
+    [origin_x, origin_y, target_x, target_y: f32]   // canvas coordinates of the segment's view face; no target → origin
     [radius: f32]                        // expand; rotate spot: orbit radius (0 → |target − origin|, else 0.25)
     [width: f32]                         // v2: spot width (world units), 0 = no spot
     [attack, hold, release, gap: f32]    // envelope weights (normalized by the engine)
@@ -201,20 +201,21 @@ for each effect:
   [texture_count: u16 LE]
   for each texture:
     [start: f32][end: f32]               // window on the texture progress (0–1)
+    [view: u8]                           // v5: texture's view face (area and noise positions in it; unknown = top)
     [kind: u8]                           // 0 noise, 1 sparkle, 2 strobe
     [anchor: u8]                         // 0 progress, 1 front (× summed motion mask), 2 space (× area weight)
-    [area_x, area_y, area_w, area_h: f32] // v2: center + full size of the space anchor (zeros otherwise)
+    [area_x, area_y, area_w, area_h: f32] // v2: center + full size of the space anchor, texture's face (zeros otherwise)
     [strength: f32 LE] × 32              // strength curve sampled at i / 31 (empty curve = 1)
     [param: f32 LE] × 8                  // noise: frequency, variation, coherence, sync, hardness, rate (steps per beat, default 8), 0, 0
                                          // sparkle: density (0–1 per 1/8-beat slot), decay (0–1 → 0.05–2 beats), 0…
                                          // strobe: rate (period in beats, or Hz in a time-mode texture layer; 0 = 1/4 beat / 10 Hz), flash (on fraction), scatter (0–1), 0…
 ```
 
-Sizes: 48 bytes per effect + types + mask, 63 per segment (+ 6 per rank), 186 per texture. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
+Sizes: 47 bytes per effect + types + mask, 64 per segment (+ 6 per rank), 187 per texture. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
 
-### View faces (0x16 v3, 0x17 v4)
+### View faces (0x16 v3, 0x17 v5)
 
-Every effect and modifier instance computes in 2D on the projection of the heads onto its *view face* (view faces plan, Phase 5; table in `app/utils/views/view-faces.ts`, mirrored by `rs-engine/core/src/view.rs`, shared vectors `view_vectors.json`). The host stores the face on the effect / instance (`view`, missing = top; a new effect takes the current canvas face, `top` is not stored) and sends its id. Origins, targets, handles, areas and pattern ranks are in that face's canvas coordinates (u right, v down; side faces have v = −height). `top` is the identity, so top-view projects encode the same coordinates as before. The layout packet is unchanged: it carries the true 3D head positions and the engine projects them.
+Every modifier instance and every effect *element* (motion segment, texture, step gradient) computes in 2D on the projection of the heads onto its *view face* (view faces plan, Phase 5; table in `app/utils/views/view-faces.ts`, mirrored by `rs-engine/core/src/view.rs`, shared vectors `view_vectors.json`). The host stores the face on the instance (`ModifierInstance.view`) and on each element (`MotionSegment.view`, `Texture.view`, `StepGradient.view`; missing = top, a new element takes the current canvas face) and sends its id: 0x16 one byte per instance, 0x17 v5 one byte per segment and per texture (gradients are baked into the step values on the host, in the gradient's face). One effect can mix faces: segments in different rows still add up into one mask (e.g. a `pattern` in top selecting towers plus a `travel` in front sweeping floor → top). Origins, targets, handles, areas and pattern ranks are in the element's face canvas coordinates (u right, v down; side faces have v = −height); pattern ranks are computed per segment on the heads projected onto the segment's face. `top` is the identity, so top-view projects encode the same coordinates as before. The layout packet is unchanged: it carries the true 3D head positions and the engine projects them.
 
 ## Channel Type IDs
 

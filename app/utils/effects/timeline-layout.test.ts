@@ -185,6 +185,16 @@ describe('blocks and rows', () => {
     expect(timelineLayer(layout, 'texture').blocks[0]!.row).toBe(0);
   });
 
+  it('carries the view face of non-top elements to their blocks (face label)', () => {
+    const effect = effectWith(beats(8));
+    effect.motion.items = [
+      createMotionSegment('pattern', { id: 'top', row: 0 }),
+      createMotionSegment('travel', { id: 'front', row: 1, view: 'front' }),
+    ];
+    const layout = computeTimelineLayout({ effect, steps: null, activeLayer: 'motion', bpm: 120 });
+    expect(timelineLayer(layout, 'motion').blocks.map(b => [b.id, b.view])).toEqual([['top', undefined], ['front', 'front']]);
+  });
+
   it('uses stepLengths and the fade ramp width', () => {
     const steps = chaser(3, beats(1), { stepLengths: [1, 2, 1], fadeDuration: { mode: 'time', timeMs: 250, beatValue: 0, beatOffset: 0 } });
     const layout = computeTimelineLayout({ effect: effectWith(beats(8)), steps, activeLayer: 'steps', bpm: 120 });

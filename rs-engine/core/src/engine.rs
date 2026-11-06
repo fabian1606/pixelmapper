@@ -25,7 +25,7 @@ use crate::runtime::{ctx, sample, FrameCtx, ModifierRuntime, NullRuntime, Plugin
 use crate::signatures::{from_dmx16, remap_range, rgb_read, rgb_write, to_dmx16, ColorSystem, Signature};
 use crate::timing::{chaser_step_position, length_in_unit};
 use crate::types::{BlendMode, ChaserConfig, OutputMode, RenderTarget, SpeedConfig, SpeedMode};
-use crate::view::{ViewCache, ViewFace};
+use crate::view::{face_bit, ViewCache, ViewFace, VIEW_FACE_COUNT};
 
 // ── Frame clock ──────────────────────────────────
 
@@ -709,8 +709,11 @@ impl EffectEngine {
     /// Builds the projection cache of every face an effect or an active
     /// instance uses (no-op once cached; `top` needs none).
     fn ensure_views(&mut self) {
-        let faces = self.effects.iter().map(|e| e.view).chain(self.instances.iter().filter(|i| !i.disabled).map(|i| i.view));
-        for face in faces {
+        // Face set: every segment / texture face of every effect, plus the
+        // face of every active instance.
+        let effect_faces = self.effects.iter().fold(0u8, |a, e| a | e.faces());
+        let faces = self.instances.iter().filter(|i| !i.disabled).fold(effect_faces, |a, i| a | face_bit(i.view));
+        for face in (0..VIEW_FACE_COUNT as u8).filter(|id| faces & (1 << id) != 0).map(ViewFace::from_id) {
             if face == ViewFace::Top || self.views.is_cached(face) {
                 continue;
             }

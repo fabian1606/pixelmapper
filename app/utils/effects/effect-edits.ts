@@ -82,25 +82,37 @@ export function segmentEndPoint(seg: MotionSegment): Vec2 {
  * layer it fills the section; otherwise the last segment of the first row
  * is halved and the new one takes the free half. The section length never
  * changes. When the gesture starts within `snapTolerance` (world units) of
- * the previous segment's end point, the new origin snaps onto it.
+ * the previous segment's end point (same view face), the new origin snaps onto it.
  */
 export function addMotionSegment(effect: Effect, segment: MotionSegment, options: { snapTolerance?: number } = {}): AddResult {
   const items = compactRows(effect.motion.items);
   if (items.length === 0) {
     return { effect: withItems(effect, 'motion', [{ ...segment, start: 0, end: 1, row: 0 }]), id: segment.id };
   }
-  // Last segment of row 0 (latest end, then latest start).
+  // View faces: a segment continues the row of its own face. The first
+  // segment of a face gets a new row over the whole section, so it runs at
+  // the same time as the others (e.g. a top pattern plus a front sweep).
+  const face = segment.view ?? 'top';
+  const faceRows = items.filter(it => (it.view ?? 'top') === face).map(rowOf);
+  if (faceRows.length === 0) {
+    const row = Math.max(...items.map(rowOf)) + 1;
+    return { effect: withItems(effect, 'motion', [...items, { ...segment, start: 0, end: 1, row }]), id: segment.id };
+  }
+  const targetRow = Math.min(...faceRows);
+  // Last segment of that row (latest end, then latest start).
   let last: MotionSegment | null = null;
   for (const it of items) {
-    if (rowOf(it) !== 0) continue;
+    if (rowOf(it) !== targetRow) continue;
     if (!last || it.end > last.end + PROGRESS_EPS || (Math.abs(it.end - last.end) <= PROGRESS_EPS && it.start > last.start)) last = it;
   }
   const prev = last!;
   const mid = (prev.start + prev.end) / 2;
   const tolerance = options.snapTolerance ?? START_SNAP_TOLERANCE;
   const endPoint = segmentEndPoint(prev);
-  const origin = distance(segment.origin, endPoint) <= tolerance ? { ...endPoint } : segment.origin;
-  const added: MotionSegment = { ...segment, origin, start: mid, end: prev.end, row: 0 };
+  // Points of different view faces live in different projections: no snap across faces.
+  const sameFace = (prev.view ?? 'top') === (segment.view ?? 'top');
+  const origin = sameFace && distance(segment.origin, endPoint) <= tolerance ? { ...endPoint } : segment.origin;
+  const added: MotionSegment = { ...segment, origin, start: mid, end: prev.end, row: targetRow };
   const next = items.map(it => (it.id === prev.id ? { ...it, end: mid } : it));
   return { effect: withItems(effect, 'motion', [...next, added]), id: segment.id };
 }

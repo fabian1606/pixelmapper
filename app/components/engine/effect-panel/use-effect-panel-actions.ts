@@ -6,12 +6,14 @@
  */
 import { computed } from 'vue';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { useActiveEffect } from '~/composables/effects/use-active-effect';
 import { createTexture } from '~/utils/effects/defaults';
 import { addTexture, deleteElement, setLayerTiming, updateSegment } from '~/utils/effects/effect-edits';
 import type { ItemLayer } from '~/utils/effects/effect-edits';
 import { setPatternRanks } from '~/utils/effects/pattern';
 import type { Effect, LayerTiming, TextureKind } from '~/utils/effects/types';
+import { withFace } from '~/utils/views/bound-views';
 import { TEXTURE_KINDS } from './element-kinds';
 
 /** One edit that may be part of a drag. */
@@ -20,6 +22,8 @@ type Mutator = (e: Effect) => Effect;
 export function useEffectPanelActions() {
   const active = useActiveEffect();
   const editor = useEffectEditorStore();
+  /** Canvas face: new textures compute in it (view per element). */
+  const canvasView = useCanvasViewStore();
 
   /** Selected element id of a layer (null when the selection is elsewhere). */
   function selectedId(layer: ItemLayer) {
@@ -39,7 +43,7 @@ export function useEffectPanelActions() {
   function addTextureOf(kind: TextureKind) {
     let id: string | null = null;
     active.update((effect) => {
-      const res = addTexture(effect, createTexture(kind), active.stepsChaser.value);
+      const res = addTexture(effect, withFace(createTexture(kind), canvasView.face), active.stepsChaser.value);
       id = res.id;
       return res.effect;
     }, `Add ${TEXTURE_KINDS[kind].label}`);

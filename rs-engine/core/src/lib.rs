@@ -32,7 +32,8 @@ pub mod view;
 /// 5: merge of 3 (effect editor) and 4 (tempo / intensity).
 /// 6: effects packet 0x17 v3 (pattern ranks per head).
 /// 7: view faces: effects packet 0x17 v4 and modifiers packet 0x16 v3 carry a view face byte.
-pub const ENGINE_ABI_VERSION: u32 = 7;
+/// 8: per-element view faces: effects packet 0x17 v5 (view byte per motion segment and texture).
+pub const ENGINE_ABI_VERSION: u32 = 8;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]

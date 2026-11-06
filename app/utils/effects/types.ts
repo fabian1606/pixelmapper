@@ -125,6 +125,12 @@ export interface MotionSegment {
   end: number;
   /** Timeline row; segments in different rows run at the same time and add up (rule 24). */
   row: number;
+  /**
+   * View face this element computes in (view faces plan, per element):
+   * heads are projected onto the face, depth is ignored. Set from the
+   * canvas face when the element is created and never changed. Missing = top.
+   */
+  view?: import('~/utils/views/view-faces').ViewFace;
   kind: MotionKind;
   origin: Vec2;
   /** `travel`: arrow tip. */
@@ -184,6 +190,12 @@ export interface Texture {
   end: number;
   /** Timeline row; overlapping textures multiply (rule 26). */
   row: number;
+  /**
+   * View face this element computes in (view faces plan, per element):
+   * heads are projected onto the face, depth is ignored. Set from the
+   * canvas face when the element is created and never changed. Missing = top.
+   */
+  view?: import('~/utils/views/view-faces').ViewFace;
   kind: TextureKind;
   anchor: TextureAnchor;
   /** Strength over the texture's duration; empty = constant 1. */
@@ -228,6 +240,12 @@ export interface StepGradient {
   stops: GradientStop[];
   /** Fixtures the gradient covers (the selection when it was drawn). */
   fixtureIds: (string | number)[];
+  /**
+   * View face this element computes in (view faces plan, per element):
+   * heads are projected onto the face, depth is ignored. Set from the
+   * canvas face when the element is created and never changed. Missing = top.
+   */
+  view?: import('~/utils/views/view-faces').ViewFace;
 }
 
 // ── Effect ────────────────────────────────────────────────────────────────────
@@ -264,10 +282,4 @@ export interface Effect {
   texture: TextureLayerState;
   /** Step gradients (at most one per step); baked into the chasers' step values. */
   gradients?: StepGradient[];
-  /**
-   * View face the effect computes in (view faces plan, Phase 5): heads are
-   * projected onto this face, depth is ignored. Set from the canvas view on
-   * creation and never changed afterwards. Missing = top.
-   */
-  view?: import('~/utils/views/view-faces').ViewFace;
 }

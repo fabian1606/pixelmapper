@@ -93,13 +93,13 @@ Das ist das Fundament. Danach stimmt jede Projektion.
 ## Phase 5: Effekte rechnen in ihrer Ansicht
 
 1. **Datenmodell:**
-   - `Effect.view?: ViewFace` in [effects/types.ts](../app/utils/effects/types.ts) (fehlt = `top`).
+   - Die Ansicht liegt auf jedem **Element** eines Effekts: `MotionSegment.view?`, `Texture.view?`, `StepGradient.view?` in [effects/types.ts](../app/utils/effects/types.ts) (fehlt = `top`, gespeichert nur wenn nicht `top`). `Effect.view` gibt es nicht mehr (siehe „Ansicht pro Element“).
    - `ModifierInstance.view?: ViewFace` in [engine/types.ts](../app/utils/engine/types.ts), für die Modifier, die noch im Einsatz sind.
-   - Beim Anlegen (Effekt-Commands und `use-canvas-effect-actions.ts`) wird die aktuelle Canvas-Ansicht gesetzt. Agenten-Operationen (`modifiers.add` usw.) bekommen einen optionalen Parameter `view`.
+   - Beim Anlegen bekommt jedes neue Element die aktuelle Canvas-Ansicht (`withFace` in [bound-views.ts](../app/utils/views/bound-views.ts)): Canvas-Gesten (`segmentFromGesture`, Gesture trägt `face`), Gradient-Tool (`GradientDrag.face`), Timeline-Klick / „+“, Panel-„+“ und die Texture-One-Shots der Toolbar. Art ändern, Splitten, Kopieren behalten die Ansicht des Elements. Agenten-Operationen (`modifiers.add` usw.) bekommen einen optionalen Parameter `view`.
 2. **Pakete:**
-   - `buildEffectsBin` schreibt pro Effekt ein `u8` für die Ansicht → `EFFECTS_BIN_VERSION = 4`.
+   - `buildEffectsBin` schreibt pro Motion-Segment und pro Textur ein `u8` für die Ansicht → `EFFECTS_BIN_VERSION = 5` (v4 hatte noch ein Byte pro Effekt).
    - `buildModifiersBin` schreibt pro Instanz ein `u8` → `MODIFIERS_BIN_VERSION = 3`.
-   - `ENGINE_ABI_VERSION` 6 → 7, ebenso `engine_abi_version()` in Rust. Das ESP32 betrifft das nicht: Es parst diese Pakete nicht.
+   - `ENGINE_ABI_VERSION` 6 → 8 (7: Ansicht pro Effekt, 8: pro Element), ebenso `engine_abi_version()` in Rust. Das ESP32 betrifft das nicht: Es parst diese Pakete nicht.
 3. **rs-engine/core:**
    - Neues Modul `view.rs`: `ViewFace::from_id`, `project(x, y, z) -> (u, v)`. Die Tabelle wird mit gemeinsamen Testvektoren (`view_vectors.json`, wie `timing_vectors.json`) gegen die TS-Version geprüft.
    - **Cache:** pro Ansicht, die ein Effekt nutzt, die projizierten (u, v) aller Targets und Heads, neu berechnet nur bei Layout-Änderung. Ebenso ein `Room` pro Ansicht (`Room::from_points` auf den projizierten Punkten), damit `U`/`V` zur Ansicht passen.
@@ -108,8 +108,8 @@ Das ist das Fundament. Danach stimmt jede Projektion.
    - Plugins bleiben unverändert. Sie sehen wie bisher 2D-Koordinaten, jetzt in ihrer Ansicht.
 4. **TS-Spiegel:**
    - `app/utils/engine/distribution/sample.ts` (Paritätstest gegen Rust) bekommt die Projektion.
-   - Die Pattern-Reihenfolge (`patternFixtures`) projiziert auf die Ansicht des Effekts.
-5. **Canvas-Overlays** (`EffectCanvasOverlay.vue`, `motion-gestures.ts`, `gradient-overlay.ts`, `pattern-overlay.ts`, `canvas-hints`): Sie rechnen schon in Canvas-Koordinaten und funktionieren damit in jeder Ansicht. Handles und Overlays eines Effekts erscheinen nur, wenn `effect.view` gleich der aktuellen Ansicht ist. Fokussiert man einen Effekt einer anderen Ansicht, wechselt das Canvas in dessen Ansicht (siehe offene Frage F1).
+   - Die Pattern-Reihenfolge (`patternFixtures`) projiziert auf die Ansicht des Pattern-Segments (Canvas und Panel, „Lit at once“).
+5. **Canvas-Overlays** (`EffectCanvasOverlay.vue`, `motion-gestures.ts`, `gradient-overlay.ts`, `pattern-overlay.ts`, `canvas-hints`): Sie rechnen schon in Canvas-Koordinaten und funktionieren damit in jeder Ansicht. Glyphen und Handles erscheinen nur für Elemente, deren Ansicht gleich der aktuellen ist; Elemente anderer Ansichten werden auf dem Canvas nicht gezeichnet. Die Werkzeuge sind in jeder Ansicht verfügbar (kein Gating auf Effekt-Ebene mehr). Fokussiert man ein Element einer anderen Ansicht, wechselt das Canvas in dessen Ansicht (F1). Die Timeline zeigt auf Blöcken von Nicht-Top-Elementen ein kleines Label (`FRONT`).
 
 ## Phase 6: View Cube
 
@@ -145,8 +145,8 @@ Jeder Meilenstein ist für sich lauffähig. Nach M1 sieht das 2D-Canvas gekippte
 
 ## Entschiedene Fragen
 
-- **F1 (entschieden: ja):** Wird ein Effekt aus einer anderen Ansicht fokussiert, wechselt das Canvas automatisch in dessen Ansicht.
-- **Effekt-Identität (entschieden):** Die Ansicht gehört zur Identität eines Effekts. Eine Auswahl findet nur Effekte der aktuellen Ansicht (`findEffectForSelection(…, face)`). Bearbeiten in einer anderen Ansicht legt dort einen neuen Effekt an, der die Fixtures vom alten übernimmt. Die Timeline zeigt weiter die Effekte aller Ansichten. Nur das Fokussieren eines Effekts in der Timeline wechselt die Ansicht (F1). In Seitenansichten begrenzen Gesten die Höhe nicht (nur den Boden, v ≤ 0).
+- **F1 (entschieden: ja):** Wird ein Element (Segment, Texture; Gradient sobald einer seiner Stops ausgewählt ist) aus einer anderen Ansicht fokussiert, wechselt das Canvas automatisch in dessen Ansicht. Nur ein Wechsel des fokussierten Elements schaltet um; danach kann man frei in andere Ansichten schauen. Die bloße Step-Auswahl beim Öffnen des Panels schaltet nicht um.
+- **Ansicht pro Element (entschieden, ersetzt „Effekt-Identität“):** Die Ansicht gehört nicht mehr zum Effekt, sondern zu jedem Element (Motion-Segment, Texture, Step-Gradient). Es bleibt ein Effekt pro Fixture und Layer-Slot; ein Effekt kann Elemente verschiedener Ansichten mischen. Ein neues Element übernimmt die aktuelle Canvas-Ansicht und behält sie (Art ändern, Splitten, Kopieren). Ein Gradient, dessen Linie in einer anderen Ansicht neu gezogen wird, wandert in diese Ansicht. Der Start-Snap eines neuen Segments greift nur bei gleicher Ansicht. Anwendungsfall: sechs Türme mit senkrechten Bars, ein Motion-Effekt mit einem Pattern in Top (ein Turm nach dem anderen) in einer Zeile und gleichzeitig einem Travel in Front (unten → oben) in einer anderen Zeile. `collectBoundViews` sammelt die Ansichten aller Elemente (live und in Preset-Zeilen) plus Modifier. In Seitenansichten begrenzen Gesten die Höhe nicht (nur den Boden, v ≤ 0).
 - **F3 (entschieden):** Die Höhe ist unbegrenzt und nicht einstellbar, genau wie x/y in der Draufsicht (siehe „Projektionen“). Beim ersten Besuch einer Ansicht macht die Kamera ein Fit auf die Fixtures.
 
 - **F2 (entschieden: Drehgriff in jeder Ansicht):** Der Drehgriff dreht immer um die Achse, die zur Kamera zeigt: in Top der Yaw (wie heute), in Front/Back um die Tiefenachse (y), in Left/Right um die x-Achse. Die neue Lage wird als Rotationsmatrix berechnet und in `rotation` / `tiltX` / `rollZ` zurückzerlegt (`rotateInView` in `app/utils/views/view-faces.ts`). Dabei können sich auch Winkel ändern, die nicht angefasst wurden. Umsetzung: Phase 8.
@@ -160,3 +160,5 @@ Jeder Meilenstein ist für sich lauffähig. Nach M1 sieht das 2D-Canvas gekippte
 ## Konvention: Drehung im Fixture-Rahmen
 
 Alle Fixtures, auch Kind-Fixtures, drehen in derselben Reihenfolge: R = Ryaw · Rtilt · Rroll, also Tilt und Roll im bereits gegierten Fixture-Rahmen (three.js-Euler `'YXZ'`). Das 3D-Viewport hat Kind-Fixtures bisher anders gedreht (Tilt/Roll im Weltrahmen nach dem Yaw). Das wird mit Phase 1 vereinheitlicht.
+
+**Zeilen:** Das erste Segment einer neuen Ansicht kommt automatisch in eine neue Timeline-Zeile über den ganzen Abschnitt und läuft damit gleichzeitig mit den anderen (Zeilen addieren sich). Weitere Segmente derselben Ansicht setzen deren Zeile fort.

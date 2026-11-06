@@ -12,6 +12,8 @@
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Effect, GradientStop, StepGradient, StopValues, Vec2 } from './types';
+import { withFace } from '~/utils/views/bound-views';
+import type { ViewFace } from '~/utils/views/view-faces';
 
 // ── Channel types ────────────────────────────────────────────────────────────
 
@@ -100,6 +102,8 @@ export interface GradientDrag {
   fixtureIds: readonly (string | number)[];
   /** All fixtures (step values are read from them). */
   fixtures: readonly Fixture[];
+  /** View face the line is drawn in (the gradient's `view`); default top. */
+  face?: ViewFace;
 }
 
 /**
@@ -120,13 +124,14 @@ export function createStepGradient(effect: Effect, drag: GradientDrag): StepGrad
     end = { ...start };
     for (const t of WHITE_STOP_TYPES) if (t in end) end[t] = 255;
   }
-  return {
+  // The gradient computes in the face it was drawn in (view per element).
+  return withFace<StepGradient>({
     stepIndex,
     from: { ...drag.from },
     to: { ...drag.to },
     stops: [{ pos: 0, values: start }, { pos: 1, values: end }],
     fixtureIds: [...fixtureIds],
-  };
+  }, drag.face);
 }
 
 /** Moves the line of a gradient, keeping its stops. */
@@ -136,11 +141,13 @@ export function moveGradientLine(gradient: StepGradient, from: Vec2, to: Vec2): 
 
 /**
  * The Gradient tool drag on a step: creates the gradient on a solid step;
- * on a gradient step it only moves the line (stops and fixtures kept).
+ * on a gradient step it only moves the line (stops and fixtures kept). A
+ * line redrawn in another view face moves the gradient into that face (the
+ * new points only make sense in the face they were drawn in).
  */
 export function dragStepGradient(effect: Effect, drag: GradientDrag): Effect {
   const existing = getStepGradient(effect, drag.stepIndex);
-  return setStepGradient(effect, existing ? moveGradientLine(existing, drag.from, drag.to) : createStepGradient(effect, drag));
+  return setStepGradient(effect, existing ? withFace(moveGradientLine(existing, drag.from, drag.to), drag.face) : createStepGradient(effect, drag));
 }
 
 // ── Stops ────────────────────────────────────────────────────────────────────

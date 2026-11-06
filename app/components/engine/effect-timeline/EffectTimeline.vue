@@ -43,12 +43,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { addTexture, createElementAt, deleteElement } from '~/utils/effects/effect-edits';
 import { createMotionSegment, createTexture } from '~/utils/effects/defaults';
 import { deleteStep, insertStepAt, splitSingleStep } from '~/utils/effects/step-edits';
 import type { ChaserPatch } from '~/utils/effects/step-edits';
 import type { ChannelChaserConfig } from '~/utils/engine/types';
 import { shiftGradientSteps } from '~/utils/effects/gradient';
+import { withFace } from '~/utils/views/bound-views';
 import { axisToProgress, formatPosition } from '~/utils/effects/timeline-layout';
 import type { LayerPass, TimelineLayer, TimelineLayout } from '~/utils/effects/timeline-layout';
 import type { TimelinePlayhead } from '~/utils/effects/timeline-playhead';
@@ -78,6 +80,8 @@ const props = defineProps<{
 }>();
 
 const editor = useEffectEditorStore();
+/** Canvas face: new segments and textures compute in it (view per element). */
+const canvasView = useCanvasViewStore();
 const { selection, timelineSnap, assigning, activeTab, allChannels } = storeToRefs(editor);
 
 const emit = defineEmits<{
@@ -432,7 +436,8 @@ function onDblEmpty(event: MouseEvent, group: TimelineLayer) {
     return;
   }
   const row = rowAt(event.clientY, group.key) ?? 0;
-  const element = group.layer === 'motion' ? createMotionSegment('travel') : createTexture('noise');
+  // The new element takes the current canvas face (view per element).
+  const element = withFace(group.layer === 'motion' ? createMotionSegment('travel') : createTexture('noise'), canvasView.face);
   // Created in this group's effect (a placeholder group creates the effect).
   props.port.effect.update(e => createElementAt(e, group.layer as 'motion' | 'texture', element, p, { row }).effect,
     group.layer === 'motion' ? 'Add Segment' : 'Add Texture', group.effectId);
@@ -480,7 +485,7 @@ function onAdd(group: TimelineLayer) {
     editor.setTool('motion', 'arrow');
     return;
   }
-  const texture = createTexture('noise');
+  const texture = withFace(createTexture('noise'), canvasView.face);
   props.port.effect.update(e => addTexture(e, texture, props.data.steps).effect, 'Add Noise', group.effectId);
   editor.elementCreated('texture', texture.id);
 }

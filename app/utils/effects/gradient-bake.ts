@@ -23,7 +23,7 @@ export interface GradientChannel {
   fixtureId: string | number;
   /** Channel type (`RED`, `DIMMER`, …). */
   type: string;
-  /** Position of the channel's head on the effect's face (fixture origin without a head; top = world x/y). */
+  /** Position of the channel's head on the gradient's face (fixture origin without a head; top = world x/y). */
   position: Vec2;
   chaser: ChannelChaserConfig;
 }
@@ -105,7 +105,7 @@ export function applyEffectGradients(effects: readonly Effect[], fixtures: reado
     for (const g of effect.gradients) {
       const ids = g.fixtureIds.filter(id => members.has(String(id)));
       if (ids.length === 0 || g.stops.length === 0) continue;
-      const channels = gradientChannels(fixtures, ids, effect.category, viewFaceOrDefault(effect.view));
+      const channels = gradientChannels(fixtures, ids, effect.category, viewFaceOrDefault(g.view));
       for (const { channel, value } of bakeGradient(g, channels)) {
         if (writeStep(channel.chaser, g.stepIndex, value)) changed = true;
       }

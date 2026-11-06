@@ -7,7 +7,6 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import FixtureCanvas from './FixtureCanvas.vue';
 import { useCamera } from './composables/use-camera';
 import { useFaceCamera } from './composables/use-face-camera';
-import { useEffectFaceMatch } from './composables/use-view-switch';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { faceCenter, faceFitPoints } from '~/utils/views/face-fit-points';
 import { useSelection } from './composables/use-selection';
@@ -73,10 +72,8 @@ const engineStore = useEngineStore();
 // Steps tab while the Gradient tool is armed — the effect overlay owns the
 // pointer: fixtures get no hover, swap handles or selection.
 const effectEditor = useEffectEditorStore();
-// In a face other than the focused effect's the overlay is hidden, so the
-// fixtures keep the pointer there (view faces plan, Phase 5.5).
-const effectFaceMatches = useEffectFaceMatch();
-const effectOwnsPointer = computed(() => effectFaceMatches.value && overlayCapturesPointer(effectEditor.state));
+// The tools work in every view face (view per element), so no face gating.
+const effectOwnsPointer = computed(() => overlayCapturesPointer(effectEditor.state));
 
 /** Fixture under a viewport point (Reassign clicks of the effect overlay). */
 function hitTestFixture(vx: number, vy: number): string | null {

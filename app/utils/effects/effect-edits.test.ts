@@ -32,6 +32,16 @@ describe('addMotionSegment (rules 15, 16)', () => {
     expect(spans(effect)).toEqual([['a', 0, 1, 0]]);
   });
 
+  it('puts the first segment of another view face in a new parallel row', () => {
+    // A top pattern plus a front sweep run at the same time (towers use case).
+    const before = withSegments(createMotionSegment('pattern', { id: 'a' }));
+    const front = addMotionSegment(before, createMotionSegment('travel', { id: 'b', view: 'front' })).effect;
+    expect(spans(front)).toEqual([['a', 0, 1, 0], ['b', 0, 1, 1]]);
+    // A further front segment continues the front row; top stays untouched.
+    const more = addMotionSegment(front, createMotionSegment('travel', { id: 'c', view: 'front' })).effect;
+    expect(spans(more)).toEqual([['a', 0, 1, 0], ['b', 0, 0.5, 1], ['c', 0.5, 1, 1]]);
+  });
+
   it('halves the last segment and takes the free half; the section length stays', () => {
     const before = withSegments(createMotionSegment('travel', { id: 'a' }));
     const { effect } = addMotionSegment(before, createMotionSegment('expand', { id: 'b', origin: { x: 0.2, y: 0.2 } }));

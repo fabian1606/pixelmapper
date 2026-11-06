@@ -15,7 +15,7 @@ import {
   autoPatternRepeat, parseHeadKey, patternGhostLines, patternNumbers, patternOf, patternSpace, setPatternCell,
 } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
-import { viewFaceOrDefault } from '~/utils/views/view-faces';
+import { boundFace } from '~/utils/views/bound-views';
 import type { PatternGroup } from '~/utils/effects/pattern-units';
 import type { Effect, MotionSegment, PatternRepeat, Vec2 } from '~/utils/effects/types';
 import type { ScreenPoint } from './glyph-geometry';
@@ -49,11 +49,20 @@ export interface PatternCanvasContext {
 
 /** Pattern canvas state and helpers of the overlay. */
 export function usePatternCanvas(ctx: PatternCanvasContext) {
-  /** Effect fixtures with their heads (beam positions), as the effect's view face sees them. */
-  const patternFx = computed(() => patternFixtures(ctx.fixtures.value, viewFaceOrDefault(ctx.shown.value?.view)));
+  /**
+   * Effect fixtures with their heads (beam positions), as the selected
+   * pattern segment's view face sees them (view per element; top without one).
+   */
+  const patternFx = computed(() => patternFixtures(ctx.fixtures.value, boundFace(ctx.selectedPattern.value)));
+
+  /** Pattern fixtures in the face of `seg` (reuses `patternFx` when it is the selected one's face). */
+  function fixturesFor(seg: MotionSegment) {
+    const face = boundFace(seg);
+    return face === boundFace(ctx.selectedPattern.value) ? patternFx.value : patternFixtures(ctx.fixtures.value, face);
+  }
 
   /**
-   * Effect fixtures in viewport px, at their origin as the effect's face
+   * Effect fixtures in viewport px, at their origin as the pattern's face
    * sees it (same projection as the heads; `top` = `fixturePosition`).
    */
   function screenFixtures(): ScreenFixture[] {
@@ -173,13 +182,13 @@ export function usePatternCanvas(ctx: PatternCanvasContext) {
   function withAutoRepeat(effect: Effect, id: string): { effect: Effect; switched: PatternRepeat | null } {
     const seg = effect.motion.items.find(s => s.id === id);
     if (!seg || seg.kind !== 'pattern') return { effect, switched: null };
-    const res = autoPatternRepeat(patternOf(seg), patternFx.value);
+    const res = autoPatternRepeat(patternOf(seg), fixturesFor(seg));
     return res.switched ? { effect: updateSegment(effect, id, { pattern: res.pattern }), switched: res.switched } : { effect, switched: null };
   }
 
   /** Cell-size drag patch of segment `seg` with the pointer at `p` (normalized world). */
   function cellPatch(effect: Effect, seg: MotionSegment, p: Vec2): Partial<MotionSegment> {
-    const space = patternSpace(effect, seg, patternFx.value);
+    const space = patternSpace(effect, seg, fixturesFor(seg));
     return space ? { pattern: setPatternCell(seg, cellDrag(space, p)).pattern } : {};
   }
 

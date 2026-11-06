@@ -13,7 +13,7 @@ import {
 } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
 import { usePatternGroups } from '~/components/engine/canvas-tools/use-pattern-groups';
-import { viewFaceOrDefault } from '~/utils/views/view-faces';
+import { boundFace } from '~/utils/views/bound-views';
 import type { MotionSegment, PatternFold, PatternOrder, PatternShape } from '~/utils/effects/types';
 import type { PatternStepOption } from './element-kinds';
 import { useEffectPanelActions } from './use-effect-panel-actions';
@@ -23,11 +23,11 @@ export function usePatternPanel(segment: Ref<MotionSegment | null>) {
   const { active, editor, scrub } = useEffectPanelActions();
   const groups = usePatternGroups();
 
-  /** Units of the largest container: the upper end of "Lit at once". */
+  /** Units of the largest container: the upper end of "Lit at once" (heads in the segment's own view face). */
   const unitCount = computed(() => {
     const seg = segment.value;
     const effect = active.effect.value;
-    return seg && effect ? patternUnitCount(effect, seg, patternFixtures(active.fixtures.value, viewFaceOrDefault(effect.view)), groups.value) : 0;
+    return seg && effect ? patternUnitCount(effect, seg, patternFixtures(active.fixtures.value, boundFace(seg)), groups.value) : 0;
   });
 
   /** A Reassign session runs on the selected segment. */

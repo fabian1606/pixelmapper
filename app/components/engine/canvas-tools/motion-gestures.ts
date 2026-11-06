@@ -19,6 +19,7 @@ import { addMotionSegment, type AddResult } from '~/utils/effects/effect-edits';
 import { setPatternLine } from '~/utils/effects/pattern';
 import type { Effect, MotionSegment, Vec2 } from '~/utils/effects/types';
 import { isHorizontalFace, type ViewFace } from '~/utils/views/view-faces';
+import { withFace } from '~/utils/views/bound-views';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -43,7 +44,7 @@ export const ROTATE_DIRECTION_LENGTH = 0.1;
 /** A finished canvas gesture of a motion tool. */
 export interface MotionGesture {
   tool: MotionGestureTool;
-  /** View face the gesture is drawn in (clamping bounds); default top. */
+  /** View face the gesture is drawn in (clamping bounds, the new segment's `view`); default top. */
   face?: ViewFace;
   /** Pointer-down position (normalized world). */
   start: Vec2;
@@ -111,6 +112,13 @@ export function maxVisibleRadiusPx(center: { x: number; y: number }, visible: Vi
  * `fixturePoints` are the normalized positions of the effect's fixtures.
  */
 export function segmentFromGesture(gesture: MotionGesture, fixturePoints: readonly Vec2[] = []): MotionSegment | null {
+  const seg = segmentShape(gesture, fixturePoints);
+  // The segment computes in the face it was drawn in (view per element).
+  return seg ? withFace(seg, gesture.face) : null;
+}
+
+/** Shape of the gesture's segment (positions in the gesture's face), or null. */
+function segmentShape(gesture: MotionGesture, fixturePoints: readonly Vec2[]): MotionSegment | null {
   const start = clampToWorld(gesture.start, gesture.face);
   switch (gesture.tool) {
     case 'arrow':
