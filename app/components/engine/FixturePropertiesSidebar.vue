@@ -34,7 +34,7 @@ import { useEngineStore } from '~/stores/engine-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import { useActiveEffectSync } from '~/composables/effects/use-active-effect';
 import { removeFixturesFromEffects } from '~/utils/effects/effect-identity';
-import { isEffectEmpty } from '~/utils/effects/defaults';
+import { programmedCategories } from '~/utils/effects/programmed-categories';
 interface Props {
   selectedIds: Set<string | number>;
   fixtures: Fixture[];
@@ -280,29 +280,11 @@ const activeTabFixtureCount = computed(() => {
 
 // Calculate which categories have any modified values (programmed) or active modifiers
 const modifiedCategories = computed<Set<ChannelCategoryKey>>(() => {
-  const modified = new Set<ChannelCategoryKey>();
   const fixtures = getSelectedFixtures();
-  
+  // Channel values and motion / texture effects (shared with the timeline).
+  const modified = programmedCategories(fixtures, engineStore.effects);
+
   for (const fixture of fixtures) {
-    for (const channel of fixture.channels) {
-      const isProgrammed = channel.chaserConfig.isPlaying ||
-        channel.chaserConfig.stepsCount > 1 ||
-        channel.chaserConfig.stepValues.some((v: number) => v !== (channel.defaultValue ?? 0));
-      if (isProgrammed) {
-        // Find which category this channel belongs to
-        for (const cat of CHANNEL_CATEGORIES) {
-          if (cat.id === 'intensity' && channel.role === 'DIMMER') modified.add(cat.id);
-          else if (cat.id === 'color' && channel.role === 'COLOR') modified.add(cat.id);
-          else if (cat.types.includes(channel.type)) modified.add(cat.id);
-        }
-      }
-    }
-
-    // Motion / texture effects on this fixture.
-    for (const effect of engineStore.effects) {
-      if (!isEffectEmpty(effect) && effect.fixtureIds.includes(fixture.id)) modified.add(effect.category);
-    }
-
     if (effectEngine) {
       for (const effect of effectEngine.modifiers) {
         if (effect.targetFixtureIds?.includes(fixture.id)) {

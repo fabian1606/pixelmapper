@@ -23,9 +23,10 @@
  * kept for the session (`effectEditorStore.timelineHeight`).
  *
  * All channels (header toggle, selections with more than one channel
- * category): every further category of the selection is added below with
- * its own steps and groups (`others`), read-only here; a press there makes
- * the panel open that category (`requestCategory`).
+ * category): every further programmed category of the selection is added
+ * with its own steps and groups (`others`), read-only here; categories with
+ * only default values stay hidden (`programmedCategories`). A press there
+ * makes the panel open that category (`requestCategory`).
  * The host is always mounted on the project page, so it also installs the
  * Delete/Backspace gate of the Motion/Texture tabs (`effect-delete-key.ts`).
  */
@@ -44,6 +45,7 @@ import { computeTimelineLayout, groupsInput } from '~/utils/effects/timeline-lay
 import type { TimelineCategoryInput } from '~/utils/effects/timeline-layout';
 import type { Effect } from '~/utils/effects/types';
 import { CHANNEL_CATEGORIES, getAvailableCategories } from '~/utils/engine/channel-categories';
+import { programmedCategories } from '~/utils/effects/programmed-categories';
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import { effectMembersLabel } from '~/utils/engine/fixture-set-label';
 import { useEffectDeleteKey } from './effect-delete-key';
@@ -124,10 +126,19 @@ function groupLabel(effect: Effect, selected: ReadonlySet<string | number>): str
   return effectMembersLabel(effect.fixtureIds, selected, id => fixtureNames.value.get(id), sceneNodes.value);
 }
 
-/** Channel categories of the selection, in panel order. */
+/**
+ * Channel categories the timeline can show, in panel order: the edited one
+ * and every other category of the selection that is programmed (default-only
+ * categories stay hidden).
+ */
 const availableCategories = computed<ChannelCategoryKey[]>(() => {
-  const counts = getAvailableCategories(active.fixtures.value);
-  return CHANNEL_CATEGORIES.map(c => c.id).filter(id => (counts[id] ?? 0) > 0);
+  void channelsRevision.value;
+  void history.version.value;
+  const fixtures = active.fixtures.value;
+  const counts = getAvailableCategories(fixtures);
+  const programmed = programmedCategories(fixtures, effects.value);
+  const cat = active.category.value;
+  return CHANNEL_CATEGORIES.map(c => c.id).filter(id => (counts[id] ?? 0) > 0 && (id === cat || programmed.has(id)));
 });
 
 /** One further category shown with "all channels". */
