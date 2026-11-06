@@ -158,7 +158,22 @@ pub struct FixtureCanvasData {
     pub width: f32,
     pub height: f32,
 
-    pub rotation: f32, // in degrees
+    /// Projected fixture-local x and y axes `[a, b, c, d]` (world px per
+    /// local px; see `affine.rs`). Top view without tilt = `[cos, sin,
+    /// −sin, cos]` of the yaw. Kind fixtures send the identity.
+    #[serde(default = "identity_transform")]
+    pub transform: [f32; 4],
+
+    /// Depth of the fixture origin along the view direction (normalized
+    /// world units, smaller = closer to the camera). Drawn far → near; hit
+    /// tests prefer the smallest depth.
+    #[serde(default)]
+    pub depth: f32,
+
+    /// Covered by a nearer fixture (computed in `sync_fixtures`): the body
+    /// is drawn dimmed, the light color is not.
+    #[serde(skip)]
+    pub occluded: bool,
 
     #[serde(default)]
     pub selected: bool,
@@ -210,9 +225,26 @@ pub struct FixtureCanvasData {
     pub focused_handle: Option<String>,
 }
 
+/// Serde default of `FixtureCanvasData::transform`.
+fn identity_transform() -> [f32; 4] {
+    crate::affine::IDENTITY
+}
+
 impl FixtureCanvasData {
     /// True for fixtures drawn from kind primitives.
     pub fn is_kind(&self) -> bool {
         !self.body.is_empty() || self.beams.iter().any(|b| !b.emitters.is_empty())
+    }
+
+    /// Body half sizes in local pixels (rectangle footprint, 18 × size).
+    pub fn half_size(&self) -> (f32, f32) {
+        (self.width * 18.0, self.height * 18.0)
+    }
+
+    /// The fixture matrix, widened so a collapsed fixture keeps at least
+    /// `min_half` world px of thickness (unchanged when not degenerate).
+    pub fn matrix(&self, min_half: f32) -> crate::affine::Mat2 {
+        let (hw, hh) = self.half_size();
+        crate::affine::regularize(&self.transform, hw, hh, min_half)
     }
 }

@@ -163,9 +163,13 @@ describe('layout → rs-engine-canvas payload', () => {
     expect(single).toMatchObject({ worldX: 0.5, worldY: 0.5, width: 1, height: 1, colorChannels: [{ index: 0, r: 255, g: 136, b: 0 }], beams: [] });
     expect(bar!.beams).toHaveLength(8);
     expect(bar!.beams[0].colorChannels).toEqual([{ index: 1, r: 228, g: 228, b: 231 }]);
-    expect(bar).toMatchObject({ width: 2, height: 0.5, rotation: 90 });
+    expect(bar).toMatchObject({ width: 2, height: 0.5 });
+    // 90° yaw as the canvas matrix [cos, sin, −sin, cos].
+    const [a, b, c, d] = bar!.transform as number[];
+    expect([a, b, c, d].map(v => Math.round(v! * 1e9) / 1e9 + 0)).toEqual([0, 1, -1, 0]);
     expect(kind!.body[0]).toMatchObject({ type: 'polygon', style: { stroke: [0, 255, 0, 255] } });
-    expect(kind!.rotation).toBe(0);
+    // Identity (no yaw); `+ 0` folds the −0 of −sin(0).
+    expect((kind!.transform as number[]).map(v => v + 0)).toEqual([1, 0, 0, 1]);
   });
 
   it('helpers', () => {

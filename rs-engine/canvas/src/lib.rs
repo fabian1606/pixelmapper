@@ -1,3 +1,4 @@
+pub mod affine;
 pub mod wasm_bindings;
 pub mod types;
 pub mod spatial;

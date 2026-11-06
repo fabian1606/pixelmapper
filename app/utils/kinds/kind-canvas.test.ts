@@ -43,8 +43,34 @@ describe('kindCanvasFields', () => {
     expect(c.emittersByBeam.get('b')!.emitters.map(e => Math.round(e[1]!))).toEqual([1450, 1550]);
     expect(c.worldX).toBeCloseTo(0.5);
     expect(c.height).toBeCloseTo(50 / 18);
-    expect(c.rotation).toBe(0);
+    expect(c.transform).toEqual([1, 0, 0, 1]);
+    expect(c.depth).toBeCloseTo(0);
     expect(c.focusedHandle).toBe('v');
+  });
+
+  it('projects geometry for a side face and hides handles there', () => {
+    const f = createKindFixture(getKind('segment')!.def, { id: 's', position: { x: 0.5, y: 0.5 } });
+    f.positionZ = 0.1;
+    // Tilted 90° about the local x axis: the segment stays along x.
+    f.tiltX = 90;
+    const c = kindCanvasFields(f, { editMode: true, focusedHandle: null, face: 'front' })!;
+    const line = c.body[0] as { points: number[][] };
+    // Front: u = x, v = −z (height 0.1 → −300 px), depth = −y.
+    expect(line.points[0]![0]).toBeCloseTo(1450);
+    expect(line.points[0]![1]).toBeCloseTo(-300);
+    expect(c.worldY).toBeCloseTo(-0.1);
+    expect(c.depth).toBeCloseTo(-0.5);
+    expect(c.handles).toEqual([]);
+    // Rects are always polygons once projected.
+    expect((c.body[1] as { type: string }).type).toBe('polygon');
+  });
+
+  it('keeps handles in top and projects them with the body', () => {
+    const f = createKindFixture(getKind('segment')!.def, { id: 's', position: { x: 0.5, y: 0.5 } });
+    f.rollZ = 90;
+    const c = kindCanvasFields(f, { editMode: true, focusedHandle: null, face: 'top' })!;
+    // Rolled 90°: the local x axis points up, the segment collapses to the origin.
+    expect(c.handles.map(h => [Math.round(h.x), Math.round(h.y)])).toEqual([[1500, 1500], [1500, 1500]]);
   });
 
   it('enters edit mode only with non-anchor handles', () => {

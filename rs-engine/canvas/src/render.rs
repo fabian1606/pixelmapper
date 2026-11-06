@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use femtovg::{Canvas, Color, Paint, Path, renderer::OpenGl};
+use femtovg::{Canvas, Color, Paint, Path, Transform2D, renderer::OpenGl};
+use crate::affine::{self, MIN_HALF_EXTENT};
 use crate::types::{BodyPrimitive, ColorChannel, EffectRole, LutChannel, ShutterChannel, FixtureCanvasData, FixtureBeam};
 use crate::svg_render::{SvgCachedFixture, draw_svg_fixture};
 
@@ -17,6 +18,25 @@ pub struct RenderState {
     pub marquee_ex: f32,
     pub marquee_ey: f32,
     pub font_id: Option<femtovg::FontId>,
+    /// View face id (top 0, bottom 1, front 2, back 3, left 4, right 5;
+    /// `ViewFace` ids of view-faces.ts). Side faces draw a ground line.
+    pub face: u8,
+}
+
+/// Alpha factor of the body of a fixture covered by a nearer one.
+const OCCLUDED_ALPHA: f32 = 0.4;
+
+impl RenderState {
+    /// True for faces that look at the stage from the side (front, back,
+    /// left, right): height runs up the screen, the floor is the line v = 0.
+    pub fn is_side_face(&self) -> bool {
+        self.face >= 2
+    }
+}
+
+/// Dims a body color of an occluded fixture (alpha only).
+fn dim_if(c: Color, occluded: bool) -> Color {
+    if occluded { Color::rgbaf(c.r, c.g, c.b, c.a * OCCLUDED_ALPHA) } else { c }
 }
 
 impl Default for RenderState {
@@ -28,6 +48,7 @@ impl Default for RenderState {
             is_marquee: false,
             marquee_sx: 0.0, marquee_sy: 0.0, marquee_ex: 0.0, marquee_ey: 0.0,
             font_id: None,
+            face: 0,
         }
     }
 }
@@ -46,6 +67,13 @@ fn border_color(selected: bool, remote_color: Option<[u8; 3]>, role: EffectRole)
     } else {
         Color::rgba(255, 255, 255, 56) // 0.22 alpha white
     }
+}
+
+/// Ring color of a classic fixture: the plain (unhighlighted) outline is
+/// dimmed when a nearer fixture covers it; highlights stay at full strength.
+fn ring_color(f: &FixtureCanvasData, occluded: bool) -> Color {
+    let highlighted = f.selected || f.remote_selection_color.is_some() || f.effect_role != EffectRole::None;
+    dim_if(border_color(f.selected, f.remote_selection_color, f.effect_role), occluded && !highlighted)
 }
 
 /// Borrowed view over the photometry-relevant channels of a beam or fixture.
@@ -207,16 +235,28 @@ fn draw_kind_fixture(
 ) {
     let scale = state.scale;
 
-    // 1. Body.
+    // 1. Body (dimmed when a nearer fixture covers it; emitters are not).
+    canvas.set_global_alpha(if fixture.occluded { OCCLUDED_ALPHA } else { 1.0 });
     for p in &fixture.body {
         let mut path = primitive_path(p);
         match p {
-            BodyPrimitive::Polyline { width, style, .. } => {
-                let mut paint = Paint::color(style.stroke.map(rgba).unwrap_or(Color::rgba(40, 40, 40, 220)));
+            BodyPrimitive::Polyline { width, style, points, .. } => {
+                let color = style.stroke.map(rgba).unwrap_or(Color::rgba(40, 40, 40, 220));
+                let mut paint = Paint::color(color);
                 paint.set_line_width(width.max(1.5 / scale));
                 paint.set_line_cap(femtovg::LineCap::Round);
                 paint.set_line_join(femtovg::LineJoin::Round);
                 canvas.stroke_path(&mut path, &paint);
+                // A polyline seen end-on (e.g. an upright tube in the top view)
+                // collapses to a point: draw it as a dot so it stays visible.
+                if let Some(first) = points.first() {
+                    let collapsed = points.iter().all(|q| (q[0] - first[0]).abs() < 0.5 && (q[1] - first[1]).abs() < 0.5);
+                    if collapsed {
+                        let mut dot = Path::new();
+                        dot.circle(first[0], first[1], (width / 2.0).max(MIN_HALF_EXTENT).max(1.5 / scale));
+                        canvas.fill_path(&mut dot, &Paint::color(color));
+                    }
+                }
             }
             BodyPrimitive::Polygon { style, .. } | BodyPrimitive::Circle { style, .. } | BodyPrimitive::Rect { style, .. } => {
                 if let Some(fill) = style.fill { canvas.fill_path(&mut path, &Paint::color(rgba(fill))); }
@@ -228,6 +268,7 @@ fn draw_kind_fixture(
             }
         }
     }
+    canvas.set_global_alpha(1.0);
 
     // 2. Emitters (beams without emitters are drawn at their local position).
     for beam in &fixture.beams {
@@ -346,15 +387,15 @@ fn label_anchor_world(fixture: &FixtureCanvasData, state: &RenderState) -> (f32,
         return (wx, wy + fixture.height * 18.0);
     }
 
-    let (sin, cos) = fixture.rotation.to_radians().sin_cos();
+    // Projected matrix (top view without tilt: the plain rotation).
+    let m = fixture.matrix(MIN_HALF_EXTENT);
     let half_extent_y = if fixture.svg.is_some() || fixture.beams.len() > 1 {
-        // Rotated rectangle (half sizes 18·w / 18·h).
-        let (hw, hh) = (18.0 * fixture.width, 18.0 * fixture.height);
-        (hw * sin).abs() + (hh * cos).abs()
+        // Transformed rectangle (half sizes 18·w / 18·h).
+        let (hw, hh) = fixture.half_size();
+        affine::rect_half_extents(&m, hw, hh).1
     } else {
-        // Rotated ellipse (radii 16·w / 16·h).
-        let (rx, ry) = (16.0 * fixture.width, 16.0 * fixture.height);
-        ((rx * sin).powi(2) + (ry * cos).powi(2)).sqrt()
+        // Transformed ellipse (radii 16·w / 16·h).
+        affine::ellipse_half_extent_y(&m, 16.0 * fixture.width, 16.0 * fixture.height)
     };
     (wx, wy + half_extent_y)
 }
@@ -388,7 +429,21 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
         canvas.fill_path(&mut path, &paint);
     }
 
-    // 2. Fixture Rendering
+    // 1.b Side faces: the floor (world y = 0 ↔ height 0) as a ground line
+    // across the viewport instead of a stage box (height is unbounded).
+    if state.is_side_face() {
+        let gy = state.cam_y;
+        if gy >= 0.0 && gy <= state.viewport_h {
+            let mut ground = Path::new();
+            ground.move_to(0.0, gy);
+            ground.line_to(state.viewport_w, gy);
+            let mut paint = Paint::color(Color::rgba(255, 255, 255, 90));
+            paint.set_line_width(1.0);
+            canvas.stroke_path(&mut ground, &paint);
+        }
+    }
+
+    // 2. Fixture Rendering (fixtures arrive depth sorted: far first, near last)
     canvas.translate(state.cam_x, state.cam_y);
     canvas.scale(state.scale, state.scale);
 
@@ -399,7 +454,9 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
         let rx = fixture.width * 16.0;
         let ry = fixture.height * 16.0;
         let max_r = f32::max(rx, ry);
-        let margin = max_r * 3.0;
+        // Projected matrix, widened so a fixture seen end-on stays visible.
+        let m = fixture.matrix(MIN_HALF_EXTENT.max(1.5 / state.scale));
+        let margin = max_r * 3.0 * affine::max_scale(&m).max(1.0);
 
         // Frustum Culling
         let screen_x = wx * state.scale + state.cam_x;
@@ -421,7 +478,8 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
         }
 
         canvas.translate(wx, wy);
-        canvas.rotate(fixture.rotation.to_radians());
+        canvas.set_transform(&Transform2D([m[0], m[1], m[2], m[3], 0.0, 0.0]));
+        let occluded = fixture.occluded;
 
         if fixture.svg.is_some() {
             let base = 18.0;
@@ -474,8 +532,8 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
                 canvas.fill_path(&mut path, &paint);
             }
 
-            // Border ring (rounded rect)
-            let ring_color = border_color(fixture.selected, fixture.remote_selection_color, fixture.effect_role);
+            // Border ring (rounded rect; dimmed when occluded and not highlighted)
+            let ring_color = ring_color(fixture, occluded);
             let lw = 2.0 / state.scale;
             let mut ring_path = Path::new();
             ring_path.rounded_rect(-half_w, -half_h, half_w * 2.0, half_h * 2.0, 4.0 / state.scale);
@@ -501,8 +559,8 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
             canvas.fill_path(&mut path, &paint);
             canvas.restore();
 
-            // Border ring (circle, no inner scale)
-            let ring_color = border_color(fixture.selected, fixture.remote_selection_color, fixture.effect_role);
+            // Border ring (circle, no inner scale; dimmed when occluded)
+            let ring_color = ring_color(fixture, occluded);
             let lw = 2.0 / state.scale;
             let mut ring_path = Path::new();
             ring_path.circle(0.0, 0.0, max_r + lw);

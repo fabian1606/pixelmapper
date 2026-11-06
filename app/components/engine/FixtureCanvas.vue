@@ -5,8 +5,12 @@ import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import type { Interaction } from './composables/use-selection';
 import type { Camera } from './composables/use-camera';
 import type { EffectEngine } from '~/utils/engine/engine';
+import { storeToRefs } from 'pinia';
 import { useEngineStore } from '~/stores/engine-store';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { kindCanvasFields } from '~/utils/kinds/kind-canvas';
+import { canvasOrigin, canvasTransform } from '~/utils/views/canvas-projection';
+import { VIEW_FACE_ID } from '~/utils/views/view-faces';
 import { registerEditorCanvas } from '~/utils/agents/screenshot/editor-canvas';
 
 import initWasm, { WasmCanvas } from 'rs-engine-canvas';
@@ -33,6 +37,8 @@ const props = defineProps<Props>();
 // Engine holds the worker that owns the OffscreenCanvas (drawing happens there).
 const effectEngine = inject<EffectEngine | undefined>('effectEngine');
 const engineStore = useEngineStore();
+// View face the canvas projects onto (view faces plan, Phase 3).
+const { face } = storeToRefs(useCanvasViewStore());
 
 // Local WasmCanvas — NO init_gl. Used only for hit-test / marquee-select on
 // the main thread so input handlers stay synchronous. State (camera, viewport,
@@ -75,6 +81,7 @@ function syncFixtures() {
   if (!effectEngine) return;
 
   const isSelected = (f: Fixture): boolean => isCoveredBySelection(f, props.selectedIds);
+  const viewFace = face.value;
 
   const canvasFixtures = props.fixtures.map(f => {
     // Photometry payload for the Rust renderer — mirrors the canonical formula
@@ -92,16 +99,22 @@ function syncFixtures() {
       ? kindCanvasFields(f, {
           editMode: props.editingId != null && f.id === props.editingId,
           focusedHandle: props.focusedHandle?.fixtureId === f.id ? props.focusedHandle.handleId : null,
+          face: viewFace,
         })
       : null;
+    // Projected origin + depth; the matrix maps the local footprint (incl.
+    // beam localX/localY) onto the face. Beam `localZ` is not representable
+    // in the 2×2 matrix and is ignored here.
+    const origin = canvasOrigin(f, viewFace);
     return {
       id: String(f.id),
       name: String(f.name),
-      worldX: f.fixturePosition.x,
-      worldY: f.fixturePosition.y,
+      worldX: origin.worldX,
+      worldY: origin.worldY,
       width: f.fixtureSize?.x ?? 1,
       height: f.fixtureSize?.y ?? 1,
-      rotation: f.rotation || 0,
+      transform: canvasTransform(f, viewFace),
+      depth: origin.depth,
       selected: isSelected(f),
       svg: f.definition?.pixelmapper?.customSvg?.enabled ? (f.definition?.pixelmapper?.customSvg?.data ?? null) : null,
       channelStart: f.startAddress,
@@ -117,7 +130,8 @@ function syncFixtures() {
       })),
       // Kind fixtures: AABB placement, body primitives, handles, edit mode.
       ...(kind
-        ? { worldX: kind.worldX, worldY: kind.worldY, width: kind.width, height: kind.height, rotation: 0,
+        ? { worldX: kind.worldX, worldY: kind.worldY, width: kind.width, height: kind.height,
+            transform: kind.transform, depth: kind.depth,
             body: kind.body, handles: kind.handles, editMode: kind.editMode, focusedHandle: kind.focusedHandle }
         : {}),
     };
@@ -140,6 +154,13 @@ function syncSelected() {
     .map(f => String(f.id));
   effectEngine.setCanvasSelected(arr);
   if (localCanvas) localCanvas.set_selected(arr);
+}
+
+// ─── Sync: View face (ground line in side faces; replayed by the engine on respawn) ──────────
+function syncFace() {
+  const id = VIEW_FACE_ID[face.value];
+  effectEngine?.setCanvasFace(id);
+  localCanvas?.set_face(id);
 }
 
 // ─── RAF loop: state sync only (drawing happens in the worker, off the main thread) ──────────
@@ -177,6 +198,7 @@ async function initAndDraw() {
   }
 
   syncState();    // initial dimensions before R-Tree builds
+  syncFace();     // current view face (ground line)
   syncFixtures(); // initial fixture geometry + selection sync
   startRafLoop();
 }
@@ -227,6 +249,11 @@ watch(() => props.selectedIds, syncSelected);
 watch(() => props.editingId, syncFixtures);
 // Handle focus drives the highlight ring.
 watch(() => props.focusedHandle, syncFixtures, { deep: true });
+// View face: the payload is projected per face, so rebuild it once per switch.
+watch(face, () => {
+  syncFace();
+  syncFixtures();
+});
 // Resize: HTMLCanvas's width/height is frozen after transferControlToOffscreen,
 // so push viewport changes to the worker which mutates OffscreenCanvas directly.
 watch(() => [props.viewportWidth, props.viewportHeight], ([w, h]) => {
@@ -258,6 +285,20 @@ defineExpose({
   syncRemoteSelections,
   hitTest: (x: number, y: number) => localCanvas?.hit_test(x, y),
   hitTestRotationZone: (x: number, y: number) => localCanvas?.hit_test_rotation_zone(x, y),
+  /**
+   * Every fixture under the point, nearest first (click-cycling through
+   * overlapping fixtures in a view face). Falls back to the single nearest
+   * hit while the WASM canvas has no `hit_test_stack` yet.
+   */
+  hitTestStack: (x: number, y: number): string[] => {
+    const c = localCanvas as unknown as { hit_test_stack?: (x: number, y: number) => unknown } | null | undefined;
+    if (typeof c?.hit_test_stack === 'function') {
+      const ids = c.hit_test_stack(x, y);
+      return Array.isArray(ids) ? ids.map(String) : [];
+    }
+    const hit = localCanvas?.hit_test(x, y);
+    return hit ? [hit] : [];
+  },
   /** Active kind handle under the point as `{ fixtureId, handleId }`. */
   hitTestHandle: (x: number, y: number) => {
     const hit = localCanvas?.hit_test_handle(x, y);
