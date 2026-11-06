@@ -4,10 +4,11 @@
  * lane on the right with every pass of the layer (original, ghost copies,
  * once-hold continuation) and the blocks projected onto them.
  *
- * Active group: 26 px rows in blue, bold label with the layer length and a
- * dashed "+" row. Inactive groups: 12 px grey bars with a 16 px hit area.
- * Layers in the other unit (M2) get a clock icon + their own length in the
- * label and a small playhead marker in their own lane only.
+ * Active group: 26 px rows in blue, bold label and a dashed "+" row.
+ * Inactive groups: 12 px grey bars with a 16 px hit area. The label shows no
+ * length (the ruler does); layers in the other unit (M2) get a clock icon
+ * (their length in its tooltip) and a small playhead marker in their own
+ * lane only.
  *
  * Several effects of one layer (a mixed selection) are several groups; the
  * label then names the fixtures of each ("Front", "Robe Pixel 8",
@@ -133,11 +134,11 @@ const pieces = computed(() => {
   return out;
 });
 
-/** Label: "Motion" + "8 bars" (active, bold) or "Steps · 3 bars" (inactive). */
-const lengthLabel = computed(() => formatLayerLength(props.group.length, props.group.unit));
+/** Length of a foreign-unit layer ("4.0s"), only for the clock icon's tooltip. */
+const foreignLength = computed(() => (props.group.foreignUnit ? formatLayerLength(props.group.length, props.group.unit) : null));
 
 /** Full label as tooltip (the column truncates). */
-const labelTitle = computed(() => [LAYER_NAMES[props.group.layer], props.label, lengthLabel.value].filter(Boolean).join(' · '));
+const labelTitle = computed(() => [LAYER_NAMES[props.group.layer], props.label, foreignLength.value].filter(Boolean).join(' · '));
 
 /** Double-click on an empty spot (rule 28). */
 function onLaneDblClick(event: MouseEvent) {
@@ -170,12 +171,10 @@ function onLaneDblClick(event: MouseEvent) {
       <template v-if="group.active">
         <span class="text-xs font-semibold text-foreground">{{ LAYER_NAMES[group.layer] }}</span>
         <span v-if="label" class="truncate text-[10.5px] font-medium text-foreground/80" data-testid="timeline-group-label">{{ label }}</span>
-        <span class="flex items-center gap-1 text-[10.5px] text-muted-foreground">
-          <Timer v-if="group.foreignUnit" class="size-3" />{{ lengthLabel }}
-        </span>
+        <Timer v-if="group.foreignUnit" class="size-3 text-muted-foreground" />
       </template>
       <span v-else class="flex items-center gap-1 truncate whitespace-nowrap text-[11px] text-muted-foreground/80">
-        <Timer v-if="group.foreignUnit" class="size-3 shrink-0" />{{ LAYER_NAMES[group.layer] }}<template v-if="label"> · <span data-testid="timeline-group-label">{{ label }}</span></template> · {{ lengthLabel }}
+        <Timer v-if="group.foreignUnit" class="size-3 shrink-0" />{{ LAYER_NAMES[group.layer] }}<template v-if="label"> · <span data-testid="timeline-group-label">{{ label }}</span></template>
       </span>
     </div>
 

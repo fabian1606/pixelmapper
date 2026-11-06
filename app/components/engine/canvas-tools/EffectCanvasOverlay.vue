@@ -80,6 +80,12 @@ const props = defineProps<{
   worldToViewport: (wx: number, wy: number) => { x: number; y: number };
   /** Fixture id under a viewport point (Reassign clicks); nearest fixture when absent. */
   hitTestFixture?: (vx: number, vy: number) => string | number | null;
+  /**
+   * Member mode of the effect timeline: toggles the clicked fixture in the
+   * focused effect; true = handled (the element selection and the fixture
+   * selection stay). Asked before the click clears the element selection.
+   */
+  memberToggle?: (fixtureId: string | number) => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -473,8 +479,11 @@ function onLayerDown(e: MouseEvent) {
     listen();
     return;
   }
+  const hit = props.hitTestFixture?.(p.x, p.y) ?? null;
+  // Member mode needs the focused element, so it decides before the clear.
+  if (hit !== null && props.memberToggle?.(hit)) return;
   editor.clearSelection();
-  emit('fixtureClick', props.hitTestFixture?.(p.x, p.y) ?? null, isAdditiveModifier(e));
+  emit('fixtureClick', hit, isAdditiveModifier(e));
 }
 
 /** Live update of the running drag. */

@@ -80,13 +80,11 @@ function hitTestFixture(vx: number, vy: number): string | null {
 const effectMembership = useEffectMembership();
 
 /**
- * Select-tool click on the effect overlay (Motion / Texture tab): in member
- * mode a fixture joins / leaves the focused effect; otherwise another
- * fixture moves the selection (the panel stays open on it). Empty canvas
- * clears the selection (the panel closes, member mode ends).
+ * Select-tool click on the effect overlay (Motion / Texture tab) that member
+ * mode did not take (`memberToggle`): another fixture moves the selection
+ * (the panel stays open on it), empty canvas clears it (the panel closes).
  */
 function onOverlayFixtureClick(id: string | number | null, additive: boolean) {
-  if (id !== null && effectMembership.toggle(id)) return;
   const fixture = id === null ? null : props.fixtures.find(f => String(f.id) === String(id)) ?? null;
   const next = overlayClickSelection(fixture as unknown as SceneNode | null, selectedIdsModel.value, additive);
   if (next) selectedIdsModel.value = next;
@@ -611,6 +609,7 @@ function handleMouseUp(e?: MouseEvent) {
       :world-height="WORLD_HEIGHT"
       :world-to-viewport="worldToViewport"
       :hit-test-fixture="hitTestFixture"
+      :member-toggle="effectMembership.toggle"
       @fixture-click="onOverlayFixtureClick"
     />
 

@@ -67,7 +67,7 @@ const EffectCanvasOverlay = (await import('./EffectCanvasOverlay.vue')).default;
 const CanvasToolbar = (await import('./CanvasToolbar.vue')).default;
 
 /** Overlay inside a parent that records presses reaching the canvas below. */
-function mountOverlay() {
+function mountOverlay(extra: Record<string, unknown> = {}) {
   const parentDown = vi.fn();
   const Host = defineComponent({
     setup: () => () => h('div', { onMousedown: parentDown }, [
@@ -78,6 +78,7 @@ function mountOverlay() {
         worldWidth: 1000,
         worldHeight: 1000,
         worldToViewport: (wx: number, wy: number) => ({ x: wx, y: wy }),
+        ...extra,
       }),
     ]),
   });
@@ -108,6 +109,31 @@ beforeEach(() => {
   calls.commit = [];
   calls.cancel = 0;
   bakedCalls.length = 0;
+});
+
+describe('EffectCanvasOverlay member mode', () => {
+  it('lets member mode take a fixture click before the element selection is cleared', async () => {
+    const seg = createMotionSegment('expand', { origin: { x: 0.5, y: 0.5 }, radius: 0.1 });
+    const e = createEffect('color', 'motion', ['a']);
+    e.motion.items = [seg];
+    const editor = showEffect(e, 'motion');
+    editor.select('motion', seg.id);
+    // The toggle runs while the segment is still selected (its effect focused).
+    const seen: (string | null)[] = [];
+    const memberToggle = vi.fn(() => {
+      seen.push(editor.selection?.id ?? null);
+      return true;
+    });
+    const onFixtureClick = vi.fn();
+    const { wrapper } = mountOverlay({ hitTestFixture: () => 'b', memberToggle, onFixtureClick });
+    await nextTick();
+    mouse(wrapper.find('[data-effect-canvas-overlay]').element, 'mousedown', 20, 20);
+    expect(memberToggle).toHaveBeenCalledWith('b');
+    expect(seen).toEqual([seg.id]);
+    expect(editor.selection).toEqual({ layer: 'motion', id: seg.id });
+    expect(onFixtureClick).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
 });
 
 describe('EffectCanvasOverlay gating', () => {
