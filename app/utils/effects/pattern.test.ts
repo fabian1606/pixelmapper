@@ -82,7 +82,7 @@ describe('pattern order (fixture unit)', () => {
 
   it('random fold draws each container on its own', () => {
     const bars = [bar('A', 0.2, 0.5, 8), bar('B', 0.6, 0.5, 8)];
-    const fx = createEffect('intensity', ['A', 'B'], 'r');
+    const fx = createEffect('intensity', 'motion', ['A', 'B'], 'r');
     const n = patternNumbers(fx, seg({ unit: 'head', repeat: 'container', fold: 'random', seed: 5 }), bars);
     const a = [0, 1, 2, 3, 4, 5, 6, 7].map(i => n[`A#${i}`]);
     const b = [0, 1, 2, 3, 4, 5, 6, 7].map(i => n[`B#${i}`]);
@@ -236,7 +236,7 @@ describe('space unit', () => {
 
   it('sectors use their count', () => {
     const ring = [0, 1, 2, 3].map(k => ({ id: `r${k}`, fixturePosition: { x: 0.5 + Math.cos(k * Math.PI / 2 + 0.1) * 0.1, y: 0.5 + Math.sin(k * Math.PI / 2 + 0.1) * 0.1 } }));
-    const rfx = createEffect('intensity', ring.map(f => f.id), 'ring');
+    const rfx = createEffect('intensity', 'motion', ring.map(f => f.id), 'ring');
     const center = { from: { x: 0.5, y: 0.5 }, to: { x: 1, y: 0.5 } };
     expect(patternRanks(rfx, seg({ unit: 'space', shape: 'sectors', sectors: 2, line: center }), ring).rankCount).toBe(2);
     expect(patternRanks(rfx, seg({ unit: 'space', shape: 'sectors', sectors: 4, line: center }), ring).rankCount).toBe(4);
