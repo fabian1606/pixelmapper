@@ -11,6 +11,8 @@ export interface FixtureRotationSnapshot {
     /** Normalized position. Set only when the fixture orbits a rotated group's center. */
     x?: number;
     y?: number;
+    /** Normalized height. Set only when a group member orbits in a side face (view faces). */
+    z?: number;
 }
 
 export class RotateFixtureCommand implements SerializableCommand {
@@ -44,6 +46,7 @@ export class RotateFixtureCommand implements SerializableCommand {
                 if (snapshot.rollZ !== undefined) fixture.rollZ = snapshot.rollZ;
                 if (snapshot.x !== undefined) fixture.fixturePosition.x = snapshot.x;
                 if (snapshot.y !== undefined) fixture.fixturePosition.y = snapshot.y;
+                if (snapshot.z !== undefined) fixture.positionZ = snapshot.z;
             }
         }
     }
