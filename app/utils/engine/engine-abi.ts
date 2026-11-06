@@ -28,7 +28,7 @@ export const REQUIRED_ENGINE_METHODS = [
 /** `WasmCanvas` methods the worker calls. */
 export const REQUIRED_CANVAS_METHODS = [
   'init_gl', 'draw', 'sync_fixtures', 'set_camera', 'set_viewport', 'set_world',
-  'set_marquee', 'set_selected', 'set_remote_selections',
+  'set_marquee', 'set_selected', 'set_remote_selections', 'set_effect_focus',
 ] as const;
 
 /** How to fix a broken engine build (shown with every failure). */

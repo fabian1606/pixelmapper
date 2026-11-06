@@ -8,7 +8,8 @@ import type {
   PresetCategoryType,
   PresetChannelSnapshot,
 } from '~/utils/engine/preset-types';
-import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
+import type { SceneNode } from '~/utils/engine/core/group';
+import { describeFixtureSet, formatPresetSetLabel } from '~/utils/engine/fixture-set-label';
 import {
   getCategoryType,
   getChannelFingerprint,
@@ -17,6 +18,8 @@ import {
 import {
   chaserConfigDiffers,
   effectContentFingerprint,
+  effectSlotKey,
+  slotKeyFixture,
   snapshotChaserConfig,
   presetTypeForEffectCategory,
   snapshotEffectForPreset,
@@ -35,48 +38,14 @@ interface GroupEntry {
 
 // ─── Group label resolution ───────────────────────────────────────────────────
 
+/** Row label from the shared fixture-set naming (same rules as the effect timeline). */
 function resolveGroupLabel(
   fixtureIds: (string | number)[],
   fixtureNames: string[],
   nodes?: SceneNode[]
 ): string {
-  if (nodes) {
-    const groups: FixtureGroup[] = [];
-    const traverse = (nodeList: SceneNode[]) => {
-      for (const node of nodeList) {
-        if (node instanceof FixtureGroup) {
-          groups.push(node);
-          traverse(node.children);
-        }
-      }
-    };
-    traverse(nodes);
-
-    const matchingGroup = groups.find((g) => {
-      const groupFixtures = g.getAllFixtures();
-      return (
-        groupFixtures.length > 0 &&
-        groupFixtures.length === fixtureIds.length &&
-        groupFixtures.every((gf) => fixtureIds.includes(gf.id as string | number))
-      );
-    });
-
-    if (matchingGroup) return `${matchingGroup.name} (Group)`;
-
-    for (const g of groups) {
-      const groupFixtures = g.getAllFixtures();
-      if (groupFixtures.length === 0) continue;
-      const allInGroup = groupFixtures.every((gf) => fixtureIds.includes(gf.id as string | number));
-      if (allInGroup && fixtureIds.length > groupFixtures.length) {
-        const extra = fixtureIds.length - groupFixtures.length;
-        return `${g.name} (Group) + ${extra} more`;
-      }
-    }
-  }
-
-  return fixtureNames.length === 1
-    ? (fixtureNames[0] ?? 'Fixture')
-    : `${fixtureNames[0] ?? 'Fixture'} + ${fixtureNames.length - 1} more`;
+  const names = new Map(fixtureIds.map((id, i) => [id, fixtureNames[i]] as const));
+  return formatPresetSetLabel(describeFixtureSet(fixtureIds, id => names.get(id), nodes));
 }
 
 // ─── Preset flattening ────────────────────────────────────────────────────────
@@ -93,7 +62,7 @@ function buildPresetIndex(activePreset: Preset): {
 } {
   // key: `${fixtureId}:${channelIndex}` → snapshot
   const channels = new Map<string, PresetChannelSnapshot>();
-  // key: `${fixtureId}:${effectCategory}` → effect row (empty "no effect" markers skipped)
+  // key: `effectSlotKey` (fixture × category × layer) → effect row (empty "no effect" markers skipped)
   const effects = new Map<string, PresetEffectEntry>();
 
   for (const cat of activePreset.categories) {
@@ -103,7 +72,7 @@ function buildPresetIndex(activePreset: Preset): {
       for (const ch of cat.channels) {
         channels.set(`${fixId}:${ch.channelIndex}`, ch);
       }
-      if (entry) effects.set(`${fixId}:${entry.effect.category}`, entry);
+      if (entry) effects.set(effectSlotKey(fixId, entry.effect), entry);
     }
   }
 
@@ -216,7 +185,7 @@ function upsertEffectRow(
   snap: Effect,
   kind: 'live' | 'removed' = 'live',
 ): void {
-  const key = `effect__${kind}__${snap.category}__${snap.id}`;
+  const key = `effect__${kind}__${snap.category}__${snap.layer}__${snap.id}`;
   let entry = groupMap.get(key);
   if (!entry) {
     entry = { type: presetTypeForEffectCategory(snap.category), fixtureIds: [], fixtureNames: [], channels: [], effect: snap };
@@ -253,17 +222,17 @@ function diffEffects(
   activePreset: Preset | null,
   groupMap: Map<string, GroupEntry>,
 ): void {
-  // `${fixtureId}:${category}` keys covered by a live, non-empty effect.
+  // `effectSlotKey` keys covered by a live, non-empty effect.
   const covered = new Set<string>();
 
   for (const effect of effects) {
     if (isEffectEmpty(effect)) continue;
     const relevant = effect.fixtureIds.filter(id => fixtureMap.has(id));
     if (relevant.length === 0) continue;
-    for (const id of relevant) covered.add(`${id}:${effect.category}`);
+    for (const id of relevant) covered.add(effectSlotKey(id, effect));
 
     if (activePreset) {
-      const entries = new Set(relevant.map(id => presetEffects.get(`${id}:${effect.category}`)));
+      const entries = new Set(relevant.map(id => presetEffects.get(effectSlotKey(id, effect))));
       const [only] = entries;
       const unchanged = entries.size === 1 && !!only
         && sameFixtureSet(only.fixtureIds.filter(id => fixtureMap.has(id)), relevant)
@@ -279,7 +248,7 @@ function diffEffects(
   const removed = new Map<PresetEffectEntry, (string | number)[]>();
   for (const [key, entry] of presetEffects) {
     if (covered.has(key)) continue;
-    const fId = key.slice(0, key.lastIndexOf(':'));
+    const fId = slotKeyFixture(key);
     const id = entry.fixtureIds.find(f => String(f) === fId);
     if (id === undefined || !fixtureMap.has(id)) continue;
     if (!removed.has(entry)) removed.set(entry, []);
@@ -287,7 +256,7 @@ function diffEffects(
   }
   for (const [entry, ids] of removed) {
     const category: ChannelCategoryKey = entry.effect.category;
-    upsertEffectRow(groupMap, fixtureMap, ids, createEffect(category, [], entry.effect.id), 'removed');
+    upsertEffectRow(groupMap, fixtureMap, ids, createEffect(category, entry.effect.layer, [], entry.effect.id), 'removed');
   }
 }
 

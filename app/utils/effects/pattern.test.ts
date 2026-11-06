@@ -24,7 +24,7 @@ function seg(pattern: MotionPattern) {
 }
 
 const fixtures = rig([0.1, 0.3, 0.5, 0.7, 0.9]);
-const effect = createEffect('intensity', fixtures.map(f => f.id), 'fx');
+const effect = createEffect('intensity', 'motion', fixtures.map(f => f.id), 'fx');
 const line = { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } };
 
 describe('pattern order', () => {
@@ -84,7 +84,7 @@ describe('pattern order', () => {
   });
 
   it('only covers the effect fixtures and only pattern segments', () => {
-    const small = createEffect('intensity', ['f1', 'f3'], 'fx2');
+    const small = createEffect('intensity', 'motion', ['f1', 'f3'], 'fx2');
     expect(patternNumbers(small, seg({ order: 'patch', every: 1 }), fixtures)).toEqual({ f1: 1, f3: 2 });
     expect(patternRanks(effect, createMotionSegment('travel'), fixtures)).toEqual({ ranks: {}, rankCount: 0 });
   });

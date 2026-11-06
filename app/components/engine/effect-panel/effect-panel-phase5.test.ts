@@ -28,6 +28,9 @@ vi.mock('~/composables/effects/use-active-effect', () => ({
     let drag: Effect | null = null;
     return {
       effect: computed(() => s.effect.value),
+      stepsEffect: computed(() => s.effect.value),
+      focused: computed(() => s.effect.value),
+      groups: computed(() => ({ motion: s.effect.value ? [s.effect.value] : [], texture: s.effect.value ? [s.effect.value] : [] })),
       category: computed(() => 'color'),
       fixtures: computed(() => []),
       stepsChaser: computed(() => null),
@@ -62,7 +65,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('MotionTab · Pattern (PT-A)', () => {
   function patternEffect() {
-    const e = createEffect('color', [1, 2], 'e1');
+    const e = createEffect('color', 'motion', [1, 2], 'e1');
     e.motion.items = [createMotionSegment('pattern', { id: 'p' })];
     return e;
   }
@@ -107,7 +110,7 @@ describe('MotionTab · Pattern (PT-A)', () => {
   });
 
   it('a travel segment shows no ORDER group and no Order source', async () => {
-    const e = createEffect('color', [1], 'e1');
+    const e = createEffect('color', 'motion', [1], 'e1');
     e.motion.items = [createMotionSegment('travel', { id: 'a' })];
     show(e, 'motion', 'a');
     const w = mount(MotionTab);
@@ -122,7 +125,7 @@ describe('MotionTab · Pattern (PT-A)', () => {
 
 describe('TextureTab · Sparkle, Strobe, Anchor', () => {
   it('empty state names all three textures; "Add Noise" adopts the motion length', async () => {
-    const e = createEffect('color', [1], 'e1');
+    const e = createEffect('color', 'motion', [1], 'e1');
     e.motion.items = [createMotionSegment('travel', { id: 'a' })];
     e.motion.timing.speed.beatValue = 32;
     show(e, 'texture');
@@ -135,7 +138,7 @@ describe('TextureTab · Sparkle, Strobe, Anchor', () => {
   });
 
   it('Sparkle: SPARKLE (Density, Decay) → STRENGTH → More (Anchor), no preset', () => {
-    const e = createEffect('color', [1], 'e1');
+    const e = createEffect('color', 'motion', [1], 'e1');
     e.texture.items = [createTexture('sparkle', { id: 's' })];
     show(e, 'texture', 's');
     const w = mount(TextureTab);
@@ -149,7 +152,7 @@ describe('TextureTab · Sparkle, Strobe, Anchor', () => {
   });
 
   it('Strobe: rate in beats, Hz in time mode; picking a rate stores it', () => {
-    const e = createEffect('color', [1], 'e1');
+    const e = createEffect('color', 'motion', [1], 'e1');
     e.texture.items = [createTexture('strobe', { id: 's' })];
     show(e, 'texture', 's');
     const w = mount(TextureTab);
@@ -158,7 +161,7 @@ describe('TextureTab · Sparkle, Strobe, Anchor', () => {
     row(w, 'Rate')!.vm.$emit('update', '0.125');
     expect(fake.state.effect.value!.texture.items[0]!.params.rate).toBe(0.125);
 
-    const t = createEffect('color', [1], 'e2');
+    const t = createEffect('color', 'motion', [1], 'e2');
     t.texture.timing.speed.mode = 'time';
     t.texture.items = [createTexture('strobe', { id: 's' })];
     show(t, 'texture', 's');
@@ -168,7 +171,7 @@ describe('TextureTab · Sparkle, Strobe, Anchor', () => {
   });
 
   it('Anchor: "On the front" only with motion; "In an area" creates the area and More stays open', async () => {
-    const e = createEffect('color', [1], 'e1');
+    const e = createEffect('color', 'motion', [1], 'e1');
     e.texture.items = [createTexture('noise', { id: 'n' })];
     show(e, 'texture', 'n');
     const w = mount(TextureTab);
@@ -179,7 +182,7 @@ describe('TextureTab · Sparkle, Strobe, Anchor', () => {
     expect(fake.state.effect.value!.texture.items[0]!.area).toBeDefined();
 
     // A texture whose anchor differs from the default opens More by itself.
-    const m = createEffect('color', [1], 'e2');
+    const m = createEffect('color', 'motion', [1], 'e2');
     m.motion.items = [createMotionSegment('travel', { id: 'a' })];
     m.texture.items = [createTexture('noise', { id: 'n', anchor: 'front' })];
     show(m, 'texture', 'n');

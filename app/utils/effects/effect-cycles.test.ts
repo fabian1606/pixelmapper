@@ -29,7 +29,7 @@ describe('applyEffectCycles', () => {
     const red = chaser(2, 1);
     const dim = chaser(1, 1);
     const fx = fixture('f', [['RED', red], ['DIMMER', dim]]);
-    const effect = createEffect('color', ['f']);
+    const effect = createEffect('color', 'motion', ['f']);
     effect.motion.items.push(createMotionSegment('travel'));
     expect(applyEffectCycles([effect], [fx])).toBe(true);
     // Motion is 8 beats, steps 2 beats: common cycle 8.
@@ -49,7 +49,7 @@ describe('applyEffectCycles', () => {
 
   it('leaves a static effect without a cycle', () => {
     const red = chaser(1, 1);
-    applyEffectCycles([createEffect('color', ['f'])], [fixture('f', [['RED', red]])]);
+    applyEffectCycles([createEffect('color', 'motion', ['f'])], [fixture('f', [['RED', red]])]);
     expect(red.cycle).toBeUndefined();
   });
 });

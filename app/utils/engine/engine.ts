@@ -373,6 +373,11 @@ export class EffectEngine {
     this.canvasPost('canvas.set_remote_selections', { json });
   }
 
+  /** Member mode outlines: JSON `{ members: id[], dimmed: id[] }` (empty lists = off). */
+  public setCanvasEffectFocus(json: string): void {
+    this.canvasPost('canvas.set_effect_focus', { json });
+  }
+
   /** Pending editor-canvas captures by request id. */
   private captures = new Map<number, { resolve: (b: Blob) => void; reject: (e: Error) => void }>();
   private captureSeq = 0;

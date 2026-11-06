@@ -9,6 +9,7 @@ import type { SpeedConfig } from '~/utils/engine/types';
 import { newUuid } from '~/utils/ids';
 import type {
   Effect,
+  EffectLayer,
   Envelope,
   LayerTiming,
   MotionKind,
@@ -43,22 +44,28 @@ export function createLayerTiming(overrides: Partial<SpeedConfig> = {}): LayerTi
 
 // ── Effect ───────────────────────────────────────────────────────────────────
 
-/** Empty effect (no motion = mask 1, no texture) for a category on a fixture set. */
+/** Empty effect of one layer (no motion = mask 1, no texture) for a category on a fixture set. */
 export function createEffect(
   category: ChannelCategoryKey,
+  layer: EffectLayer,
   fixtureIds: readonly (string | number)[],
   id: string = newUuid(),
 ): Effect {
   return {
     id,
     category,
+    layer,
     fixtureIds: [...fixtureIds],
     motion: { timing: createLayerTiming(), items: [] },
     texture: { timing: createLayerTiming(), items: [] },
   };
 }
 
-/** True when the effect adds nothing on top of its steps (no segment, no texture). */
+/**
+ * True when the effect adds nothing on top of its steps (no segment, no
+ * texture). Step gradients are baked into the step values, so a `steps`
+ * effect counts as empty here too.
+ */
 export function isEffectEmpty(effect: Effect): boolean {
   return effect.motion.items.length === 0 && effect.texture.items.length === 0;
 }

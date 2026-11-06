@@ -43,7 +43,8 @@ const active = useActiveEffect();
 /** One chip per step (ids = indices, like the editor store); gradient steps show their blend. */
 const chips = computed<ElementChip[]>(() => {
   const swatches = stepSwatches(props.fixtures, props.category, props.chaser.stepsCount);
-  const effect = active.effect.value;
+  // Step gradients live on the steps layer's effect.
+  const effect = active.stepsEffect.value;
   return swatches.map((swatch, i) => {
     const gradient = effect ? getStepGradient(effect, i) : undefined;
     return { id: String(i), swatch: gradient ? gradientCss(gradient) : swatch, title: `Step ${i + 1}` };

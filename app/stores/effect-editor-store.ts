@@ -74,7 +74,7 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
 
   // ── Getters ────────────────────────────────────────────────────────────────
 
-  /** Effect shown in the panel, or null. */
+  /** Panel session key (category + fixture selection), or null while the panel is closed. */
   const effectId = computed(() => state.value.effectId);
   /** Active tab / layer. */
   const activeTab = computed(() => state.value.activeTab);
@@ -144,11 +144,6 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     dispatch({ type: 'closeEffect' });
   }
 
-  /** The shown effect got a new id on its first edit (split/create); keeps the session state. */
-  function rekeyEffect(id: string) {
-    dispatch({ type: 'rekeyEffect', effectId: id });
-  }
-
   /** Reports the current element ids of the shown effect (rule 18, pruning). */
   function elementsChanged(ids: LayerElementIds) {
     dispatch({ type: 'elementsChanged', ids });
@@ -204,7 +199,6 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     openEffect,
     closeEffect,
     elementsChanged,
-    rekeyEffect,
     panelCategory,
     panelFixtures,
     setPanelContext,

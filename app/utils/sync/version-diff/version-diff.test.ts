@@ -129,14 +129,14 @@ describe('diffSnapshots › entities', () => {
   });
 
   it('effects: added, removed and changed layers; named by category and fixture count', () => {
-    const e1 = createEffect('intensity', [1, 2], 'e1');
-    const e2 = createEffect('color', [3], 'e2');
+    const e1 = createEffect('intensity', 'motion', [1, 2], 'e1');
+    const e2 = createEffect('color', 'motion', [3], 'e2');
     const e1Changed = {
       ...e1,
       fixtureIds: [1, 2, 3],
       motion: { ...e1.motion, items: [createMotionSegment('travel', { id: 's1' })] },
     };
-    const e3 = createEffect('position', [4, 5], 'e3');
+    const e3 = createEffect('position', 'motion', [4, 5], 'e3');
     const d = diffSnapshots(snap({ effects: [e1, e2] }), snap({ effects: [e1Changed, e3] }));
     expect(d.effects.added).toEqual([{ id: 'e3', name: 'Position · 2 fixtures' }]);
     expect(d.effects.removed).toEqual([{ id: 'e2', name: 'Color · 1 fixture' }]);

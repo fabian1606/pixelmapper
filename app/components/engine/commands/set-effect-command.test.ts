@@ -28,7 +28,7 @@ function host(initial: Effect[] = []): EffectsHost & { list: Effect[]; writes: n
 describe('SetEffectCommand', () => {
   it('creates, undoes and redoes an effect', () => {
     const h = host();
-    const e = createEffect('color', [1], 'e1');
+    const e = createEffect('color', 'motion', [1], 'e1');
     const cmd = new SetEffectCommand(h, 'e1', null, e);
     cmd.execute();
     expect(h.list.map(x => x.id)).toEqual(['e1']);
@@ -39,8 +39,8 @@ describe('SetEffectCommand', () => {
   });
 
   it('replaces an effect in place and deletes it', () => {
-    const a = createEffect('color', [1], 'a');
-    const b = createEffect('color', [2], 'b');
+    const a = createEffect('color', 'motion', [1], 'a');
+    const b = createEffect('color', 'motion', [2], 'b');
     const h = host([a, b]);
     const edited = { ...a, texture: { ...a.texture, items: [createTexture('noise')] } };
     new SetEffectCommand(h, 'a', a, edited).execute();
@@ -53,7 +53,7 @@ describe('SetEffectCommand', () => {
   });
 
   it('keeps its snapshots isolated from later edits of the live objects', () => {
-    const a = createEffect('color', [1], 'a');
+    const a = createEffect('color', 'motion', [1], 'a');
     const h = host();
     const cmd = new SetEffectCommand(h, 'a', null, a);
     a.fixtureIds.push(99);
@@ -64,7 +64,7 @@ describe('SetEffectCommand', () => {
   });
 
   it('round-trips through its payload', () => {
-    const a = createEffect('intensity', ['x'], 'a');
+    const a = createEffect('intensity', 'motion', ['x'], 'a');
     const payload = JSON.parse(JSON.stringify(new SetEffectCommand(host(), 'a', null, a, 'Add').toPayload()));
     const h = host();
     const replayed = setEffectCommandFromPayload(h, payload);
@@ -78,14 +78,14 @@ describe('buildEffectEditCommand', () => {
   it('returns null without changes and a plain command for one change', () => {
     const h = host();
     expect(buildEffectEditCommand(h, [])).toBeNull();
-    const one = buildEffectEditCommand(h, [{ effectId: 'a', before: null, after: createEffect('color', [1], 'a') }]);
+    const one = buildEffectEditCommand(h, [{ effectId: 'a', before: null, after: createEffect('color', 'motion', [1], 'a') }]);
     expect(one).toBeInstanceOf(SetEffectCommand);
   });
 
   it('groups a split into one composite undo step', () => {
-    const a = createEffect('color', [1, 2, 3], 'a');
+    const a = createEffect('color', 'motion', [1, 2, 3], 'a');
     const h = host([a]);
-    const r = resolveEffectForEdit(h.list, 'color', [3], () => 'copy')!;
+    const r = resolveEffectForEdit(h.list, 'color', 'motion', [3], { newId: () => 'copy' })!;
     const cmd = buildEffectEditCommand(h, r.changes, 'Split');
     expect(cmd).toBeInstanceOf(CompositeCommand);
     cmd!.execute();

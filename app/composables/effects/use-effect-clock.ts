@@ -15,12 +15,10 @@ import type { ChannelChaserConfig } from '~/utils/engine/types';
 import type { TimelineLayout } from '~/utils/effects/timeline-layout';
 import { computePlayhead } from '~/utils/effects/timeline-playhead';
 import type { ClockReading, TimelinePlayhead } from '~/utils/effects/timeline-playhead';
-import type { Effect } from '~/utils/effects/types';
 
-/** What the playhead is computed for (null = no effect shown). */
+/** What the playhead is computed for (null = no effect shown); group timings live in the layout. */
 export interface EffectClockSource {
   layout: TimelineLayout;
-  effect: Pick<Effect, 'motion' | 'texture'>;
   steps: ChannelChaserConfig | null;
 }
 
@@ -47,7 +45,7 @@ export function useEffectClock(source: () => EffectClockSource | null): { playhe
     // layers the speed time — exactly what the engine renders effects with.
     const c = store.engine.clockAt();
     const clock: ClockReading = { beatTime: c.beatTime, timeMs: c.speedTimeMs };
-    playhead.value = computePlayhead(src.layout, src.effect, src.steps, clock);
+    playhead.value = computePlayhead(src.layout, src.steps, clock);
   }
 
   onMounted(() => { raf = requestAnimationFrame(tick); });

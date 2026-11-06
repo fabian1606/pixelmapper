@@ -95,6 +95,9 @@ pub struct WasmCanvas {
     pub svg_cache: HashMap<String, SvgCachedFixture>,
     #[wasm_bindgen(skip)]
     pub remote_selection_colors: HashMap<String, [u8; 3]>,
+    /// Roles of the focused effect by fixture id (reapplied after a fixture sync).
+    #[wasm_bindgen(skip)]
+    pub effect_roles: HashMap<String, crate::types::EffectRole>,
 }
 
 #[wasm_bindgen]
@@ -111,6 +114,7 @@ impl WasmCanvas {
             render_state: crate::render::RenderState::default(),
             svg_cache: HashMap::new(),
             remote_selection_colors: HashMap::new(),
+            effect_roles: HashMap::new(),
         }
     }
 
@@ -156,6 +160,7 @@ impl WasmCanvas {
         // Reapply remote selection colors (lost during deserialization since field is #[serde(skip)])
         for f in &mut self.fixtures {
             f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
+            f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
         }
         self.spatial_index.rebuild(
             &self.fixtures,
@@ -184,6 +189,32 @@ impl WasmCanvas {
         self.remote_selection_colors = entries.into_iter().map(|e| (e.id, [e.r, e.g, e.b])).collect();
         for f in &mut self.fixtures {
             f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
+        }
+    }
+
+    /// Member mode of the effect timeline. Accepts JSON
+    /// `{ "members": [id…], "dimmed": [id…] }`; empty lists end the mode.
+    #[wasm_bindgen]
+    pub fn set_effect_focus(&mut self, json: &str) {
+        #[derive(serde::Deserialize, Default)]
+        struct Focus {
+            #[serde(default)]
+            members: Vec<String>,
+            #[serde(default)]
+            dimmed: Vec<String>,
+        }
+        let focus: Focus = serde_json::from_str(json).unwrap_or_default();
+        let mut roles = HashMap::new();
+        for id in focus.dimmed {
+            roles.insert(id, crate::types::EffectRole::Dimmed);
+        }
+        // A member wins over a dimmed entry of the same id.
+        for id in focus.members {
+            roles.insert(id, crate::types::EffectRole::Member);
+        }
+        self.effect_roles = roles;
+        for f in &mut self.fixtures {
+            f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
         }
     }
 

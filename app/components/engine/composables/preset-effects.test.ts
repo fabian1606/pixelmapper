@@ -35,7 +35,7 @@ function fixture(id: string): Fixture {
 
 /** Effect with one motion segment (non-empty) on a category. */
 function motionEffect(id: string, category: ChannelCategoryKey, fixtureIds: string[], beats = 8): Effect {
-  const e = createEffect(category, fixtureIds, id);
+  const e = createEffect(category, 'motion', fixtureIds, id);
   e.motion.items = [createMotionSegment('travel', { id: `${id}-seg` })];
   e.motion.timing.speed.beatValue = beats;
   return e;
@@ -65,7 +65,7 @@ describe('extractCategories (capture)', () => {
     const fixtures = [fixture('a'), fixture('b')];
     const live = [
       motionEffect('fx1', 'intensity', ['a', 'b', 'gone']),
-      createEffect('color', ['a'], 'empty'),
+      createEffect('color', 'motion', ['a'], 'empty'),
     ];
     const rows = extractCategories(fixtures, live);
     expect(rows).toHaveLength(1);

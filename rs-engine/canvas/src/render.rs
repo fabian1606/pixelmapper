@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use femtovg::{Canvas, Color, Paint, Path, renderer::OpenGl};
-use crate::types::{BodyPrimitive, ColorChannel, LutChannel, ShutterChannel, FixtureCanvasData, FixtureBeam};
+use crate::types::{BodyPrimitive, ColorChannel, EffectRole, LutChannel, ShutterChannel, FixtureCanvasData, FixtureBeam};
 use crate::svg_render::{SvgCachedFixture, draw_svg_fixture};
 
 pub struct RenderState {
@@ -32,8 +32,14 @@ impl Default for RenderState {
     }
 }
 
-fn border_color(selected: bool, remote_color: Option<[u8; 3]>) -> Color {
-    if selected {
+/// Outline colour of a fixture. A focused effect (member mode) wins:
+/// members in the effect blue, selected non-members as a dimmed selection.
+fn border_color(selected: bool, remote_color: Option<[u8; 3]>, role: EffectRole) -> Color {
+    if role == EffectRole::Member {
+        Color::rgba(111, 159, 216, 255) // effect blue (#6f9fd8, timeline / glyphs)
+    } else if role == EffectRole::Dimmed {
+        Color::rgba(251, 191, 36, 80) // dimmed selection yellow
+    } else if selected {
         Color::rgba(251, 191, 36, 255) // --primary yellow (local selection)
     } else if let Some([r, g, b]) = remote_color {
         Color::rgba(r, g, b, 200) // remote collaborator color
@@ -233,8 +239,8 @@ fn draw_kind_fixture(
     }
 
     // 3. Selection outline.
-    if fixture.selected || fixture.remote_selection_color.is_some() {
-        let mut stroke = Paint::color(border_color(fixture.selected, fixture.remote_selection_color));
+    if fixture.selected || fixture.remote_selection_color.is_some() || fixture.effect_role != EffectRole::None {
+        let mut stroke = Paint::color(border_color(fixture.selected, fixture.remote_selection_color, fixture.effect_role));
         stroke.set_line_width((2.0 / scale).max(0.5));
         stroke.set_line_cap(femtovg::LineCap::Round);
         stroke.set_line_join(femtovg::LineJoin::Round);
@@ -435,7 +441,7 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
                 } else {
                     ring_path.circle(0.0, 0.0, max_r + lw);
                 }
-                let mut stroke = Paint::color(border_color(true, None));
+                let mut stroke = Paint::color(border_color(true, None, EffectRole::None));
                 stroke.set_line_width(lw);
                 canvas.stroke_path(&mut ring_path, &stroke);
             }
@@ -469,7 +475,7 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
             }
 
             // Border ring (rounded rect)
-            let ring_color = border_color(fixture.selected, fixture.remote_selection_color);
+            let ring_color = border_color(fixture.selected, fixture.remote_selection_color, fixture.effect_role);
             let lw = 2.0 / state.scale;
             let mut ring_path = Path::new();
             ring_path.rounded_rect(-half_w, -half_h, half_w * 2.0, half_h * 2.0, 4.0 / state.scale);
@@ -496,7 +502,7 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
             canvas.restore();
 
             // Border ring (circle, no inner scale)
-            let ring_color = border_color(fixture.selected, fixture.remote_selection_color);
+            let ring_color = border_color(fixture.selected, fixture.remote_selection_color, fixture.effect_role);
             let lw = 2.0 / state.scale;
             let mut ring_path = Path::new();
             ring_path.circle(0.0, 0.0, max_r + lw);

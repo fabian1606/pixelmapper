@@ -35,7 +35,7 @@ function chaser(count: number, len: number): ChannelChaserConfig {
 
 /** 8-beat effect: travel 0–0.5, expand 0.5–1 (row 0), noise 0.25–0.5. */
 function sample(): Effect {
-  const e = createEffect('color', [1], 'e1');
+  const e = createEffect('color', 'motion', [1], 'e1');
   e.motion.timing.speed = beats(8);
   e.texture.timing.speed = beats(8);
   e.motion.items = [
@@ -147,7 +147,7 @@ describe('steps (rule 25, D6)', () => {
   });
 
   it('dragging the last step end changes only that step', () => {
-    const effect = createEffect('color', [1], 'e1');
+    const effect = createEffect('color', 'motion', [1], 'e1');
     const steps = chaser(2, 2);
     const target: DragTarget = { kind: 'step-end', index: 1 };
     const { start, layout } = startOf(target, 'steps', effect, steps, 4);
@@ -157,7 +157,7 @@ describe('steps (rule 25, D6)', () => {
   });
 
   it('steps drags ignore the moving steps edges as snap targets', () => {
-    const effect = createEffect('color', [1], 'e1');
+    const effect = createEffect('color', 'motion', [1], 'e1');
     const steps = chaser(2, 2);
     const layout = computeTimelineLayout({ effect, steps, activeLayer: 'steps', bpm: 120 });
     const targets = dragSnapTargets(snapTargets(layout), { kind: 'step-boundary', boundary: 1 });

@@ -17,7 +17,7 @@ import { computed, defineComponent, h } from 'vue';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import type { ChannelChaserConfig, SpeedConfig } from '~/utils/engine/types';
 import { createEffect, createMotionSegment } from '~/utils/effects/defaults';
-import { computeTimelineLayout } from '~/utils/effects/timeline-layout';
+import { computeTimelineLayout, groupsInput } from '~/utils/effects/timeline-layout';
 import type { Effect } from '~/utils/effects/types';
 import EffectTimeline from './EffectTimeline.vue';
 import { LABEL_WIDTH_PX, LANE_PAD_LEFT_PX, LANE_PAD_RIGHT_PX, PANEL_GAP_PX, PANEL_RIGHT_PX, PANEL_WIDTH_PX, TIMELINE_RIGHT_PX } from './timeline-geometry';
@@ -46,7 +46,7 @@ function chaser(count: number, len: number): ChannelChaserConfig {
 
 /** 8-beat motion with two segments (a: 0–0.5, b: 0.5–1). */
 function motionEffect(): Effect {
-  const e = createEffect('color', [1], 'e1');
+  const e = createEffect('color', 'motion', [1], 'e1');
   e.motion.timing.speed = beats(8);
   e.motion.items = [
     createMotionSegment('travel', { id: 'a', start: 0, end: 0.5, row: 0 }),
@@ -82,7 +82,8 @@ function mountTimeline(effect: Effect, steps: ChannelChaserConfig | null, port =
     motion: effect.motion.items.map(s => s.id),
     texture: effect.texture.items.map(t => t.id),
   });
-  const data: TimelineData = { effect, steps, stepColors: ['rgb(0, 0, 255)', 'rgb(255, 0, 128)'], bpm: 120 };
+  // The single motion/texture pair renders as the placeholder groups of both layers.
+  const data: TimelineData = { groupEffects: { 'motion:new': effect, 'texture:new': effect }, steps, stepColors: ['rgb(0, 0, 255)', 'rgb(255, 0, 128)'], bpm: 120 };
   const Wrapper = defineComponent({
     setup() {
       const layout = computed(() => computeTimelineLayout({ effect, steps, activeLayer: store.activeTab, bpm: 120 }));
@@ -160,7 +161,7 @@ describe('selection from the timeline', () => {
   });
 
   it('a double-click on an empty spot of the active group creates there and selects it (rule 28)', async () => {
-    const effect = createEffect('color', [1], 'e1');
+    const effect = createEffect('color', 'motion', [1], 'e1');
     effect.texture.items = [];
     const { store, port, wrapper } = mountTimeline(effect, chaser(2, 2));
     store.selectTab('texture');
@@ -264,7 +265,7 @@ describe('drags (rules 7, 23, 30)', () => {
 
   it('dragging a step boundary goes through the steps port (one commit)', async () => {
     const steps = chaser(2, 2);
-    const { store, port, wrapper } = mountTimeline(createEffect('color', [1], 'e1'), steps);
+    const { store, port, wrapper } = mountTimeline(createEffect('color', 'motion', [1], 'e1'), steps);
     store.selectTab('steps');
     await wrapper.vm.$nextTick();
     const handle = blocks(wrapper, 'steps', '1')[0]!.find('[data-testid="timeline-handle-start"]');
@@ -299,7 +300,7 @@ describe('Delete / Backspace (rule 29)', () => {
 
   it('the last step cannot be deleted', async () => {
     const single = chaser(1, 2);
-    const { store, port, wrapper } = mountTimeline(createEffect('color', [1], 'e1'), single);
+    const { store, port, wrapper } = mountTimeline(createEffect('color', 'motion', [1], 'e1'), single);
     store.select('steps', '0');
     await wrapper.find('[data-testid="effect-timeline"]').trigger('keydown', { key: 'Backspace' });
     const patch = port.steps.commit.mock.calls[0]?.[1] as ((c: ChannelChaserConfig) => unknown) | undefined;
@@ -333,5 +334,65 @@ describe('placement: the timeline never moves or shrinks the canvas', () => {
   it('the timeline is registered as a floating overlay (clicks do not close the panel)', async () => {
     const { FLOATING_OVERLAY_SELECTORS } = await import('~/utils/floating-overlay');
     expect(FLOATING_OVERLAY_SELECTORS).toContain('[data-effect-timeline]');
+  });
+});
+
+// ── Groups (several effects of one layer) ────────────────────────────────────
+
+describe('groups of a mixed selection', () => {
+  /** A motion effect with one segment `s-<id>`. */
+  function motion(id: string): Effect {
+    const e = createEffect('color', 'motion', [id], id);
+    e.motion.timing.speed = beats(8);
+    e.motion.items = [createMotionSegment('travel', { id: `s-${id}`, start: 0, end: 1, row: 0 })];
+    return e;
+  }
+
+  /** Two motion groups "Front" and "Robe Pixel 8" on the Motion tab. */
+  function mountGroups() {
+    const a = motion('a');
+    const b = motion('b');
+    const store = useEffectEditorStore();
+    store.openEffect('sel', { steps: ['0'], motion: ['s-a', 's-b'], texture: [] });
+    store.selectTab('motion');
+    const port = fakePort();
+    const data: TimelineData = {
+      groupEffects: { 'motion:a': a, 'motion:b': b, 'texture:new': createEffect('color', 'texture', [], 'new') },
+      groupLabels: { 'motion:a': 'Front', 'motion:b': 'Robe Pixel 8' },
+      steps: null,
+      stepColors: [],
+      bpm: 120,
+    };
+    const Wrapper = defineComponent({
+      setup() {
+        const layout = computed(() => computeTimelineLayout({ groups: groupsInput({ motion: [a, b], texture: [] }), steps: null, activeLayer: store.activeTab, bpm: 120 }));
+        return () => h(EffectTimeline, { layout: layout.value, data, playhead: null, port });
+      },
+    });
+    return { store, port, wrapper: mount(Wrapper, { attachTo: document.body }) };
+  }
+
+  it('shows one labelled group per effect, none focused until an element is selected', async () => {
+    const { store, wrapper } = mountGroups();
+    const groups = wrapper.findAll('[data-testid="timeline-group"][data-layer="motion"]');
+    expect(groups.map(g => g.find('[data-testid="timeline-group-label"]').text())).toEqual(['Front', 'Robe Pixel 8']);
+    expect(wrapper.findAll('[data-focused]')).toHaveLength(0);
+
+    store.select('motion', 's-b');
+    await wrapper.vm.$nextTick();
+    const focused = wrapper.findAll('[data-focused]');
+    expect(focused).toHaveLength(1);
+    expect(focused[0]!.attributes('data-group-key')).toBe('motion:b');
+    wrapper.unmount();
+  });
+
+  it('deletes in the group of the selected element', async () => {
+    const { store, port, wrapper } = mountGroups();
+    store.select('motion', 's-b');
+    await wrapper.vm.$nextTick();
+    await wrapper.find('[data-testid="effect-timeline"]').trigger('keydown', { key: 'Delete' });
+    expect(port.effect.update).toHaveBeenCalledTimes(1);
+    expect(port.effect.update.mock.calls[0]![2]).toBe('b');
+    wrapper.unmount();
   });
 });

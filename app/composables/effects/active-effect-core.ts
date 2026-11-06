@@ -1,15 +1,15 @@
 /**
  * Pure helpers behind `useActiveEffect` (effect-editor plan §2.2, §4.1):
- * which effect the panel shows, the editor-store key for it, the element
- * ids per layer (D8 auto-open) and how an edit becomes one set of
- * `SetEffect` changes. No Vue, no stores — unit-tested in
- * `active-effect-core.test.ts`.
+ * the editor-store key of a panel selection, the timeline groups and the
+ * focused effect, the element ids per layer (D8 auto-open) and how an edit
+ * becomes one set of `SetEffect` changes. No Vue, no stores — unit-tested
+ * in `active-effect-core.test.ts`.
  */
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { ChannelChaserConfig, ChannelType } from '~/utils/engine/types';
-import type { LayerElementIds } from '~/utils/effects/editor-state';
+import type { EditorSelection, LayerElementIds } from '~/utils/effects/editor-state';
 import type { EffectChange, EffectEditResolution } from '~/utils/effects/effect-identity';
 import type { Effect } from '~/utils/effects/types';
 
@@ -50,26 +50,41 @@ export function representativeChaser(fixtures: readonly Fixture[], category: Cha
   };
 }
 
-// ── Editor-store key and element ids ─────────────────────────────────────────
+// ── Editor-store key, groups and element ids ─────────────────────────────────
 
 /**
- * Key of the shown effect in the editor store: the effect id, or — while
- * nothing is programmed on motion/texture yet — a stable placeholder for the
- * (category, selection) pair (the steps layer exists without an `Effect`).
+ * Key of the panel session in the editor store: the category and the
+ * selected fixtures. Stable while the selection stays, no matter how many
+ * effects it touches or which of them get split, created or deleted.
  */
-export function panelEffectKey(effect: Effect | null, category: ChannelCategoryKey, fixtureIds: readonly (string | number)[]): string {
-  if (effect) return effect.id;
+export function panelSelectionKey(category: ChannelCategoryKey, fixtureIds: readonly (string | number)[]): string {
   const ids = [...new Set(fixtureIds.map(String))].sort();
-  return `pending:${category}:${ids.join(',')}`;
+  return `sel:${category}:${ids.join(',')}`;
 }
 
-/** Element ids per layer; steps are their indices as strings (from `stepsCount`). */
-export function layerElementIds(effect: Effect | null, steps: Pick<ChannelChaserConfig, 'stepsCount'> | null): LayerElementIds {
+/** The effects of the motion and texture layer a selection touches (the timeline groups). */
+export interface LayerGroups {
+  motion: Effect[];
+  texture: Effect[];
+}
+
+/**
+ * The effect focused by the timeline selection: the group of the selected
+ * motion segment / texture. Null for steps, no selection or an unknown id.
+ */
+export function focusedEffect(groups: LayerGroups, selection: EditorSelection | null): Effect | null {
+  if (!selection || selection.layer === 'steps') return null;
+  const layer = selection.layer;
+  return groups[layer].find(e => e[layer].items.some(it => it.id === selection.id)) ?? null;
+}
+
+/** Element ids per layer over every group; steps are their indices as strings (from `stepsCount`). */
+export function layerElementIds(groups: LayerGroups | null, steps: Pick<ChannelChaserConfig, 'stepsCount'> | null): LayerElementIds {
   const count = Math.max(1, steps?.stepsCount ?? 1);
   return {
     steps: Array.from({ length: count }, (_, i) => String(i)),
-    motion: effect ? effect.motion.items.map(s => s.id) : [],
-    texture: effect ? effect.texture.items.map(t => t.id) : [],
+    motion: groups ? groups.motion.flatMap(e => e.motion.items.map(s => s.id)) : [],
+    texture: groups ? groups.texture.flatMap(e => e.texture.items.map(t => t.id)) : [],
   };
 }
 

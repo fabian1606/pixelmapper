@@ -9,7 +9,7 @@ import { chaserStepPosition, layerProgress } from './timing';
 import { axisPlayhead } from './timeline-layout';
 import type { TimelineLayout } from './timeline-layout';
 import { formatPosition, msPerBeat } from './timeline-units';
-import type { Effect, EffectLayer } from './types';
+import type { EffectLayer } from './types';
 
 /** Engine clock: beats and ms since the clock epoch. */
 export interface ClockReading {
@@ -36,7 +36,10 @@ export interface TimelinePlayhead {
   axis: number;
   /** "Bar.Beat" or seconds for the header. */
   label: string;
+  /** Playhead of the first group of each layer. */
   layers: Record<EffectLayer, LayerPlayhead>;
+  /** Playhead of every group, by `TimelineLayer.key`. */
+  groups: Record<string, LayerPlayhead>;
 }
 
 /** Euclidean modulo. */
@@ -57,12 +60,12 @@ export function extrapolateClock(clock: ClockReading, dtMs: number, bpm: number,
 /** Computes the playhead of every layer of a layout at `clock`. */
 export function computePlayhead(
   layout: TimelineLayout,
-  effect: Pick<Effect, 'motion' | 'texture'>,
   steps: ChannelChaserConfig | null | undefined,
   clock: ClockReading,
 ): TimelinePlayhead {
   const axis = axisPlayhead(layout, clock.beatTime, clock.timeMs);
   const layers = {} as Record<EffectLayer, LayerPlayhead>;
+  const groups: Record<string, LayerPlayhead> = {};
   for (const l of layout.layers) {
     let progress = 0;
     let stepIndex: number | null = null;
@@ -76,8 +79,8 @@ export function computePlayhead(
         );
       }
     }
-    else {
-      progress = layerProgress(effect[l.layer].timing, l.hasContent ? l.cycle : 0, clock.beatTime, clock.timeMs);
+    else if (l.timing) {
+      progress = layerProgress(l.timing, l.hasContent ? l.cycle : 0, clock.beatTime, clock.timeMs);
     }
     // Same-unit layers share the axis playhead; others run on their own period.
     let own: number | null = axis;
@@ -86,7 +89,9 @@ export function computePlayhead(
       own = l.period > 0 ? mod(raw, l.period) * l.factor : null;
       if (own !== null && own > layout.total) own = null;
     }
-    layers[l.layer] = { layer: l.layer, progress, axis: own, foreignUnit: l.foreignUnit, stepIndex };
+    const head: LayerPlayhead = { layer: l.layer, progress, axis: own, foreignUnit: l.foreignUnit, stepIndex };
+    groups[l.key] = head;
+    layers[l.layer] ??= head;
   }
-  return { axis, label: formatPosition(axis, layout.unit), layers };
+  return { axis, label: formatPosition(axis, layout.unit), layers, groups };
 }

@@ -11,7 +11,7 @@ import { computePlayhead, extrapolateClock } from './timeline-playhead';
 
 /** Effect with one segment on an 8-beat motion and a 2-step chaser of `stepBeats`. */
 function setup(stepBeats = 1, motionMode: 'beat' | 'time' = 'beat') {
-  const effect = createEffect('color', [1]);
+  const effect = createEffect('color', 'motion', [1]);
   effect.motion.items = [createMotionSegment('travel')];
   if (motionMode === 'time') effect.motion.timing.speed = { mode: 'time', timeMs: 2000, beatValue: 8, beatOffset: 0 };
   const steps: ChannelChaserConfig = {
@@ -26,7 +26,7 @@ describe('computePlayhead', () => {
   it('shares the axis among same-unit layers and wraps at the total', () => {
     const { effect, steps } = setup();
     const layout = computeTimelineLayout({ effect, steps, activeLayer: 'motion', bpm: 120 });
-    const ph = computePlayhead(layout, effect, steps, { beatTime: 29, timeMs: 14500 });
+    const ph = computePlayhead(layout, steps, { beatTime: 29, timeMs: 14500 });
     expect(ph.axis).toBe(5);
     expect(ph.label).toBe('2.2');
     expect(ph.layers.motion.progress).toBeCloseTo(5 / 8);
@@ -39,7 +39,7 @@ describe('computePlayhead', () => {
   it('gives foreign-unit layers their own position and shows seconds in time mode', () => {
     const { effect, steps } = setup(2, 'time');
     const beatLayout = computeTimelineLayout({ effect, steps, activeLayer: 'steps', bpm: 120 });
-    const ph = computePlayhead(beatLayout, effect, steps, { beatTime: 3, timeMs: 2500 });
+    const ph = computePlayhead(beatLayout, steps, { beatTime: 3, timeMs: 2500 });
     expect(ph.axis).toBe(3);
     expect(ph.layers.motion.foreignUnit).toBe(true);
     // 2500 ms mod 2000 = 500 ms = 1 beat at 120 BPM.
@@ -47,14 +47,14 @@ describe('computePlayhead', () => {
     expect(ph.layers.motion.progress).toBeCloseTo(0.25);
 
     const timeLayout = computeTimelineLayout({ effect, steps, activeLayer: 'motion', bpm: 120 });
-    expect(computePlayhead(timeLayout, effect, steps, { beatTime: 3, timeMs: 2500 }).label).toBe('0.5s');
+    expect(computePlayhead(timeLayout, steps, { beatTime: 3, timeMs: 2500 }).label).toBe('0.5s');
   });
 
   it('static steps have no step index', () => {
     const { effect, steps } = setup();
     const single = { ...steps, stepsCount: 1, stepValues: [10] };
     const layout = computeTimelineLayout({ effect, steps: single, activeLayer: 'steps', bpm: 120 });
-    expect(computePlayhead(layout, effect, single, { beatTime: 1, timeMs: 500 }).layers.steps.stepIndex).toBeNull();
+    expect(computePlayhead(layout, single, { beatTime: 1, timeMs: 500 }).layers.steps.stepIndex).toBeNull();
   });
 });
 

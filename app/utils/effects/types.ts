@@ -2,8 +2,9 @@
  * Effect model of the Steps · Motion · Texture editor
  * (architecture/effect-editor-implementation-plan.md §2.1).
  *
- * Steps stay on the channels (`ChannelChaserConfig`); an `Effect` holds the
- * motion and texture layers of one channel category on a fixture set. All
+ * Steps stay on the channels (`ChannelChaserConfig`); an `Effect` is ONE
+ * layer (`steps` | `motion` | `texture`) of one channel category on a fixture
+ * set, so a fixture's motion and texture are chosen independently. All
  * types are plain JSON: persisted in the project, snapshotted by presets,
  * synced through `SetEffect` commands.
  */
@@ -209,12 +210,21 @@ export interface TextureLayerState {
 }
 
 /**
- * Motion and texture of one channel category on a fixture set. A fixture
- * belongs to at most one effect per category (plan §2.2).
+ * One layer of one channel category on a fixture set. A fixture belongs to at
+ * most one effect per (category, layer) — e.g. it is in "Motion A" or
+ * "Motion B", never both, and independently in one texture effect.
+ *
+ * Only the field of the effect's own `layer` carries content: a `motion`
+ * effect has no textures, a `texture` effect no segments and a `steps`
+ * effect only holds `gradients` (the steps themselves stay on the
+ * channels). The other layer states stay empty so the engine format and the
+ * layer helpers keep one shape.
  */
 export interface Effect {
   id: string;
   category: ChannelCategoryKey;
+  /** The layer this effect programs. */
+  layer: EffectLayer;
   fixtureIds: (string | number)[];
   motion: MotionLayerState;
   texture: TextureLayerState;

@@ -8,8 +8,11 @@
  * switcher. It never takes layout space, so the canvas is neither moved nor
  * shrunk. It slides out of the panel to the left and back.
  *
- * Wiring: the shown effect, its fixtures and edits come from
- * `useActiveEffect()`; the steps from the edited channels (re-read on every
+ * Wiring: the groups (every motion/texture effect of the selection), the
+ * fixtures and edits come from `useActiveEffect()`; each group's second
+ * label line names its fixtures (`fixture-set-label.ts`, shared with the
+ * presets) whenever it does not cover exactly the selection. The steps come
+ * from the edited channels (re-read on every
  * channel revision so drags show live); auto-open (rules 18/19) runs in the
  * editor store's reducer, fed by `useActiveEffectSync` — this host only
  * reads `timelineOpen` and never closes the timeline itself (rule 22).
@@ -26,7 +29,9 @@ import { useEffectClock } from '~/composables/effects/use-effect-clock';
 import { useHistory } from '~/components/engine/composables/use-history';
 import { createEffect } from '~/utils/effects/defaults';
 import { deleteElement } from '~/utils/effects/effect-edits';
-import { computeTimelineLayout } from '~/utils/effects/timeline-layout';
+import { computeTimelineLayout, groupsInput } from '~/utils/effects/timeline-layout';
+import type { Effect } from '~/utils/effects/types';
+import { describeFixtureSet, formatEffectSetLabel } from '~/utils/engine/fixture-set-label';
 import { useEffectDeleteKey } from './effect-delete-key';
 import { stepColors } from './step-colors';
 import { TIMELINE_LEFT_PX, TIMELINE_RIGHT_PX } from './timeline-geometry';
@@ -38,7 +43,7 @@ import TimelineButton from './TimelineButton.vue';
 const engineStore = useEngineStore();
 const editor = useEffectEditorStore();
 const { effectId, timelineOpen, activeTab } = storeToRefs(editor);
-const { channelsRevision } = storeToRefs(engineStore);
+const { channelsRevision, sceneNodes, flatFixtures } = storeToRefs(engineStore);
 const history = useHistory();
 const active = useActiveEffect();
 
@@ -58,45 +63,78 @@ const steps = computed(() => {
   return cat ? representativeChaser(active.fixtures.value, cat) : null;
 });
 
+/** Fixture display names by id (group labels). */
+const fixtureNames = computed(() => new Map(flatFixtures.value.map(f => [f.id, f.name] as const)));
+
+/**
+ * Second label line of an effect group: which fixtures it has. Null when it
+ * covers exactly the selection (nothing to tell apart).
+ */
+function groupLabel(effect: Effect, selected: ReadonlySet<string | number>): string | null {
+  const members = effect.fixtureIds;
+  if (members.length === selected.size && members.every(id => selected.has(id))) return null;
+  const d = describeFixtureSet(members, id => fixtureNames.value.get(id), sceneNodes.value);
+  return formatEffectSetLabel(d, members.filter(id => selected.has(id)).length, selected.size);
+}
+
 /** Everything the timeline renders. */
 const data = computed<TimelineData | null>(() => {
   const cat = active.category.value;
   if (!cat) return null;
   const chaser = steps.value;
+  const ids = active.fixtures.value.map(f => f.id);
+  const selected = new Set(ids);
+  const groupEffects: Record<string, Effect> = {};
+  const groupLabels: Record<string, string> = {};
+  for (const layer of ['motion', 'texture'] as const) {
+    const list = active.groups.value[layer];
+    // An empty layer: one placeholder group (the first edit creates the effect).
+    if (list.length === 0) groupEffects[`${layer}:new`] = createEffect(cat, layer, ids, 'new');
+    for (const e of list) {
+      groupEffects[`${layer}:${e.id}`] = e;
+      const label = groupLabel(e, selected);
+      if (label) groupLabels[`${layer}:${e.id}`] = label;
+    }
+  }
   return {
-    // Steps-only selections have no Effect yet: draw empty motion/texture.
-    effect: active.effect.value ?? createEffect(cat, active.fixtures.value.map(f => f.id), effectId.value ?? 'pending'),
+    groupEffects,
+    groupLabels,
     steps: chaser,
-    stepColors: stepColors(active.fixtures.value, chaser?.stepsCount ?? 0, (t, r) => inCategory(cat, t, r), active.effect.value),
+    stepColors: stepColors(active.fixtures.value, chaser?.stepsCount ?? 0, (t, r) => inCategory(cat, t, r), active.stepsEffect.value),
     bpm: engineStore.engine.globalBpm.value,
   };
 });
 
 const layout = computed(() => {
   const d = data.value;
-  return d ? computeTimelineLayout({ effect: d.effect, steps: d.steps, activeLayer: activeTab.value, bpm: d.bpm }) : null;
+  return d ? computeTimelineLayout({ groups: groupsInput(active.groups.value), steps: d.steps, activeLayer: activeTab.value, bpm: d.bpm }) : null;
 });
 
 /** Live playhead from the engine clock (only computed while shown). */
 const { playhead } = useEffectClock(() => {
   const d = data.value;
   const l = layout.value;
-  return showTimeline.value && d && l ? { layout: l, effect: d.effect, steps: d.steps } : null;
+  return showTimeline.value && d && l ? { layout: l, steps: d.steps } : null;
 });
 
-/** Steps edits on the edited channels (one undo step per action). */
-const stepsPort = useTimelineSteps(() => active.fixtures.value, () => active.category.value, () => active.effect.value);
+/** Steps edits on the edited channels (one undo step per action); gradients live on the steps effect. */
+const stepsPort = useTimelineSteps(() => active.fixtures.value, () => active.category.value, () => active.stepsEffect.value);
 
-/** Edit port: effect edits through `useActiveEffect` (split/create on first edit). */
+/** Edit port: effect edits through `useActiveEffect` (split/create on first edit), aimed at a group's effect. */
 const port: TimelineEditPort = {
   effect: {
-    preview: edit => active.preview(edit),
+    preview: (edit, target) => active.preview(edit, target),
     commitPreview: description => active.commitPreview(description),
     cancelPreview: () => active.cancelPreview(),
-    update: (mutator, description) => active.update(mutator, description),
+    update: (mutator, description, target) => active.update(mutator, description, target),
   },
   steps: stepsPort,
 };
+
+/** Effect id of the group holding element `id` of `layer`, or null. */
+function groupOfElement(layer: 'motion' | 'texture', id: string): string | null {
+  return active.groups.value[layer].find(e => e[layer].items.some(it => it.id === id))?.id ?? null;
+}
 
 /**
  * Rule 29 gate: on the Motion/Texture tab Delete/Backspace deletes the
@@ -104,7 +142,7 @@ const port: TimelineEditPort = {
  */
 useEffectDeleteKey(
   () => editor.state,
-  (layer, id) => active.update(e => deleteElement(e, layer, id), layer === 'motion' ? 'Delete Segment' : 'Delete Texture'),
+  (layer, id) => active.update(e => deleteElement(e, layer, id), layer === 'motion' ? 'Delete Segment' : 'Delete Texture', groupOfElement(layer, id)),
 );
 
 /** Placement relative to the canvas area and the panel. */

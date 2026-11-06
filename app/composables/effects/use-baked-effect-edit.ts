@@ -58,7 +58,8 @@ export function useBakedEffectEdit(): BakedEffectEdit {
     if (!category || fixtures.length === 0) return false;
     const fixtureIds = fixtures.map(f => f.id);
 
-    const res = resolveEffectForEdit(engineStore.effects, category, fixtureIds);
+    // Gradients live on the steps layer's effect.
+    const res = resolveEffectForEdit(engineStore.effects, category, 'steps', fixtureIds);
     if (!res) return false;
     const out = mutator(cloneEffect(res.effect));
     const changes = editChanges(res, out.effect);
@@ -96,9 +97,6 @@ export function useBakedEffectEdit(): BakedEffectEdit {
     if (children.length === 0) return false;
     const cmd = children.length === 1 ? children[0]! : new CompositeCommand(children, description);
     useHistory().execute(cmd, { applied: true });
-
-    // The shown effect may have a new id now (split / create).
-    if (editor.effectId !== null && editor.effectId !== out.effect.id && changes.length > 0) editor.rekeyEffect(out.effect.id);
     return true;
   }
 

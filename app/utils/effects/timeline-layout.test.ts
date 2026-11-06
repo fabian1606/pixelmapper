@@ -10,8 +10,8 @@ import type { ChannelChaserConfig, SpeedConfig } from '~/utils/engine/types';
 import { createEffect, createMotionSegment, createTexture } from './defaults';
 import { chaserStepPosition, effectCycle, layerProgress, speedUnit } from './timing';
 import {
-  axisPlayhead, axisToProgress, computeTimelineLayout, layerPasses, originalPasses,
-  progressToAxis, projectSpan, timelineLayer,
+  axisPlayhead, axisToProgress, computeTimelineLayout, groupsInput, layerPasses, originalPasses,
+  progressToAxis, projectSpan, timelineGroup, timelineLayer,
 } from './timeline-layout';
 import type { Effect, Playback } from './types';
 
@@ -41,7 +41,7 @@ function chaser(count: number, stepDuration: SpeedConfig, extra: Partial<Channel
 
 /** Effect with one motion segment on a section of `motion`. */
 function effectWith(motion: SpeedConfig, playback: Playback = 'loop'): Effect {
-  const e = createEffect('color', [1], 'e1');
+  const e = createEffect('color', 'motion', [1], 'e1');
   e.motion.timing = { speed: motion, playback };
   e.motion.items = [createMotionSegment('travel', { id: 'm1' })];
   return e;
@@ -86,10 +86,10 @@ describe('total length and repetitions', () => {
   });
 
   it('falls back to the active layer length, then 8 beats, when nothing plays', () => {
-    const empty = createEffect('color', [1]);
+    const empty = createEffect('color', 'motion', [1]);
     empty.motion.timing.speed = beats(12);
     expect(computeTimelineLayout({ effect: empty, steps: null, activeLayer: 'motion', bpm: 120 }).total).toBe(12);
-    expect(computeTimelineLayout({ effect: createEffect('color', [1]), steps: null, activeLayer: 'texture', bpm: 120 }).total).toBe(8);
+    expect(computeTimelineLayout({ effect: createEffect('color', 'motion', [1]), steps: null, activeLayer: 'texture', bpm: 120 }).total).toBe(8);
   });
 });
 
@@ -228,5 +228,34 @@ describe('projection helpers', () => {
 
   it('returns nothing for zero lengths', () => {
     expect(layerPasses(0, 8, 0, 'loop', 1, 8, false)).toEqual([]);
+  });
+});
+
+describe('groups (several effects of one layer)', () => {
+  /** A motion effect with one segment and an own section length. */
+  function motionGroup(id: string, len: number): Effect {
+    const e = createEffect('color', 'motion', [id], id);
+    e.motion.timing.speed = beats(len);
+    e.motion.items = [createMotionSegment('travel', { id: `s-${id}` })];
+    return e;
+  }
+
+  it('gives every effect its own group; the axis spans the longest one', () => {
+    const a = motionGroup('a', 4);
+    const b = motionGroup('b', 8);
+    const layout = computeTimelineLayout({ groups: groupsInput({ motion: [a, b], texture: [] }), steps: null, activeLayer: 'motion', bpm: 120 });
+    const motion = layout.layers.filter(l => l.layer === 'motion');
+    expect(motion.map(l => [l.key, l.effectId, l.length])).toEqual([['motion:a', 'a', 4], ['motion:b', 'b', 8]]);
+    expect(layout.total).toBe(8);
+    // Each group repeats on its own effect's cycle: A twice across the axis.
+    expect(motion[0]!.cycle).toBe(4);
+    expect(motion[0]!.passes.filter(p => p.kind === 'pass')).toHaveLength(2);
+    expect(timelineGroup(layout, 'motion:b')?.blocks.map(b => b.id)).toEqual(['s-b']);
+  });
+
+  it('shows a placeholder only for an empty layer on its tab', () => {
+    const layout = computeTimelineLayout({ groups: groupsInput({ motion: [motionGroup('a', 4)], texture: [] }), steps: null, activeLayer: 'texture', bpm: 120 });
+    const texture = layout.layers.filter(l => l.layer === 'texture');
+    expect(texture.map(l => [l.key, l.effectId, l.visible])).toEqual([['texture:new', null, true]]);
   });
 });

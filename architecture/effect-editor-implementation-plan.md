@@ -95,13 +95,19 @@ The steps section is the sum of the step lengths. `cycle` is written by the host
 
 ### 2.2 Effect identity
 
-An effect is keyed by `(category, fixture set)`. A fixture belongs to at most one effect per category. Editing reuses the split rule that `use-chaser-modifiers.ts` (lines 108–135) applies to modifiers today:
+An effect is **one layer** of one category on a fixture set: `Effect.layer` is `steps` | `motion` | `texture`, keyed by `(category, layer, fixture set)`. A fixture belongs to at most one effect per (category, layer) — it is in "Motion A" or "Motion B", never both, and independently in one texture effect. A motion effect holds any number of segments (rows stack as before); a texture effect only textures; a `steps` effect only the step gradients (the steps themselves stay on the channels). The unused layer states stay empty, so the engine packet keeps its shape and the engine stacks a fixture's effects multiplicatively. Editing reuses the split rule that `use-chaser-modifiers.ts` (lines 108–135) applies to modifiers today:
 
 - The selection equals an effect's fixtures → edit that effect.
 - The selection is a subset of an effect → on the first edit, the selected fixtures move to a copy of the effect; the rest keep the original.
 - The selection spans several effects or none → on the first edit, a new effect is created for the selection, taking those fixtures out of their old effects; empty effects are deleted.
 
-Opening the panel never splits; only the first edit does (one undo step together with the edit).
+Opening the panel never splits; only the first edit does (one undo step together with the edit). The rest of a split gets fresh element ids, so element ids stay unique among the effects a selection shows.
+
+**Groups and member mode (2026-11-06).** A selection can touch several effects of one layer. The timeline shows each as its own group (`effectsForSelection`, `useActiveEffect().groups`); a second label line names the group's fixtures when it does not cover exactly the selection — a sidebar group's name, a single fixture's name, else "3 of 5" (`app/utils/engine/fixture-set-label.ts`, shared with the preset row labels). Nothing is focused automatically. Selecting a motion segment / texture focuses its group (`focusedEffect`): edits go to that effect, narrowed to its selected members (`resolveEffectForEdit(…, { focusedId })` — all selected → in place, else the selected members are split off; the other effects of a mixed selection stay untouched). With an element selected, a canvas click on a fixture toggles its membership in the focused effect (`toggleEffectMember`, `composables/effects/use-effect-membership.ts`, one undo step per click): joining moves it out of its old effect of that layer, only the edited layer changes, and a joining fixture outside the selection is added to the selection; an effect left without fixtures is deleted. Esc or an empty canvas click ends the mode like any element selection. The canvas outlines members in the effect blue and the selected non-members as a dimmed selection (`WasmCanvas.set_effect_focus`, `EffectRole` in `rs-engine/canvas`).
+
+The editor store's session key is the selection (`panelSelectionKey`: category + fixture ids), not an effect id, so splits and creates never re-key it; a selected motion/texture element the next selection still shows is carried over (`openEffect`), which keeps member mode on while clicks grow the selection.
+
+**Cycles with layer effects.** Each effect restarts with its own layer and the representative steps (`effectCycle`, sent per effect in packet 0x17). A chaser restarts with the longest of all effects its fixture is in (`applyEffectCycles`); the timeline axis spans the longest section over the steps and every group, each group repeats on its effect's cycle.
 
 ### 2.3 Timing math (shared by Rust and TS)
 

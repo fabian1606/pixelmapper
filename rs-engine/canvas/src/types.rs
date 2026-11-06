@@ -128,6 +128,22 @@ impl HandleData {
     }
 }
 
+// ── Effect focus ─────────────────────────────────────────────
+
+/// Role of a fixture while an effect is focused in the effect timeline
+/// (member mode): members get the effect colour, selected fixtures outside
+/// the effect a dimmed selection outline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EffectRole {
+    /// No effect focused, or the fixture is neither member nor selected.
+    #[default]
+    None,
+    /// Member of the focused effect.
+    Member,
+    /// Selected, but not a member of the focused effect.
+    Dimmed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FixtureCanvasData {
     pub id: String,
@@ -155,6 +171,10 @@ pub struct FixtureCanvasData {
     /// Remote collaborator selection color [r, g, b] — None if not selected by a remote user
     #[serde(skip)]
     pub remote_selection_color: Option<[u8; 3]>,
+
+    /// Role in the focused effect (set via `set_effect_focus`, not serialized).
+    #[serde(skip)]
+    pub effect_role: EffectRole,
 
     pub svg: Option<String>,
 

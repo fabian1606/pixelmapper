@@ -44,7 +44,7 @@ export function mod(id: string, params: Record<string, unknown> = {}, extra: Rec
  * of its top-level fields. Built from `createEffect`, so it is a full model.
  */
 export function eff(id: string, over: Partial<Effect> = {}): Effect {
-  return { ...createEffect('intensity', [1, 2], id), ...over };
+  return { ...createEffect('intensity', 'motion', [1, 2], id), ...over };
 }
 
 /** Fixture with position, rotation and channels. */

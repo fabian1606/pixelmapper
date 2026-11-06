@@ -63,7 +63,7 @@ function handleDropdownOpenChange(open: boolean) {
 const historyTools = useChaserHistory(props, effectEngine);
 const { activeChaserConfig, setActiveStep, addStep, setPlayback, updateTiming } = useChaserSteps(props, effectEngine, historyTools, handleChange);
 /** Same steps path as the timeline (sync, one undo step per action; gradients follow). */
-const stepsPort = useTimelineSteps(() => props.fixtures, () => props.activeTab, () => active.effect.value);
+const stepsPort = useTimelineSteps(() => props.fixtures, () => props.activeTab, () => active.stepsEffect.value);
 
 /** Deletes the edited step (rule 29: the last step stays); later gradients move down with their steps. */
 function deleteActiveStep() {
@@ -80,7 +80,7 @@ function deleteActiveStep() {
  */
 const showsChannels = computed(() => {
   if (editor.activeTab !== 'steps') return false;
-  const effect = active.effect.value;
+  const effect = active.stepsEffect.value;
   return !effect || !getStepGradient(effect, activeChaserConfig.value.activeEditStep);
 });
 

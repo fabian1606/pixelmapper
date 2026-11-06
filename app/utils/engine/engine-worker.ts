@@ -306,6 +306,12 @@ function handleMessage(e: MessageEvent) {
         canvas.set_remote_selections(m.json);
       }
       break;
+    case 'canvas.set_effect_focus':
+      // Member mode of the effect timeline: effect members / dimmed selection.
+      if (canvas && m.json !== undefined) {
+        canvas.set_effect_focus(m.json);
+      }
+      break;
   }
 }
 

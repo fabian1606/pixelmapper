@@ -32,7 +32,7 @@ export function useStepGradient(stepIndex: Ref<number>) {
   const baked = useBakedEffectEdit();
 
   /** Gradient of the edited step (undefined = solid step). */
-  const gradient = computed(() => (active.effect.value ? getStepGradient(active.effect.value, stepIndex.value) : undefined));
+  const gradient = computed(() => (active.stepsEffect.value ? getStepGradient(active.stepsEffect.value, stepIndex.value) : undefined));
 
   /** Selected stop, clamped to the stops (the first one when none is selected). */
   const stopIndex = computed(() => {
