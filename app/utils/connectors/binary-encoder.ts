@@ -4,8 +4,8 @@ import type { CurvePoint, Effect, LayerTiming, MotionSegment, Playback, Texture 
 import type { ContentPluginManifest } from '@pixelmapper/plugin-toolchain/types';
 import { encodeParams } from '@pixelmapper/plugin-toolchain/params';
 import { modifierKey } from '~/utils/engine/modifiers';
-import { WORLD_WIDTH, WORLD_HEIGHT, STAGE_SIZE_METERS } from '~/utils/engine/constants';
-import { beamWorldPx } from '~/utils/kinds/kind-host';
+import { STAGE_SIZE_METERS } from '~/utils/engine/constants';
+import { beamWorld3, fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
 import { resolveDistribution, usesRanks } from '~/utils/engine/distribution/resolve';
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import { effectCycle, speedUnit } from '~/utils/effects/timing';
@@ -118,21 +118,17 @@ export function buildLayoutBin(fixtures: Fixture[]): Uint8Array {
     for (const ch of f.channels) {
       // Channel position = its beam's world position (kind beams via their
       // offset, classic beams via the rotated local offset), else the origin.
-      let worldX = f.fixturePosition.x;
-      let worldY = f.fixturePosition.y;
+      // True 3D position (view faces plan, Phase 1): tilt / roll lift heads
+      // into z, x/y are the top view of that position.
       const beam = ch.beamId ? beamById.get(ch.beamId) : undefined;
-      if (beam) {
-        const p = beamWorldPx(f, beam);
-        worldX = p.x / WORLD_WIDTH;
-        worldY = p.y / WORLD_HEIGHT;
-      }
+      const p3 = beam ? beamWorld3(f, beam) : fixtureOrigin3(f);
 
       w.u16(f.startAddress - 1 + ch.addressOffset);
       w.u8(CHANNEL_TYPE_ID[ch.type] ?? 255);
-      w.f32(worldX);
-      w.f32(worldY);
-      // v3: height above the floor, normalized like x/y (fixture.ts `positionZ`).
-      w.f32(Number.isFinite(f.positionZ) ? f.positionZ : 0);
+      w.f32(p3.x);
+      w.f32(p3.y);
+      // v3: height above the floor, normalized like x/y — per head.
+      w.f32(p3.z);
       
       // Send resolution and fine offsets for 16-bit / 24-bit packing
       const res = ch.isFine ? 0 : (ch.resolution ?? 1);
