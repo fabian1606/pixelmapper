@@ -101,12 +101,15 @@ export function useViewFaceSync(): { visible: ComputedRef<boolean> } {
 
 /**
  * Handlers for the `view.*` shortcuts; `enabled` gates them (2D editor
- * shown and the view switch visible).
+ * shown and the view switch visible). It is passed to `useShortcuts` as the
+ * shortcut gate, so while disabled the keys pass through untouched (no
+ * `preventDefault`); the handler checks it again for direct calls.
  */
-export function viewFaceShortcuts(enabled: () => boolean): { id: ShortcutId; handler: () => void }[] {
+export function viewFaceShortcuts(enabled: () => boolean): { id: ShortcutId; handler: () => void; enabled: () => boolean }[] {
   const view = useCanvasViewStore();
   return (Object.keys(VIEW_SHORTCUT_IDS) as ViewFace[]).map(face => ({
     id: VIEW_SHORTCUT_IDS[face],
+    enabled,
     handler: () => {
       if (enabled()) view.setFace(face);
     },

@@ -15,6 +15,7 @@ import { computed } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import type { ToolId } from '~/utils/effects/editor-state';
+import { useEffectFaceMatch } from '~/components/engine/composables/use-view-switch';
 import { canvasToolbarMode } from './canvas-gating';
 import { TAB_TOOLS, TOOLBAR_WIDTH_PX, type ToolDef } from './tool-defs';
 import { Button } from '@/components/ui/button';
@@ -43,8 +44,11 @@ const emit = defineEmits<{
 const editor = useEffectEditorStore();
 const { state, activeTab, activeTool } = storeToRefs(editor);
 
-/** Which content the bar shows. */
-const mode = computed(() => canvasToolbarMode(state.value));
+/** Whether the focused effect computes in the face the canvas shows (view faces). */
+const faceMatches = useEffectFaceMatch();
+
+/** Which content the bar shows (no effect tools in another face than the effect's). */
+const mode = computed(() => canvasToolbarMode(state.value, faceMatches.value));
 
 /** Tools of the active tab. */
 const tools = computed<ToolDef[]>(() => TAB_TOOLS[activeTab.value] as ToolDef[]);

@@ -123,6 +123,13 @@ describe('useViewFaceSync', () => {
     shortcuts.find(s => s.id === 'view.right')!.handler();
     expect(view.face).toBe('right');
   });
+
+  it('view.* shortcuts carry the gate, so disabled keys pass through', async () => {
+    await setup();
+    const { viewFaceShortcuts } = await import('./use-view-switch');
+    const gated = viewFaceShortcuts(() => false);
+    expect(gated.every(s => s.enabled() === false)).toBe(true);
+  });
 });
 
 describe('switchFaceCamera', () => {

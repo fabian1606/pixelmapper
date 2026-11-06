@@ -52,9 +52,12 @@ export function usePatternCanvas(ctx: PatternCanvasContext) {
   /** Effect fixtures with their heads (beam positions), as the effect's view face sees them. */
   const patternFx = computed(() => patternFixtures(ctx.fixtures.value, viewFaceOrDefault(ctx.shown.value?.view)));
 
-  /** Effect fixtures in viewport px. */
+  /**
+   * Effect fixtures in viewport px, at their origin as the effect's face
+   * sees it (same projection as the heads; `top` = `fixturePosition`).
+   */
   function screenFixtures(): ScreenFixture[] {
-    return ctx.fixtures.value.map(f => ({ id: f.id, ...ctx.project(f.fixturePosition) }));
+    return patternFx.value.map(f => ({ id: f.id, ...ctx.project(f.fixturePosition) }));
   }
 
   /** The selected pattern's session, when a Reassign runs on it. */

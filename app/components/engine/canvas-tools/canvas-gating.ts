@@ -37,9 +37,14 @@ export function canvasPointerOwner(state: GatingState): CanvasPointerOwner {
   return isFixtureSelectable(state as EditorState) ? 'fixtures' : 'effect';
 }
 
-/** Plan §4.3: tab tools while the panel shows a category, alignment tools otherwise. */
-export function canvasToolbarMode(state: GatingState): CanvasToolbarMode {
-  return isEffectShown(state) ? 'effect' : 'alignment';
+/**
+ * Plan §4.3: tab tools while the panel shows a category, alignment tools
+ * otherwise. View faces (Phase 5.5): in a face other than the focused
+ * effect's (`faceMatches` false) its overlays hide and the fixtures keep
+ * the pointer, so the effect tools hide as well.
+ */
+export function canvasToolbarMode(state: GatingState, faceMatches = true): CanvasToolbarMode {
+  return isEffectShown(state) && faceMatches ? 'effect' : 'alignment';
 }
 
 /** Rule 5: motion glyphs show (and are clickable) only in the Motion tab of a shown effect. */

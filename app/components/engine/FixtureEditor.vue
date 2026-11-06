@@ -174,6 +174,8 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
   worldToViewport,
   viewportToWorld,
   getScale: () => camera.scale,
+  // Handles, hover zones and ghosts follow the face the canvas shows.
+  getFace: () => canvasView.face,
   // Hidden while another interaction owns the pointer.
   isAvailable: () => interaction.value.type === 'idle' && !effectOwnsPointer.value,
   onLayoutChange: () => {
@@ -197,6 +199,8 @@ const { highlights: dropHighlights, onDragOver: onSceneDragOver, onDragLeave: on
     getScale: () => camera.scale,
     worldWidth: WORLD_WIDTH,
     worldHeight: WORLD_HEIGHT,
+    // Drop outlines sit where the current face draws each fixture.
+    getFace: () => canvasView.face,
   });
 
 /** Neutral, low-key handle color — must not compete with the fixture glows. */
