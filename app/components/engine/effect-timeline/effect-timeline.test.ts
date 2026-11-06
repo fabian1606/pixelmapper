@@ -386,6 +386,23 @@ describe('groups of a mixed selection', () => {
     wrapper.unmount();
   });
 
+  it('assign button: disabled without a focused group, toggles the mode with one; Esc ends it', async () => {
+    const { store, wrapper } = mountGroups();
+    const button = () => wrapper.find('[data-testid="timeline-assign"]');
+    expect(button().attributes('disabled')).toBeDefined();
+
+    store.select('motion', 's-a');
+    await wrapper.vm.$nextTick();
+    expect(button().attributes('disabled')).toBeUndefined();
+    await button().trigger('click');
+    expect(store.assigning).toBe(true);
+    expect(button().attributes('aria-pressed')).toBe('true');
+
+    await wrapper.find('[data-testid="effect-timeline"]').trigger('keydown', { key: 'Escape' });
+    expect(store.assigning).toBe(false);
+    wrapper.unmount();
+  });
+
   it('deletes in the group of the selected element', async () => {
     const { store, port, wrapper } = mountGroups();
     store.select('motion', 's-b');

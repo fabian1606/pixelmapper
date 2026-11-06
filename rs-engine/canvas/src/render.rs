@@ -32,13 +32,13 @@ impl Default for RenderState {
     }
 }
 
-/// Outline colour of a fixture. A focused effect (member mode) wins:
-/// members in the effect blue, selected non-members as a dimmed selection.
+/// Outline colour of a fixture. In assign mode the role wins: members in the
+/// selection yellow, selected non-members almost black with a hint of yellow.
 fn border_color(selected: bool, remote_color: Option<[u8; 3]>, role: EffectRole) -> Color {
     if role == EffectRole::Member {
-        Color::rgba(111, 159, 216, 255) // effect blue (#6f9fd8, timeline / glyphs)
+        Color::rgba(251, 191, 36, 255) // --primary yellow (like the local selection)
     } else if role == EffectRole::Dimmed {
-        Color::rgba(251, 191, 36, 80) // dimmed selection yellow
+        Color::rgba(64, 52, 20, 255) // dimmed selection: nearly black, a touch of yellow
     } else if selected {
         Color::rgba(251, 191, 36, 255) // --primary yellow (local selection)
     } else if let Some([r, g, b]) = remote_color {

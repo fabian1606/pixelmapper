@@ -243,7 +243,7 @@ function syncRemoteSelections(entries: Array<{ id: string; r: number; g: number;
 
 /**
  * Member mode of the effect timeline: members of the focused effect get the
- * effect colour, selected non-members a dimmed outline. Empty lists end it.
+ * selection yellow, selected non-members a nearly black outline. Empty lists end it.
  * Drawing only (the worker canvas); hit tests do not depend on it.
  */
 function syncEffectFocus(focus: { members: string[]; dimmed: string[] }) {

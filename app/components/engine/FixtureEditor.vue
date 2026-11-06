@@ -125,8 +125,14 @@ const selectedIdsModel = defineModel<Set<string | number>>('selectedIds', { defa
 
 const fixtureCanvas = ref<InstanceType<typeof FixtureCanvas> | null>(null);
 
-// Member mode outlines on the canvas (effect blue members, dimmed selection);
-// re-sent when the canvas (re)mounts.
+// Assign mode ends by itself when there is no effect to assign to (e.g. the
+// last fixture left it, or the focus moved off the layer).
+watch(effectMembership.candidate, (c) => {
+  if (!c && effectEditor.assigning) effectEditor.setAssigning(false);
+});
+
+// Assign mode outlines on the canvas (members yellow, selected non-members
+// dimmed); re-sent when the canvas (re)mounts.
 watch([() => effectMembership.outlines.value, fixtureCanvas], ([outlines, canvas]) => {
   canvas?.syncEffectFocus(outlines);
 }, { immediate: true });
@@ -610,6 +616,7 @@ function handleMouseUp(e?: MouseEvent) {
       :world-to-viewport="worldToViewport"
       :hit-test-fixture="hitTestFixture"
       :member-toggle="effectMembership.toggle"
+      :member-hint="effectMembership.hint"
       @fixture-click="onOverlayFixtureClick"
     />
 

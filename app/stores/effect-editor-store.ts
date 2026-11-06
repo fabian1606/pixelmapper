@@ -72,6 +72,21 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     timelineSnap.value = !timelineSnap.value;
   }
 
+  // ── Assign mode (outside the reducer) ───────────────────────────────────────
+
+  /**
+   * Assign mode of the timeline (header button next to the magnet): canvas
+   * clicks add fixtures to / remove them from the focused effect
+   * (`use-effect-membership.ts`). Session only; ends with Esc, a tab switch,
+   * closing the panel or when no effect can be assigned to.
+   */
+  const assigning = shallowRef(false);
+
+  /** Switches assign mode on/off. */
+  function setAssigning(on: boolean) {
+    assigning.value = on;
+  }
+
   // ── Getters ────────────────────────────────────────────────────────────────
 
   /** Panel session key (category + fixture selection), or null while the panel is closed. */
@@ -101,6 +116,8 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
 
   /** Switches the tab and restores its remembered selection (rule 12). */
   function selectTab(tab: EffectLayer) {
+    // Assign mode belongs to the layer it was started on.
+    if (tab !== state.value.activeTab) assigning.value = false;
     dispatch({ type: 'selectTab', tab });
   }
 
@@ -141,6 +158,7 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
 
   /** Shows no effect. */
   function closeEffect() {
+    assigning.value = false;
     dispatch({ type: 'closeEffect' });
   }
 
@@ -204,6 +222,8 @@ export const useEffectEditorStore = defineStore('effect-editor', () => {
     setPanelContext,
     timelineSnap,
     toggleTimelineSnap,
+    assigning,
+    setAssigning,
     selectedGradientStop,
     reassign,
     setGradientStop,

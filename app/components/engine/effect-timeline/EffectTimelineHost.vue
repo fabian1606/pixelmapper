@@ -31,7 +31,7 @@ import { createEffect } from '~/utils/effects/defaults';
 import { deleteElement } from '~/utils/effects/effect-edits';
 import { computeTimelineLayout, groupsInput } from '~/utils/effects/timeline-layout';
 import type { Effect } from '~/utils/effects/types';
-import { describeFixtureSet, formatEffectSetLabel } from '~/utils/engine/fixture-set-label';
+import { effectMembersLabel } from '~/utils/engine/fixture-set-label';
 import { useEffectDeleteKey } from './effect-delete-key';
 import { stepColors } from './step-colors';
 import { TIMELINE_LEFT_PX, TIMELINE_RIGHT_PX } from './timeline-geometry';
@@ -71,10 +71,7 @@ const fixtureNames = computed(() => new Map(flatFixtures.value.map(f => [f.id, f
  * covers exactly the selection (nothing to tell apart).
  */
 function groupLabel(effect: Effect, selected: ReadonlySet<string | number>): string | null {
-  const members = effect.fixtureIds;
-  if (members.length === selected.size && members.every(id => selected.has(id))) return null;
-  const d = describeFixtureSet(members, id => fixtureNames.value.get(id), sceneNodes.value);
-  return formatEffectSetLabel(d, members.filter(id => selected.has(id)).length, selected.size);
+  return effectMembersLabel(effect.fixtureIds, selected, id => fixtureNames.value.get(id), sceneNodes.value);
 }
 
 /** Everything the timeline renders. */

@@ -123,7 +123,13 @@ describe('useActiveEffect', () => {
     engine.setEffects([textureEffect('ea', [a]), textureEffect('eb', [b])]);
     await nextTick();
     editor.select('texture', 't-ea');
+    // Focus alone does not arm it: the assign button does.
+    expect(membership.candidate.value?.id).toBe('ea');
+    expect(membership.target.value).toBeNull();
+    expect(membership.toggle(b)).toBe(false);
+    editor.setAssigning(true);
     expect(membership.target.value?.id).toBe('ea');
+    expect(membership.hint(b)).toMatchObject({ join: true, label: expect.stringMatching(/^Texture · /) });
 
     expect(membership.toggle(b)).toBe(true);
     expect(engine.effects.map(e => [e.id, e.fixtureIds])).toEqual([['ea', [a, b]]]);
@@ -136,9 +142,28 @@ describe('useActiveEffect', () => {
     expect(engine.effects.map(e => e.id)).toEqual(['ea', 'eb']);
   });
 
-  it('member mode is off without a focused element', async () => {
-    const { membership, fixtures } = await setup();
+  it('assign mode needs an effect: none → nothing; the only group works without focus', async () => {
+    const { editor, engine, membership, fixtures } = await setup();
+    editor.setAssigning(true);
     expect(membership.target.value).toBeNull();
     expect(membership.toggle(fixtures[0]!.id)).toBe(false);
+
+    const [a, b] = fixtures.map(f => f.id) as [string, string];
+    engine.setEffects([textureEffect('ea', [a])]);
+    await nextTick();
+    expect(membership.target.value?.id).toBe('ea');
+    expect(membership.hint(a)).toMatchObject({ join: false, label: expect.stringMatching(/^Texture · /) });
+    expect(membership.toggle(b)).toBe(true);
+    expect(engine.effects[0]!.fixtureIds).toEqual([a, b]);
+  });
+
+  it('a tab switch or closing the panel ends assign mode', async () => {
+    const { editor } = await setup();
+    editor.setAssigning(true);
+    editor.selectTab('motion');
+    expect(editor.assigning).toBe(false);
+    editor.setAssigning(true);
+    editor.closeEffect();
+    expect(editor.assigning).toBe(false);
   });
 });

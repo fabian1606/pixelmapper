@@ -19,6 +19,10 @@
  *   ribbon + stop handles; drag ends / stops, double-click adds a stop,
  *   Backspace deletes the selected stop. The Gradient tool drags the line.
  * - Texture areas (Texture tab): the rectangles of "In an area" textures.
+ * - Assign mode (timeline header button): a click on a fixture adds it to
+ *   the assigned effect or removes it (`memberToggle`); the pointer gets a
+ *   "+ Motion · Front" / "− Motion · Front" badge over fixtures
+ *   (`memberHint`). Esc ends the mode.
  * - Pattern Reassign session: clicks number the fixtures, a drawn line
  *   orders by projection; Enter / Esc end it (one undo step).
  * - Handle drags preview live and commit one undo step on release (rule 10);
@@ -86,6 +90,8 @@ const props = defineProps<{
    * selection stay). Asked before the click clears the element selection.
    */
   memberToggle?: (fixtureId: string | number) => boolean;
+  /** Assign mode: what a click on the fixture would do (cursor badge), null = nothing. */
+  memberHint?: (fixtureId: string | number) => { join: boolean; label: string } | null;
 }>();
 
 const emit = defineEmits<{
@@ -98,7 +104,7 @@ const emit = defineEmits<{
 }>();
 
 const editor = useEffectEditorStore();
-const { state, selection, activeTool, selectedGradientStop, reassign } = storeToRefs(editor);
+const { state, selection, activeTool, selectedGradientStop, reassign, assigning } = storeToRefs(editor);
 const active = useActiveEffect();
 const baked = useBakedEffectEdit();
 const patternGroups = usePatternGroups();
@@ -131,6 +137,30 @@ const toolArmed = computed(() => isMotionGestureTool(activeTool.value));
 const gradientArmed = computed(() => showsGradientOverlay(state.value) && activeTool.value === 'gradient');
 /** Crosshair cursor while a drawing gesture is armed. */
 const crosshair = computed(() => (toolArmed.value && glyphsVisible.value) || gradientArmed.value || (glyphsVisible.value && !!reassign.value));
+
+// ── Assign mode cursor ───────────────────────────────────────────────────────
+
+/** Badge at the pointer while assign mode hovers a fixture, else null. */
+const assignBadge = shallowRef<{ x: number; y: number; join: boolean; label: string } | null>(null);
+
+/** Pointer move: pattern hover, and the assign badge over a fixture. */
+function onLayerMove(e: MouseEvent) {
+  const p = viewportPoint(e);
+  pattern.hoverAt(p);
+  if (!assigning.value || !ownsPointer.value) {
+    assignBadge.value = null;
+    return;
+  }
+  const hit = props.hitTestFixture?.(p.x, p.y) ?? null;
+  const hint = hit === null ? null : props.memberHint?.(hit) ?? null;
+  assignBadge.value = hint ? { x: p.x, y: p.y, ...hint } : null;
+}
+
+/** Pointer left the canvas. */
+function onLayerLeave() {
+  pattern.hoverAt(null);
+  assignBadge.value = null;
+}
 
 // ── Projection ───────────────────────────────────────────────────────────────
 
@@ -481,7 +511,12 @@ function onLayerDown(e: MouseEvent) {
   }
   const hit = props.hitTestFixture?.(p.x, p.y) ?? null;
   // Member mode needs the focused element, so it decides before the clear.
-  if (hit !== null && props.memberToggle?.(hit)) return;
+  if (hit !== null && props.memberToggle?.(hit)) {
+    // The badge flips (+ ↔ −) right away, not only on the next move.
+    const hint = props.memberHint?.(hit) ?? null;
+    assignBadge.value = hint ? { x: p.x, y: p.y, ...hint } : null;
+    return;
+  }
   editor.clearSelection();
   emit('fixtureClick', hit, isAdditiveModifier(e));
 }
@@ -709,6 +744,7 @@ function onKeyDown(e: KeyboardEvent) {
   }
   if (e.key !== 'Escape') return;
   if (activeTool.value !== 'select') editor.setTool(state.value.activeTab, 'select' as never);
+  editor.setAssigning(false);
   editor.clearSelection();
 }
 
@@ -745,10 +781,10 @@ onBeforeUnmount(() => {
     ref="rootEl"
     data-effect-canvas-overlay
     class="absolute inset-0"
-    :class="[ownsPointer ? 'pointer-events-auto' : 'pointer-events-none', crosshair ? 'cursor-crosshair' : '']"
+    :class="[ownsPointer ? 'pointer-events-auto' : 'pointer-events-none', crosshair ? 'cursor-crosshair' : '', assignBadge ? 'cursor-pointer' : '']"
     @mousedown="onLayerDown"
-    @mousemove="ev => pattern.hoverAt(viewportPoint(ev))"
-    @mouseleave="pattern.hoverAt(null)"
+    @mousemove="onLayerMove"
+    @mouseleave="onLayerLeave"
   >
     <svg
       v-if="glyphs.length > 0 || draft || gradientView || areas.length > 0 || badges.items.length > 0 || patternGrid || patternGhosts.length > 0"
@@ -897,6 +933,17 @@ onBeforeUnmount(() => {
         <polygon v-else :points="draft.glyph.head" :fill="HANDLE_FILL" :stroke="FX" stroke-width="2" stroke-linejoin="round" />
       </g>
     </svg>
+
+    <!-- Assign mode: what a click does, next to the pointer -->
+    <div
+      v-if="assignBadge"
+      data-assign-badge
+      class="pointer-events-none absolute z-10 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium shadow-sm"
+      :class="assignBadge.join ? 'border-primary/60 bg-primary text-primary-foreground' : 'border-border bg-background text-foreground'"
+      :style="{ left: `${assignBadge.x + 14}px`, top: `${assignBadge.y + 14}px` }"
+    >
+      {{ assignBadge.join ? '+' : '−' }} {{ assignBadge.label }}
+    </div>
 
     <!-- Reassign session hint (R1) or a repeat switch (S-A), centered under the toolbar -->
     <div

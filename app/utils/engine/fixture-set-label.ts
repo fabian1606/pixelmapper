@@ -92,6 +92,22 @@ export function formatPresetSetLabel(d: FixtureSetDescription): string {
 }
 
 /**
+ * Label of an effect's fixtures among a selection (timeline groups, assign
+ * cursor): null when the effect has exactly the selected fixtures, else the
+ * `formatEffectSetLabel` text.
+ */
+export function effectMembersLabel(
+  memberIds: readonly FixtureId[],
+  selected: ReadonlySet<FixtureId>,
+  nameOf: (id: FixtureId) => string | undefined,
+  nodes: readonly SceneNode[] = [],
+): string | null {
+  if (memberIds.length === selected.size && memberIds.every(id => selected.has(id))) return null;
+  const d = describeFixtureSet(memberIds, nameOf, nodes);
+  return formatEffectSetLabel(d, memberIds.filter(id => selected.has(id)).length, selected.size);
+}
+
+/**
  * Timeline group label: a group's / groups' / fixture's name; a mixed set
  * (incl. a group plus single fixtures) as "3 of 5" — its members among the
  * `selectedCount` selected fixtures.

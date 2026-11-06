@@ -131,7 +131,7 @@ impl HandleData {
 // ── Effect focus ─────────────────────────────────────────────
 
 /// Role of a fixture while an effect is focused in the effect timeline
-/// (member mode): members get the effect colour, selected fixtures outside
+/// (member mode): members get the selection yellow, selected fixtures outside
 /// the effect a dimmed selection outline.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectRole {
