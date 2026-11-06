@@ -30,6 +30,10 @@ All user actions that mutate fixture data go through a `Command` pushed to `useH
 | `SetModifiersCommand` | Adding/removing an effect |
 | `DeleteNodeCommand` | Deleting a fixture or group |
 | `MoveNodeCommand` | Dragging a fixture in the editor |
+| `MoveNodesCommand` | Drag & drop of fixtures/groups in the sidebar tree (reparent / reorder) |
+| `AddLinksCommand` | Alt+drop of fixtures onto a group: links them without moving (linked membership) |
+| `RemoveLinkCommand` | "Remove from Group" on a sidebar link row |
+| `MakePrimaryCommand` | "Make Primary Group" on a link row: swaps the fixture node and the link |
 
 ### SetChannelValuesCommand Flow
 
@@ -84,6 +88,7 @@ Domain inputs (faders, number fields, color/XY inputs, tap tempo, trigger button
 `FixtureSidebar.vue` provides a navigable tree of all fixtures and groups with:
 
 - **Fixture tree tab** — Hierarchical view with selection sync to the canvas editor. Hovering a fixture in the 2D canvas highlights its row (`canvas-hover-store.ts`), also inside a selected group, and scrolls it into view.
+- **Drag & drop** — Rows are draggable (native HTML5 DnD). Dragging a selected row drags the whole top-level selection. In the tree, the top/bottom edge of a row inserts before/after it (a line marks the spot), the middle of a group moves into it (appended, group opens), and the empty space below the tree moves to the end of the scene root. The 2D canvas is a second drop surface: every fixture of a group is a drop zone for that group (innermost group; appended). While dragging, all fixtures of the group the drop would land in are outlined in the canvas, and the group (row + children) is tinted in the list. Groups can't be dropped into themselves. Near the tree's top/bottom edge the list auto-scrolls while dragging — slow at the start of the 48 px edge zone, faster the further the pointer goes past the edge (`composables/use-drag-autoscroll.ts`). State: `stores/scene-drag-store.ts` (configured by `FixtureSidebar`); pure helpers (`resolveMove`, drop position, no-op detection) in `composables/use-scene-tree-dnd.ts`; canvas side in `composables/use-canvas-scene-drop.ts`. A drop runs one `MoveNodesCommand` (`commands/move-nodes-command.ts`, persisted as `MoveNodes`, rebase adapter in `sync/merge/adapters/scene.ts`).
 - **Highlight (identify)** — Context menu of a tree row or the canvas selection: "Highlight (Blink White)" / "Stop Highlight" toggles the fixtures blinking full white at 2 Hz. Not a history command and not persisted: `engine-store` keeps the highlighted ids and writes `highlight-overlay.ts` slots onto the final output buffer after the Simple Desk overrides, so effects can't mask it (needed for RGB-only fixtures, which have no dimmer). Cleared by "Clear all" and on project load.
 - **Preset/programmer tab** — Active preset management.
-- **Selection info** — Average X/Y position for multi-selections; full channel details (address, type, manufacturer, model) for single selections.
+- **Selection info** — Average X/Y position for multi-selections; full channel details (address, type, manufacturer, model) for single selections. When it grows after a click (height depends on the fixture type), the tree scrolls along so the clicked row stays visible (`composables/use-keep-row-visible.ts`: ResizeObserver on the tree's scroll container; only on shrink and only if the row was visible before).

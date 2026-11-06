@@ -11,9 +11,12 @@
  * Invariants enforced by every transition:
  * - Grundgesetz: `selection == null || selection.layer === activeTab`.
  * - At most one element is selected (`selection` is a single value).
- * - The timeline never closes on its own (only `closeTimeline` closes it).
+ * - The timeline never closes on its own (only `closeTimeline` and closing
+ *   the panel — `closeEffect` — close it).
  * - The tab only changes through user actions (`selectTab`, `select`,
- *   `elementCreated`) — never through `elementsChanged` / `openEffect`.
+ *   `elementCreated`, closing the panel resets it to Steps) — never through
+ *   `elementsChanged` / `openEffect`. Switching fixtures with the panel open
+ *   goes straight from one `openEffect` to the next and keeps the tab.
  *
  * Element existence: the reducer stays agnostic of the effect model. The
  * caller reports the existing element ids per layer (`elementsChanged`; for
@@ -325,11 +328,14 @@ function transition(state: EditorState, action: EditorAction): EditorState {
     }
 
     case 'closeEffect':
-      // The panel shows nothing; the timeline flag is left as is (the UI hides
-      // the timeline without an effect) and `manuallyClosed` survives.
+      // The panel closed: the next opening starts fresh on the Steps tab with
+      // the timeline closed (rule 19 re-opens it when Steps has ≥ 2 steps).
+      // Not a manual close, so `manuallyClosed` is left untouched.
       return {
         ...state,
         effectId: null,
+        activeTab: 'steps',
+        timelineOpen: false,
         selection: null,
         rememberedSelection: emptyRemembered(),
         tool: defaultTools(),

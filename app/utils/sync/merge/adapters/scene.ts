@@ -11,9 +11,12 @@ import { checkOverwrite, findNode, ok, removeConflict, skip } from './helpers';
 // ── Payloads ─────────────────────────────────────────────────────────────────
 
 interface DeleteNodesPayload { nodeIds: EntityId[] }
-interface GroupNodesPayload { nodeIds: EntityId[]; groupId: EntityId; groupName: string }
+interface GroupNodesPayload { nodeIds: EntityId[]; linkIds?: EntityId[]; groupId: EntityId; groupName: string }
 interface UngroupNodesPayload { groupId: EntityId }
+interface MoveNodesPayload { nodeIds: EntityId[]; parentId: EntityId | null; index: number }
 interface RenameNodePayload { nodeId: EntityId; oldName: string; newName: string }
+interface AddLinksPayload { groupId: EntityId; fixtureIds: EntityId[]; index: number }
+interface LinkPayload { groupId: EntityId; fixtureId: EntityId }
 
 // ── Adapters ─────────────────────────────────────────────────────────────────
 
@@ -42,7 +45,32 @@ export const deleteNodesAdapter: RebaseAdapter = (payload: DeleteNodesPayload, {
 export const groupNodesAdapter: RebaseAdapter = (payload: GroupNodesPayload, { current }) => {
   const nodeIds = (payload.nodeIds ?? []).filter(id => findNode(current.sceneNodes, id));
   if (nodeIds.length === 0) return skip(payload, 'nodes to group no longer exist');
-  return ok({ ...payload, nodeIds });
+  const linkIds = payload.linkIds?.filter(id => nodeIds.includes(id));
+  return ok(linkIds ? { ...payload, nodeIds, linkIds } : { ...payload, nodeIds });
+};
+
+/** True when `id` is a group in the serialized tree. */
+const isGroupId = (nodes: SerializedNode[], id: EntityId) => findNode(nodes, id)?._type === 'group';
+
+/** True when `id` is a fixture in the serialized tree. */
+const isFixtureId = (nodes: SerializedNode[], id: EntityId) => {
+  const node = findNode(nodes, id);
+  return !!node && node._type !== 'group';
+};
+
+/** `AddLinks`: link only fixtures that still exist; skip if the group or all fixtures are gone. */
+export const addLinksAdapter: RebaseAdapter = (payload: AddLinksPayload, { current }) => {
+  if (!isGroupId(current.sceneNodes, payload.groupId)) return skip(payload, `group ${payload.groupId} no longer exists`);
+  const fixtureIds = (payload.fixtureIds ?? []).filter(id => isFixtureId(current.sceneNodes, id));
+  if (fixtureIds.length === 0) return skip(payload, 'fixtures to link no longer exist');
+  return ok({ ...payload, fixtureIds });
+};
+
+/** `RemoveLink` / `MakePrimary`: skip if the group or the fixture is gone. */
+export const linkAdapter: RebaseAdapter = (payload: LinkPayload, { current }) => {
+  if (!isGroupId(current.sceneNodes, payload.groupId)) return skip(payload, `group ${payload.groupId} no longer exists`);
+  if (!isFixtureId(current.sceneNodes, payload.fixtureId)) return skip(payload, `fixture ${payload.fixtureId} no longer exists`);
+  return ok(payload);
 };
 
 /** `UngroupNodes`: skip if the group no longer exists. */
@@ -50,6 +78,19 @@ export const ungroupNodesAdapter: RebaseAdapter = (payload: UngroupNodesPayload,
   const node = findNode(current.sceneNodes, payload.groupId);
   if (node?._type !== 'group') return skip(payload, `group ${payload.groupId} no longer exists`);
   return ok(payload);
+};
+
+/**
+ * `MoveNodes`: move only nodes that still exist; skip if none is left or the
+ * target group was deleted. The index is clamped on replay.
+ */
+export const moveNodesAdapter: RebaseAdapter = (payload: MoveNodesPayload, { current }) => {
+  if (payload.parentId != null && findNode(current.sceneNodes, payload.parentId)?._type !== 'group') {
+    return skip(payload, `target group ${payload.parentId} no longer exists`);
+  }
+  const nodeIds = (payload.nodeIds ?? []).filter(id => findNode(current.sceneNodes, id));
+  if (nodeIds.length === 0) return skip(payload, 'nodes to move no longer exist');
+  return ok({ ...payload, nodeIds });
 };
 
 /**
@@ -73,5 +114,9 @@ export function registerSceneAdapters(): void {
   registerRebaseAdapter('DeleteNodes', deleteNodesAdapter);
   registerRebaseAdapter('GroupNodes', groupNodesAdapter);
   registerRebaseAdapter('UngroupNodes', ungroupNodesAdapter);
+  registerRebaseAdapter('MoveNodes', moveNodesAdapter);
   registerRebaseAdapter('RenameNode', renameNodeAdapter);
+  registerRebaseAdapter('AddLinks', addLinksAdapter);
+  registerRebaseAdapter('RemoveLink', linkAdapter);
+  registerRebaseAdapter('MakePrimary', linkAdapter);
 }

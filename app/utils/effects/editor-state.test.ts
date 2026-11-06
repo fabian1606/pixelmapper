@@ -128,9 +128,23 @@ describe('never happens', () => {
       expect(s.activeTab).toBe('motion');
     });
 
-    it('closeEffect does not close the timeline', () => {
+    it('closeEffect (panel closed) resets to the Steps tab with the timeline closed', () => {
       const s = run(openOnMotion(), { type: 'closeEffect' });
+      expect(s.timelineOpen).toBe(false);
+      expect(s.activeTab).toBe('steps');
+    });
+
+    it('reopening after closeEffect starts on Steps and auto-opens only with ≥ 2 steps', () => {
+      let s = run(openOnMotion(), { type: 'closeEffect' });
+      s = run(s, { type: 'openEffect', effectId: 'other', ids: ids({ steps: ['0'], motion: ['m1', 'm2'] }) });
+      expect(s.activeTab).toBe('steps');
+      expect(s.timelineOpen).toBe(false);
+      s = run(s, { type: 'elementsChanged', ids: ids({ steps: ['0', '1'], motion: ['m1', 'm2'] }) });
       expect(s.timelineOpen).toBe(true);
+    });
+
+    it('switching straight to another effect keeps the tab (fixture to fixture)', () => {
+      const s = run(openOnMotion(), { type: 'openEffect', effectId: 'other', ids: ids({ motion: ['m9'] }) });
       expect(s.activeTab).toBe('motion');
     });
 
@@ -212,11 +226,11 @@ describe('Grundgesetz', () => {
         const action = randomAction(rand);
         const next = reduceEditorState(s, action);
         expect(holdsGrundgesetz(next), `seed ${seed}, step ${i}, ${JSON.stringify(action)}`).toBe(true);
-        // Never auto-closed: only closeTimeline turns it off.
-        if (s.timelineOpen && !next.timelineOpen) expect(action.type).toBe('closeTimeline');
-        // Tab changes only through user actions.
+        // Never auto-closed: only × (closeTimeline) or closing the panel (closeEffect) turn it off.
+        if (s.timelineOpen && !next.timelineOpen) expect(['closeTimeline', 'closeEffect']).toContain(action.type);
+        // Tab changes only through user actions (closing the panel resets it to Steps).
         if (s.activeTab !== next.activeTab) {
-          expect(['selectTab', 'select', 'elementCreated']).toContain(action.type);
+          expect(['selectTab', 'select', 'elementCreated', 'closeEffect']).toContain(action.type);
         }
         // A selection always points at a known element of a shown effect.
         if (next.selection) {

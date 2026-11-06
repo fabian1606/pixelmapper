@@ -24,7 +24,7 @@ import type {
 } from '@pixelmapper/extension-api';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { SceneNode } from '~/utils/engine/core/group';
-import { FixtureGroup } from '~/utils/engine/core/group';
+import { collectFixtures, isCoveredBySelection } from '~/utils/engine/scene-tree';
 import type { ModifierInstance, ChannelType } from '~/utils/engine/types';
 import { modifierName } from '~/utils/engine/modifiers';
 import type { Preset } from '~/utils/engine/preset-types';
@@ -73,15 +73,10 @@ function jsonClone<T>(value: T): T {
 
 /** Expands selected node ids into fixture ids (groups → their fixtures). */
 export function selectionView(selectedIds: ReadonlySet<string | number>, sceneNodes: readonly SceneNode[]): SelectionInfo {
-  const fixtureIds: (string | number)[] = [];
-  const visit = (nodes: readonly SceneNode[], inSelected: boolean) => {
-    for (const node of nodes) {
-      const selected = inSelected || selectedIds.has(node.id);
-      if (node instanceof FixtureGroup) visit(node.children, selected);
-      else if (selected) fixtureIds.push(node.id);
-    }
-  };
-  visit(sceneNodes, false);
+  // A fixture counts when it, an ancestor or a group it is linked into is selected.
+  const fixtureIds = collectFixtures(sceneNodes)
+    .filter(f => isCoveredBySelection(f, selectedIds))
+    .map(f => f.id);
   return { fixtureIds, nodeIds: [...selectedIds] };
 }
 

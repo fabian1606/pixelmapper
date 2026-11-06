@@ -167,7 +167,7 @@ const hasSelectedGroup = computed(() => {
   return hasGroup
 })
 
-const { handleAddOflFixtures, handleGroup, handleUngroup, handleUngroupSelected, handleDeleteNodes } =
+const { handleAddOflFixtures, handleGroup, handleUngroup, handleUngroupSelected, handleDeleteNodes, handleMoveNodes, handleAddLinks, handleRemoveLink, handleMakePrimary } =
   useWorkspaceOperations(sceneNodes, selectedIds, flatFixtures)
 
 const addDialogOpen = ref(false)
@@ -275,6 +275,10 @@ useShortcuts([
         @select="handleSelect"
         @group="handleGroup"
         @ungroup="handleUngroup"
+        @move-nodes="handleMoveNodes"
+        @link-nodes="handleAddLinks"
+        @remove-link="handleRemoveLink"
+        @make-primary="handleMakePrimary"
         @zoom-to="handleZoomTo"
         @edit-type="handleEditFixtureType"
         @request-add-fixture="addDialogOpen = true"

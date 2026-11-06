@@ -3,6 +3,9 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { useHistory } from './use-history';
 import { GroupNodesCommand, UngroupNodesCommand } from '../commands/group-command';
 import { DeleteNodesCommand } from '../commands/delete-node-command';
+import { MoveNodesCommand } from '../commands/move-nodes-command';
+import { AddLinksCommand, MakePrimaryCommand, RemoveLinkCommand } from '../commands/link-commands';
+import type { ResolvedMove } from './use-scene-tree-dnd';
 import { MoveFixtureCommand } from '../commands/move-fixture-command';
 import { WORLD_WIDTH, WORLD_HEIGHT } from '~/utils/engine/constants';
 import type { Fixture } from '~/utils/engine/core/fixture';
@@ -51,9 +54,32 @@ export function useWorkspaceOperations(
   }
 
   function handleUngroup(group: FixtureGroup) {
+    // Children are read before the command empties the group.
+    const childIds = group.children.map(c => c.id);
     const command = new UngroupNodesCommand(sceneNodes.value, group);
     history.execute(command);
-    selectedIds.value = new Set(group.children.map(c => c.id));
+    selectedIds.value = new Set(childIds);
+  }
+
+  // ── Linked membership ──────────────────────────────────
+
+  /** Links fixtures into a group (sidebar Alt+drop) and selects the group. */
+  function handleAddLinks(group: FixtureGroup, fixtures: Fixture[], index?: number) {
+    if (fixtures.length === 0) return;
+    history.execute(new AddLinksCommand(group, fixtures, index));
+    selectedIds.value = new Set([group.id]);
+  }
+
+  /** "Remove from group" on a link row: drops the link, keeps the fixture. */
+  function handleRemoveLink(group: FixtureGroup, fixture: Fixture) {
+    history.execute(new RemoveLinkCommand(group, fixture));
+    selectedIds.value = new Set(selectedIds.value);
+  }
+
+  /** "Make primary" on a link row: the linked group becomes the fixture's primary group. */
+  function handleMakePrimary(group: FixtureGroup, fixture: Fixture) {
+    history.execute(new MakePrimaryCommand(sceneNodes.value, fixture, group));
+    selectedIds.value = new Set([fixture.id]);
   }
 
   function handleUngroupSelected() {
@@ -72,6 +98,14 @@ export function useWorkspaceOperations(
     for (const g of groupsToUngroup) {
       handleUngroup(g);
     }
+  }
+
+  /** Sidebar drag & drop: reparents/reorders nodes as one undo step and selects them. */
+  function handleMoveNodes(move: ResolvedMove) {
+    if (move.nodes.length === 0) return;
+    history.execute(new MoveNodesCommand(sceneNodes.value, move.nodes, move.parent, move.index));
+    // New Set also forces the sidebar tree (plain objects) to re-render.
+    selectedIds.value = new Set(move.nodes.map(n => n.id));
   }
 
   function handleDeleteNodes(nodesToDelete: SceneNode[]) {
@@ -181,6 +215,10 @@ export function useWorkspaceOperations(
     handleUngroup,
     handleUngroupSelected,
     handleDeleteNodes,
+    handleMoveNodes,
+    handleAddLinks,
+    handleRemoveLink,
+    handleMakePrimary,
     handleAlign,
   };
 }

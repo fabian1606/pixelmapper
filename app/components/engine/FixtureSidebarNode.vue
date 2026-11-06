@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, nextTick } from 'vue';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { Fixture } from '~/utils/engine/core/fixture';
 import { ChevronRight, ChevronDown, Spotlight, Folder } from 'lucide-vue-next';
@@ -22,6 +22,9 @@ import { fixtureView } from '~/utils/extensions/scope-views';
 import { useScopeSnapshot } from '~/composables/extensions/use-scope';
 import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { useEngineStore } from '~/stores/engine-store';
+import { useSceneDragStore } from '~/stores/scene-drag-store';
+import FixtureSidebarLinkRow from './FixtureSidebarLinkRow.vue';
+import { useSidebarReveal } from './composables/use-sidebar-reveal';
 
 const props = defineProps<{
   node: SceneNode;
@@ -82,6 +85,30 @@ watch(isExpanded, (newVal) => {
   }
 });
 
+// ── Reveal the original (link rows' link icon) ────────────────────────────
+// Groups on the revealed fixture's primary chain open up; the fixture's own
+// row scrolls into view and flashes briefly.
+const { revealTarget } = useSidebarReveal();
+const isFlashing = ref(false);
+let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+watch(revealTarget, async (target) => {
+  if (!target) return;
+  if (isGroup.value) {
+    for (let n = target.fixture.parent; n; n = n.parent) {
+      if (n === props.node) { isExpanded.value = true; break; }
+    }
+    return;
+  }
+  if (target.fixture !== props.node) return;
+  // Wait for the parent groups to expand before scrolling.
+  await nextTick();
+  rowEl.value?.$el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  isFlashing.value = true;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { isFlashing.value = false; }, 900);
+});
+
 const isEditing = ref(false);
 const editName = ref('');
 const inputEl = ref<HTMLInputElement | null>(null);
@@ -127,8 +154,9 @@ function cancelEditing() {
 
 const { openMenu } = useGlobalContextMenu();
 
+/** Fixtures the row stands for (a group: all members, linked ones included). */
 function collectFixtures(node: SceneNode): Fixture[] {
-  if (node instanceof FixtureGroup) return node.children.flatMap(collectFixtures);
+  if (node instanceof FixtureGroup) return node.getAllFixtures();
   return [node as Fixture];
 }
 
@@ -192,6 +220,32 @@ function onContextMenu(e: MouseEvent) {
   openMenu(e, options, { id: isGroup.value ? 'group' : 'fixture', scopes: scopeSnapshot.value });
 }
 
+// ── Drag & drop (reparent / reorder in the scene tree) ─────────────────────
+// The target group is highlighted here (row + children) and in the 2D canvas
+// (FixtureEditor); rows additionally show before/after lines.
+const dnd = useSceneDragStore();
+const isDragged = computed(() => dnd.isDragged(props.node));
+const dropPosition = computed(() => dnd.dropPositionFor(props.node));
+const isDropGroup = computed(() => dnd.dropGroup === props.node);
+
+function onDragStart(e: DragEvent) {
+  if (isEditing.value) return;
+  dnd.onDragStart(e, props.node);
+}
+
+function onDragOver(e: DragEvent) {
+  dnd.onDragOverRow(e, props.node, isExpanded.value);
+}
+
+function onDrop(e: DragEvent) {
+  const target = dnd.onDrop(e);
+  // Open the group a node was dropped into so the result is visible.
+  if (target?.node === props.node && target.position === 'inside') isExpanded.value = true;
+}
+
+/** Row classes: dimmed while dragged. */
+const dndClass = computed(() => ['relative', isDragged.value && 'opacity-50']);
+
 // F2 triggers rename only when this node is the single selection
 useShortcuts([
   { id: 'design.renameFixture', handler: () => { if (isSelected.value) startEditing(); } },
@@ -204,10 +258,18 @@ useShortcuts([
     <SidebarMenuButton
       ref="rowEl"
       :is-active="isSelected"
-      :class="isCanvasHovered && (isSelected ? 'bg-muted-foreground/30!' : 'bg-muted-foreground/15')"
+      :class="[dndClass, isCanvasHovered && (isSelected ? 'bg-muted-foreground/30!' : 'bg-muted-foreground/15'), isFlashing && 'ring-2 ring-primary transition-shadow']"
+      :draggable="!isEditing"
+      :data-scene-node-id="String(node.id)"
       @click="handleSelect"
       @contextmenu.prevent="onContextMenu"
+      @dragstart="onDragStart"
+      @dragover="onDragOver"
+      @drop="onDrop"
+      @dragend="dnd.onDragEnd()"
     >
+      <span v-if="dropPosition === 'before'" class="pointer-events-none absolute inset-x-1 top-0 h-0.5 rounded bg-primary" />
+      <span v-else-if="dropPosition === 'after'" class="pointer-events-none absolute inset-x-1 bottom-0 h-0.5 rounded bg-primary" />
       <Spotlight class="w-4 h-4 mr-2" @dblclick.stop="emit('zoomTo', node)" />
       <input
         v-if="isEditing"
@@ -226,8 +288,27 @@ useShortcuts([
 
   <!-- ─── Group (collapsible) node ─────────────────────────────────────────── -->
   <Collapsible v-else v-model:open="isExpanded" as-child>
-    <PmListItem id="group" :as="SidebarMenuItem" :manual="['badges', 'actions']" v-slot="{ Badges, Actions }">
-      <SidebarMenuButton :is-active="isSelected" @click="handleSelect" @contextmenu.prevent="onContextMenu">
+    <PmListItem
+      id="group"
+      :as="SidebarMenuItem"
+      :manual="['badges', 'actions']"
+      :class="['rounded-md transition-colors', isDropGroup && 'bg-primary/10 ring-1 ring-primary/50']"
+      v-slot="{ Badges, Actions }"
+    >
+      <SidebarMenuButton
+        :is-active="isSelected"
+        :class="dndClass"
+        :draggable="!isEditing"
+      :data-scene-node-id="String(node.id)"
+        @click="handleSelect"
+        @contextmenu.prevent="onContextMenu"
+        @dragstart="onDragStart"
+        @dragover="onDragOver"
+        @drop="onDrop"
+        @dragend="dnd.onDragEnd()"
+      >
+        <span v-if="dropPosition === 'before'" class="pointer-events-none absolute inset-x-1 top-0 h-0.5 rounded bg-primary" />
+        <span v-else-if="dropPosition === 'after'" class="pointer-events-none absolute inset-x-1 bottom-0 h-0.5 rounded bg-primary" />
         <CollapsibleTrigger as-child>
           <button class="mr-1 hover:bg-accent rounded p-0.5" @click.stop @dblclick.stop="emit('zoomTo', node)">
             <ChevronDown v-if="isExpanded" class="w-3 h-3" />
@@ -262,6 +343,15 @@ useShortcuts([
             @zoom-to="(n: SceneNode) => emit('zoomTo', n)"
             @edit-type="(n: SceneNode) => emit('editType', n)"
             @delete="(n: SceneNode) => emit('delete', n)"
+          />
+          <!-- Linked members (primary group elsewhere), after the real children -->
+          <FixtureSidebarLinkRow
+            v-for="linked in (node as FixtureGroup).links"
+            :key="`link:${linked.id}`"
+            :fixture="linked"
+            :group="node as FixtureGroup"
+            :selected-ids="selectedIds"
+            @select="(id, mods) => emit('select', id, mods)"
           />
         </SidebarMenuSub>
       </CollapsibleContent>

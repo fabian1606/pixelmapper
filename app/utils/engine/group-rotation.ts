@@ -31,18 +31,28 @@ export interface RotationTarget {
   pivot: RotationPivot | null;
 }
 
-/**
- * Outermost selected node on `fixture`'s ancestor chain (the fixture itself
- * included), or null when neither it nor any ancestor is selected.
- */
-function outermostSelected(fixture: Fixture, selectedIds: Set<string | number>): SceneNode | null {
+/** Outermost selected node on the chain from `start` up through its ancestors. */
+function outermostOnChain(start: SceneNode, selectedIds: Set<string | number>): SceneNode | null {
   let found: SceneNode | null = null;
-  let node: SceneNode | null = fixture as unknown as SceneNode;
-  while (node) {
+  for (let node: SceneNode | null = start; node; node = node.parent) {
     if (selectedIds.has(node.id)) found = node;
-    node = node.parent;
   }
   return found;
+}
+
+/**
+ * Outermost selected node on `fixture`'s ancestor chain (the fixture itself
+ * included); failing that, on the chain of a group it is linked into (a
+ * selected linked group turns as a unit too). Null when nothing covers it.
+ */
+function outermostSelected(fixture: Fixture, selectedIds: Set<string | number>): SceneNode | null {
+  const primary = outermostOnChain(fixture as unknown as SceneNode, selectedIds);
+  if (primary) return primary;
+  for (const group of fixture.linkedIn) {
+    const hit = outermostOnChain(group, selectedIds);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /**

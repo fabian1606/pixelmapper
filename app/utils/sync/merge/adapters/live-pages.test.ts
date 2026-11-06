@@ -83,7 +83,7 @@ describe('registry', () => {
 
   it('covers every persisted command and persistent live-op', () => {
     const expected = [
-      'AddFixtures', 'DeleteNodes', 'GroupNodes', 'UngroupNodes', 'RenameNode', 'MoveFixture', 'RotateFixture',
+      'AddFixtures', 'DeleteNodes', 'GroupNodes', 'UngroupNodes', 'MoveNodes', 'RenameNode', 'MoveFixture', 'RotateFixture',
       'SetChannelValues', 'SetChannelRange', 'UpdateDmx', 'SetFixtureKindConfig', 'SetExtensionData', 'SetModifiers', 'SetEffect',
       'SavePreset', 'DeletePreset', 'OverwritePreset', 'UpdatePresetMetadata', 'SetActivePreset',
       'live.addPage', 'live.removePage', 'live.updatePage', 'live.addWidget', 'live.removeWidget', 'live.moveWidget',

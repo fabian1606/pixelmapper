@@ -7,6 +7,7 @@ import { usePresets } from './composables/use-presets';
 import FixtureEditor from './FixtureEditor.vue';
 import DeleteConfirmDialog from './DeleteConfirmDialog.vue';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import { useHistory } from './composables/use-history';
 import { useGlobalContextMenu, type ContextMenuItemOption } from '~/composables/useGlobalContextMenu';
 import CanvasToolbar from './canvas-tools/CanvasToolbar.vue';
@@ -109,11 +110,7 @@ const fixtureEditor = ref<InstanceType<typeof FixtureEditor> | null>(null);
 
 /** Fixtures that are selected themselves or sit inside a selected group. */
 function selectedFixtures() {
-  return flatFixtures.value.filter(f => {
-    let c: SceneNode | null = f;
-    while (c) { if (selectedIds.value.has(c.id)) return true; c = c.parent; }
-    return false;
-  });
+  return flatFixtures.value.filter(f => isCoveredBySelection(f, selectedIds.value));
 }
 
 /** Starts/stops blinking the selected fixtures white (identify on the rig). */

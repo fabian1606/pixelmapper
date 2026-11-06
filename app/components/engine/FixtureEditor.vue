@@ -8,6 +8,7 @@ import FixtureCanvas from './FixtureCanvas.vue';
 import { useCamera } from './composables/use-camera';
 import { useSelection } from './composables/use-selection';
 import { useSwapHandles } from './composables/use-swap-handles';
+import { useCanvasSceneDrop } from './composables/use-canvas-scene-drop';
 import { useHistory } from './composables/use-history';
 import { useEngineStore } from '~/stores/engine-store';
 import { MoveFixtureCommand } from './commands/move-fixture-command';
@@ -22,6 +23,7 @@ import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import EffectCanvasOverlay from './canvas-tools/EffectCanvasOverlay.vue';
 import { overlayCapturesPointer } from './canvas-tools/canvas-gating';
+import { overlayClickSelection } from './canvas-tools/fixture-click';
 
 interface Props {
   fixtures: Fixture[];
@@ -71,6 +73,17 @@ const effectOwnsPointer = computed(() => overlayCapturesPointer(effectEditor.sta
 /** Fixture under a viewport point (Reassign clicks of the effect overlay). */
 function hitTestFixture(vx: number, vy: number): string | null {
   return fixtureCanvas.value?.hitTest(vx, vy) ?? null;
+}
+
+/**
+ * Select-tool click on the effect overlay (Motion / Texture tab): another
+ * fixture moves the selection (the panel stays open on it), empty canvas
+ * clears it (the panel closes).
+ */
+function onOverlayFixtureClick(id: string | number | null, additive: boolean) {
+  const fixture = id === null ? null : props.fixtures.find(f => String(f.id) === String(id)) ?? null;
+  const next = overlayClickSelection(fixture as unknown as SceneNode | null, selectedIdsModel.value, additive);
+  if (next) selectedIdsModel.value = next;
 }
 
 // ─── Zoom ─────────────────────────────────────────────────────────────────────
@@ -152,6 +165,18 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
     fixtureCanvas.value?.sync();
   },
 });
+
+// ─── Sidebar drag & drop: group fixtures are drop zones, the target group is outlined ───
+const { highlights: dropHighlights, onDragOver: onSceneDragOver, onDragLeave: onSceneDragLeave, onDrop: onSceneDrop } =
+  useCanvasSceneDrop({
+    getFixtures: () => props.fixtures,
+    hitTest: hitTestFixture,
+    rect,
+    worldToViewport,
+    getScale: () => camera.scale,
+    worldWidth: WORLD_WIDTH,
+    worldHeight: WORLD_HEIGHT,
+  });
 
 /** Neutral, low-key handle color — must not compete with the fixture glows. */
 const SWAP_HANDLE_COLOR = '#9ca3af';
@@ -435,6 +460,9 @@ function handleMouseUp(e?: MouseEvent) {
     @mouseup="handleMouseUp"
     @mouseleave="handleMouseUp"
     @contextmenu="handleContextMenu"
+    @dragover="onSceneDragOver"
+    @dragleave="onSceneDragLeave"
+    @drop="onSceneDrop"
   >
     <!-- WASM Canvas: grid, fixture glows, borders, marquee -->
     <FixtureCanvas
@@ -544,6 +572,24 @@ function handleMouseUp(e?: MouseEvent) {
       />
     </svg>
 
+    <!-- Sidebar drag: outline of every fixture in the group the drop would land in -->
+    <svg
+      v-if="dropHighlights.length > 0"
+      class="absolute inset-0 w-full h-full pointer-events-none"
+    >
+      <rect
+        v-for="h in dropHighlights"
+        :key="`dh-${h.id}`"
+        :x="-h.halfW" :y="-h.halfH"
+        :width="h.halfW * 2" :height="h.halfH * 2"
+        rx="4"
+        :transform="`translate(${h.x} ${h.y}) rotate(${h.rotation})`"
+        fill="color-mix(in oklab, var(--primary) 15%, transparent)"
+        stroke="var(--primary, #3b82f6)"
+        stroke-width="1.5"
+      />
+    </svg>
+
     <!-- Effect editor (plan §4.3): motion glyphs, handles, tool gestures; owns the pointer in Motion/Texture -->
     <EffectCanvasOverlay
       :editor-width="editorWidth"
@@ -553,6 +599,7 @@ function handleMouseUp(e?: MouseEvent) {
       :world-height="WORLD_HEIGHT"
       :world-to-viewport="worldToViewport"
       :hit-test-fixture="hitTestFixture"
+      @fixture-click="onOverlayFixtureClick"
     />
 
     <!-- Collaborator cursors + remote selections -->

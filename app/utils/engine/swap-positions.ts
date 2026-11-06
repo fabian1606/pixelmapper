@@ -1,5 +1,6 @@
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { SceneNode } from '~/utils/engine/core/group';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import { kindWorldAabb } from '~/utils/kinds/kind-host';
 import { FIXTURE_RADIUS } from '~/utils/engine/constants';
 
@@ -106,12 +107,5 @@ export function pointInFootprint(p: WorldPoint, center: WorldPoint, fp: FixtureF
  * ancestor group is selected (same rule the canvas uses for highlighting).
  */
 export function selectedLeafFixtures(fixtures: Fixture[], selectedIds: Set<string | number>): Fixture[] {
-  return fixtures.filter((f) => {
-    let c: SceneNode | null = f as unknown as SceneNode;
-    while (c) {
-      if (selectedIds.has(c.id)) return true;
-      c = c.parent;
-    }
-    return false;
-  });
+  return fixtures.filter(f => isCoveredBySelection(f, selectedIds));
 }

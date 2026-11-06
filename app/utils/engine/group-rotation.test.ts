@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 import type { Fixture } from './core/fixture';
 import { applyRotationDelta, collectRotationTargets, orbitPoint } from './group-rotation';
 
-/** Lightweight fake: the helpers only read id, parent, rotation and fixturePosition. */
+/** Lightweight fake: the helpers only read id, parent, linkedIn, rotation and fixturePosition. */
 function fx(id: string, x: number, y: number, parent: unknown = null, rotation = 0): Fixture {
-  return { id, parent, rotation, fixturePosition: { x, y } } as unknown as Fixture;
+  return { id, parent, linkedIn: [], rotation, fixturePosition: { x, y } } as unknown as Fixture;
 }
 
 describe('orbitPoint', () => {

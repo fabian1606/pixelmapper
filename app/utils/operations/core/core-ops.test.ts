@@ -118,7 +118,7 @@ describe('queries', () => {
   it('groups.list and selection.get', async () => {
     useEngineStore().selectedIds = new Set(['g-front']);
     const r = await applyOperations({ label: 'q', ops: [{ op: 'groups.list', input: {} }, { op: 'selection.get', input: {} }] }, { registry: registry() });
-    expect(r.results[0]!.value).toEqual({ groups: [{ id: 'g-front', name: 'Front', parentId: null, fixtureIds: ['fx-a', 'fx-b'] }] });
+    expect(r.results[0]!.value).toEqual({ groups: [{ id: 'g-front', name: 'Front', parentId: null, fixtureIds: ['fx-a', 'fx-b'], linkedFixtureIds: [] }] });
     expect(r.results[1]!.value).toEqual({ nodeIds: ['g-front'], fixtureIds: ['fx-a', 'fx-b'] });
   });
 });

@@ -20,12 +20,14 @@ import { useEngineStore } from '~/stores/engine-store';
 import {
   isAdditiveModifier,
   buildAncestorPath,
+  buildSelectionPath,
   resolveClickSelection,
   createDoubleClickTracker,
   distanceToSegment,
   LINE_SELECT_PICKUP_PX,
   CLICK_MOVE_THRESHOLD_PX,
 } from '~/utils/engine/selection-logic';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import {
   resolveAlignmentContext,
   buildAlignmentSession,
@@ -248,7 +250,7 @@ export function useSelection(
     rangeAnchorId = fixture.id;
 
     const isDoubleClick = doubleClickTracker.check(fixture.id, performance.now());
-    const path = buildAncestorPath(fixture as unknown as SceneNode);
+    const path = buildSelectionPath(fixture as unknown as SceneNode, selectedIds.value);
     const additive = isAdditiveClick(event);
     const { nextSelected, wasAlreadySelected, drilled } =
       resolveClickSelection(path, selectedIds.value, isDoubleClick, additive);
@@ -276,10 +278,7 @@ export function useSelection(
     const h = getHeight();
     beforeSnapshot = [];
     for (const f of getFixtures()) {
-      let isSelected = false;
-      let c: SceneNode | null = f as unknown as SceneNode;
-      while (c) { if (effectiveSelectedIds.has(c.id)) { isSelected = true; break; } c = c.parent; }
-      if (!isSelected) continue;
+      if (!isCoveredBySelection(f, effectiveSelectedIds)) continue;
       startPositions.set(f.id, { x: f.fixturePosition.x * w, y: f.fixturePosition.y * h });
       beforeSnapshot.push({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
     }
@@ -293,7 +292,7 @@ export function useSelection(
 
     // Keep the selection when the grabbed fixture is covered by it — directly
     // or through a selected (ancestor) group; otherwise rotate it alone.
-    const isCovered = buildAncestorPath(fixture as unknown as SceneNode).some(n => selectedIds.value.has(n.id));
+    const isCovered = isCoveredBySelection(fixture, selectedIds.value);
     if (!isCovered) selectedIds.value = new Set([fixture.id]);
 
     // Selected groups turn as a whole (members orbit the group center);

@@ -1,5 +1,6 @@
 import type { Fixture } from './core/fixture';
 import type { SceneNode, FixtureGroup } from './core/group';
+import { isCoveredBySelection } from './scene-tree';
 
 /**
  * Figma-style live alignment guides, shared by the 2D editor and the 3D
@@ -128,11 +129,13 @@ function isGroup(node: SceneNode): node is FixtureGroup {
   return Array.isArray((node as FixtureGroup).children);
 }
 
+/** Fixtures a node stands for (a group: all members deep, linked ones included, each once). */
 function nodeFixtures(node: SceneNode): Fixture[] {
   if (!isGroup(node)) return [node];
-  const out: Fixture[] = [];
-  for (const child of node.children) out.push(...nodeFixtures(child));
-  return out;
+  const out = new Set<Fixture>();
+  for (const child of node.children) for (const f of nodeFixtures(child)) out.add(f);
+  for (const f of node.links ?? []) out.add(f);
+  return [...out];
 }
 
 /** Every fixture that moves with the drag: its ancestor chain hits `selectedIds`. */
@@ -142,11 +145,7 @@ export function collectDraggedFixtureIds(
 ): Set<string | number> {
   const dragged = new Set<string | number>();
   for (const f of fixtures) {
-    let curr: SceneNode | null = f as unknown as SceneNode;
-    while (curr) {
-      if (selectedIds.has(curr.id)) { dragged.add(f.id); break; }
-      curr = curr.parent;
-    }
+    if (isCoveredBySelection(f, selectedIds)) dragged.add(f.id);
   }
   return dragged;
 }

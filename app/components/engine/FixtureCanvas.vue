@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, watch, inject, nextTick } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import type { Interaction } from './composables/use-selection';
 import type { Camera } from './composables/use-camera';
 import type { EffectEngine } from '~/utils/engine/engine';
@@ -73,11 +74,7 @@ function syncState() {
 function syncFixtures() {
   if (!effectEngine) return;
 
-  const isSelected = (f: Fixture): boolean => {
-    let c: any = f;
-    while (c) { if (props.selectedIds.has(c.id)) return true; c = c.parent; }
-    return false;
-  };
+  const isSelected = (f: Fixture): boolean => isCoveredBySelection(f, props.selectedIds);
 
   const canvasFixtures = props.fixtures.map(f => {
     // Photometry payload for the Rust renderer — mirrors the canonical formula
@@ -139,7 +136,7 @@ function syncFixtures() {
 function syncSelected() {
   if (!effectEngine) return;
   const arr = props.fixtures
-    .filter(f => { let c: any = f; while (c) { if (props.selectedIds.has(c.id)) return true; c = c.parent; } return false; })
+    .filter(f => isCoveredBySelection(f, props.selectedIds))
     .map(f => String(f.id));
   effectEngine.setCanvasSelected(arr);
   if (localCanvas) localCanvas.set_selected(arr);

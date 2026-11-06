@@ -9,7 +9,8 @@ import {
   getAvailableCategories
 } from '~/utils/engine/channel-categories';
 import type { Fixture } from '~/utils/engine/core/fixture';
-import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
+import type { SceneNode } from '~/utils/engine/core/group';
+import { collectFixtures, isCoveredBySelection } from '~/utils/engine/scene-tree';
 import type { ChannelType } from '~/utils/engine/types';
 import FixturePropertiesTabBar from './FixturePropertiesTabBar.vue';
 import FixturePropertiesChannelList from './FixturePropertiesChannelList.vue';
@@ -222,16 +223,8 @@ function getSelectedFixtures(): Fixture[] {
   // and an empty traversal would otherwise never read `selectedIds`.
   void modelTick.value;
   void props.selectedIds;
-  const result: Fixture[] = [];
-  function traverse(nodes: SceneNode[], inherited = false) {
-    for (const node of nodes) {
-      const selected = inherited || props.selectedIds.has(node.id);
-      if (node instanceof FixtureGroup) traverse(node.children, selected);
-      else if (selected) result.push(node as Fixture);
-    }
-  }
-  traverse(props.nodes);
-  return result;
+  // Selected directly, through an ancestor group or a group it is linked into.
+  return collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, props.selectedIds));
 }
 
 

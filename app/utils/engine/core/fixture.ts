@@ -47,7 +47,13 @@ export class Fixture {
   id: string | number;
   name: string;
   channels: Channel[];
+  /** Primary group: where this fixture lives in the scene tree. */
   parent: import('./group').FixtureGroup | null = null;
+  /**
+   * Groups this fixture is *linked* into besides its primary group (back
+   * reference of `FixtureGroup.links`, maintained by the group's link methods).
+   */
+  linkedIn: import('./group').FixtureGroup[] = [];
   startAddress: number; // 1-based DMX start address
 
   fixturePosition: FixturePosition;

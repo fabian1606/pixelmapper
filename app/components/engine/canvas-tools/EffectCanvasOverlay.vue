@@ -5,8 +5,9 @@
  *
  * - Pointer gating (rule 13): in the Motion and Texture tabs this layer
  *   covers the canvas and takes every press, so no fixture is hovered or
- *   selected. An empty click clears only the element selection (rule 6) —
- *   never the fixture selection, the panel hangs on it. In the Steps tab it
+ *   dragged. With the Select tool a click still moves the fixture selection
+ *   (`fixtureClick`): another fixture → the panel jumps to it, empty canvas
+ *   → the selection clears and the panel closes. In the Steps tab it
  *   only takes presses on the gradient and while the Gradient tool is armed.
  * - Motion glyphs (Motion tab only, rule 5): every segment of the shown
  *   effect; the selected one strong with handles, the others at 35 %
@@ -56,6 +57,7 @@ import {
 } from './motion-gestures';
 import { glyphFor, handleDragLabel, handleDragPatch, handlesFor, type Glyph, type HandleRole, type HandleView } from './glyph-geometry';
 import { isEditableTarget, isMotionGestureTool } from './overlay-input';
+import { isAdditiveModifier } from '~/utils/engine/selection-logic';
 import { rigBounds, widthDragPatch, widthHandleFor, WIDTH_HANDLE_TOOLTIP, type WidthHandleView } from './spot-width';
 import { gradientOverlayView, gradientStepIndex, lineParam } from './gradient-overlay';
 import { nearestFixture, numberBadges, REASSIGN_HINT, type NumberBadge, type ScreenFixture } from './pattern-overlay';
@@ -75,6 +77,15 @@ const props = defineProps<{
   worldToViewport: (wx: number, wy: number) => { x: number; y: number };
   /** Fixture id under a viewport point (Reassign clicks); nearest fixture when absent. */
   hitTestFixture?: (vx: number, vy: number) => string | number | null;
+}>();
+
+const emit = defineEmits<{
+  /**
+   * Select-tool click on the layer itself (no glyph, handle or area): the
+   * fixture under the pointer (null = empty canvas). The host turns it into
+   * a fixture selection (`overlayClickSelection`).
+   */
+  (e: 'fixtureClick', fixtureId: string | number | null, additive: boolean): void;
 }>();
 
 const editor = useEffectEditorStore();
@@ -420,7 +431,12 @@ function onAreaHandleDown(e: MouseEvent, id: string, role: AreaRole) {
   startDrag(e, { type: 'area', id, role });
 }
 
-/** Press on the layer itself: start a gesture, or clear the element selection (rule 6). */
+/**
+ * Press on the layer itself: start a gesture of the armed tool; with the
+ * Select tool, clear the element selection (rule 6) and hand the click to
+ * the fixture selection — another fixture keeps the panel open on it, empty
+ * canvas closes the panel.
+ */
 function onLayerDown(e: MouseEvent) {
   // Every press stays here: no fixture hover, selection or drag (rule 13).
   e.stopPropagation();
@@ -439,6 +455,7 @@ function onLayerDown(e: MouseEvent) {
     return;
   }
   editor.clearSelection();
+  emit('fixtureClick', props.hitTestFixture?.(p.x, p.y) ?? null, isAdditiveModifier(e));
 }
 
 /** Live update of the running drag. */

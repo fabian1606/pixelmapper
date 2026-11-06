@@ -1,5 +1,6 @@
 import { Fixture, type FixtureKindInstance, type FixtureSource } from './core/fixture'
 import { FixtureGroup, type SceneNode } from './core/group'
+import { collectFixtures, isMemberOf } from './scene-tree'
 import type { Channel, ChannelRenderInfo } from './core/channel'
 import type { MotionRange } from './core/motion-range'
 import { Beam } from './core/beam'
@@ -96,6 +97,8 @@ export interface SerializedGroup {
   name: string
   expanded: boolean
   children: SerializedNode[]
+  /** Ids of linked (secondary) member fixtures, see `FixtureGroup.links`. */
+  links?: (string | number)[]
 }
 
 export type SerializedNode = SerializedFixture | SerializedGroup
@@ -193,6 +196,7 @@ export function serializeNode(node: SceneNode): SerializedNode {
       name: node.name,
       expanded: node.expanded,
       children: node.children.map(serializeNode),
+      ...(node.links.length ? { links: node.links.map(f => f.id) } : {}),
     }
   }
   return serializeFixture(node as Fixture)
@@ -307,17 +311,41 @@ export function deserializeFixture(data: SerializedFixture): Fixture {
   return f
 }
 
-function deserializeNode(data: SerializedNode, parent: FixtureGroup | null = null): SceneNode {
+function deserializeNode(
+  data: SerializedNode,
+  parent: FixtureGroup | null,
+  pendingLinks: Array<[FixtureGroup, (string | number)[]]>,
+): SceneNode {
   if (data._type === 'group') {
     const group = new FixtureGroup(data.id, data.name)
     group.expanded = data.expanded
     group.parent = parent
-    group.children = data.children.map(child => deserializeNode(child, group))
+    group.children = data.children.map(child => deserializeNode(child, group, pendingLinks))
+    if (data.links?.length) pendingLinks.push([group, data.links])
     return group
   }
   const fixture = deserializeFixture(data as SerializedFixture)
   fixture.parent = parent
   return fixture
+}
+
+/**
+ * Rebuilds a scene tree and resolves group links by fixture id once all
+ * fixtures exist. Links to missing fixtures, to the group's own (deep)
+ * members and duplicates are dropped.
+ */
+export function deserializeSceneNodes(data: readonly SerializedNode[]): SceneNode[] {
+  const pendingLinks: Array<[FixtureGroup, (string | number)[]]> = []
+  const nodes = data.map(n => deserializeNode(n, null, pendingLinks))
+  if (!pendingLinks.length) return nodes
+  const byId = new Map(collectFixtures(nodes).map(f => [String(f.id), f]))
+  for (const [group, ids] of pendingLinks) {
+    for (const id of ids) {
+      const fixture = byId.get(String(id))
+      if (fixture && !isMemberOf(fixture, group)) group.addLink(fixture)
+    }
+  }
+  return nodes
 }
 
 /**
@@ -363,7 +391,7 @@ export function deserializeProject(snapshot: ProjectSnapshot): {
   const modifiers: ModifierInstance[] = []
   const effects = dedupeEffects(cloneEffects(snapshot.effects ?? []))
   return {
-    sceneNodes: snapshot.sceneNodes.map(n => deserializeNode(n, null)),
+    sceneNodes: deserializeSceneNodes(snapshot.sceneNodes),
     savedPresets: JSON.parse(JSON.stringify(snapshot.savedPresets)),
     // Dimmers always start off; ignore any persisted DIMMER base from older projects.
     globalBases: { ...snapshot.globalBases, DIMMER: 0 },

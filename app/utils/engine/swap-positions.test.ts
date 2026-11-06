@@ -3,9 +3,9 @@ import type { Fixture } from './core/fixture';
 import type { FixtureGroup } from './core/group';
 import { fixtureCenterWorld, pointInFootprint, selectedLeafFixtures, swapByCenters } from './swap-positions';
 
-/** Lightweight fake: the helpers only read id, parent, kind and fixturePosition. */
+/** Lightweight fake: the helpers only read id, parent, linkedIn, kind and fixturePosition. */
 function fx(id: string, x: number, y: number): Fixture {
-  return { id, parent: null, kind: null, fixturePosition: { x, y } } as unknown as Fixture;
+  return { id, parent: null, linkedIn: [], kind: null, fixturePosition: { x, y } } as unknown as Fixture;
 }
 
 describe('fixtureCenterWorld', () => {

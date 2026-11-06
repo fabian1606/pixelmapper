@@ -6,9 +6,10 @@
  *   alignment toolbar).
  * - Steps tab → fixtures stay selectable (rule 13), the toolbar holds the
  *   Steps tools.
- * - Motion / Texture tab → fixtures get neither hover nor selection; clicks
- *   go to the effect elements or clear the element selection (rule 6) —
- *   never the fixture selection, the panel hangs on it.
+ * - Motion / Texture tab → fixtures get neither hover nor drags; clicks go
+ *   to the effect elements. With the Select tool a click on another fixture
+ *   moves the selection (the panel stays open on it) and an empty click
+ *   clears it (the panel closes) — see `fixture-click.ts`.
  */
 import type { EditorState } from '~/utils/effects/editor-state';
 import { isFixtureSelectable } from '~/utils/effects/editor-state';

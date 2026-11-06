@@ -35,7 +35,9 @@ export const DEFAULT_PATTERN: Readonly<MotionPattern> = { order: 'drawn', every:
 /**
  * Sidebar order as pattern groups: every `FixtureGroup` (depth-first) with
  * its direct fixture children as one entry, placed before its subgroups;
- * every fixture outside a group on its own.
+ * every fixture outside a group on its own. Linked members
+ * (`FixtureGroup.links`) are ignored: each fixture belongs to exactly one
+ * pattern group, its primary one.
  */
 export function sidebarPatternGroups(nodes: readonly SceneNode[]): PatternGroup[] {
   const out: PatternGroup[] = [];

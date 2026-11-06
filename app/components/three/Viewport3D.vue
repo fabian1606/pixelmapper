@@ -16,9 +16,11 @@ import type { GizmoMode, SelectionModifiers, ThreeSceneManager, TransformDelta }
 import {
   isAdditiveModifier,
   buildAncestorPath,
+  buildSelectionPath,
   resolveClickSelection,
   createDoubleClickTracker,
 } from '~/utils/engine/selection-logic';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import {
   resolveAlignmentContext,
   buildAlignmentSession,
@@ -50,14 +52,8 @@ let resizeObserver: ResizeObserver | null = null;
 function effectiveFixtureSelection(): Set<string | number> {
   const out = new Set<string | number>();
   for (const f of flatFixtures.value) {
-    let c: Fixture | { id: string | number; parent: unknown } | null = f;
-    while (c) {
-      if (selectedIds.value.has(c.id)) {
-        out.add(f.id);
-        break;
-      }
-      c = (c as { parent: typeof c | null }).parent;
-    }
+    // Selected directly, through an ancestor group or a group it is linked into.
+    if (isCoveredBySelection(f, selectedIds.value)) out.add(f.id);
   }
   return out;
 }
@@ -90,7 +86,7 @@ function handleSelect(id: string | number | null, mods: SelectionModifiers) {
 
   rangeAnchorId = fixture.id;
   const isDoubleClick = doubleClickTracker.check(fixture.id, performance.now());
-  const path = buildAncestorPath(fixture as unknown as SceneNode);
+  const path = buildSelectionPath(fixture as unknown as SceneNode, selectedIds.value);
   const { nextSelected, drilled } = resolveClickSelection(path, selectedIds.value, isDoubleClick, additive);
   if (drilled) doubleClickTracker.reset();
   selectedIds.value = nextSelected;

@@ -1,41 +1,108 @@
-import type { Command } from '../composables/use-history';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
+import type { Fixture } from '~/utils/engine/core/fixture';
+import {
+  captureLinks,
+  collectGroups,
+  isMemberOf,
+  pruneRedundantLinks,
+  restoreLinks,
+  type LinkSnapshot,
+} from '~/utils/engine/scene-tree';
 import { type SerializableCommand, registerCommand } from './serializable-command';
+
+/** Which grouped nodes move into the new group and which only get linked. */
+export interface GroupingPlan {
+  move: SceneNode[];
+  link: Fixture[];
+}
+
+/**
+ * Ctrl+G rule (see `architecture/core-concepts.md`, "Linked membership"):
+ * - all nodes share one parent → they all move (a plain/nested group, as before);
+ * - otherwise a single fixture that already lives in a group is *linked*
+ *   (keeps its primary group), groups and loose root fixtures move.
+ * Nodes nested inside another grouped node are members already and dropped.
+ * `linkIds` (replay) forces the recorded split instead of re-deriving it.
+ */
+export function planGrouping(nodes: readonly SceneNode[], linkIds?: readonly (string | number)[]): GroupingPlan {
+  const set = new Set(nodes);
+  const top = nodes.filter((n) => {
+    for (let p = n.parent; p; p = p.parent) if (set.has(p)) return false;
+    return true;
+  });
+  const isLinked = linkIds
+    ? (n: SceneNode) => !(n instanceof FixtureGroup) && linkIds.includes(n.id)
+    : top.every(n => n.parent === top[0]?.parent)
+      ? () => false
+      : (n: SceneNode) => !(n instanceof FixtureGroup) && n.parent !== null;
+  const plan: GroupingPlan = { move: [], link: [] };
+  for (const n of top) {
+    if (isLinked(n)) plan.link.push(n as Fixture);
+    else plan.move.push(n);
+  }
+  return plan;
+}
+
+/** Top-level (root) ancestor of a node. */
+function rootAncestor(node: SceneNode): SceneNode {
+  let n = node;
+  while (n.parent) n = n.parent;
+  return n;
+}
 
 export class GroupNodesCommand implements SerializableCommand {
   readonly commandType = 'GroupNodes';
   description = 'Group Items';
 
   private restorePoints: { node: SceneNode, parent: FixtureGroup | null, index: number }[] = [];
+  private linkSnapshot: LinkSnapshot = [];
+  private plan: GroupingPlan;
 
   constructor(
     private rootNodes: SceneNode[],
-    private nodesToGroup: SceneNode[],
-    private newGroup: FixtureGroup
-  ) { }
+    nodesToGroup: SceneNode[],
+    private newGroup: FixtureGroup,
+    linkIds?: (string | number)[],
+  ) {
+    this.plan = planGrouping(nodesToGroup, linkIds);
+  }
 
   toPayload() {
     return {
-      nodeIds: this.nodesToGroup.map(n => n.id),
+      nodeIds: [...this.plan.move, ...this.plan.link].map(n => n.id),
+      linkIds: this.plan.link.map(n => n.id),
       groupId: this.newGroup.id,
       groupName: this.newGroup.name,
     };
   }
 
   execute() {
+    this.linkSnapshot = captureLinks(this.rootNodes);
+    const { move, link } = this.plan;
+
     // 1. Record original locations BEFORE any removal
-    this.restorePoints = this.nodesToGroup.map(node => {
+    this.restorePoints = move.map(node => {
       const parent = node.parent;
       const index = parent ? parent.children.indexOf(node) : this.rootNodes.indexOf(node);
       return { node, parent, index };
     });
 
+    // 2. Where the group goes: where the first moved node was, or — when
+    //    everything is linked — at the root right after the first linked
+    //    fixture's top-level ancestor.
     const firstPoint = this.restorePoints[0];
-    if (!firstPoint) return;
+    let anchorParent: FixtureGroup | null = null;
+    let anchorIndex: number;
+    if (firstPoint) {
+      anchorParent = firstPoint.parent;
+      anchorIndex = firstPoint.index;
+    } else if (link[0]) {
+      anchorIndex = this.rootNodes.indexOf(rootAncestor(link[0])) + 1;
+    } else {
+      return;
+    }
 
-    // 2. Remove nodes from current locations
-    // Iterate backwards based on index if they share a parent to avoid shifting issues when splicing out,
-    // but we can just use our custom removeChild which filters. For root, we splice.
+    // 3. Move nodes out of their current locations into the new group
     for (const { node, parent } of this.restorePoints) {
       if (parent) {
         parent.removeChild(node);
@@ -44,21 +111,22 @@ export class GroupNodesCommand implements SerializableCommand {
         if (idx !== -1) this.rootNodes.splice(idx, 1);
       }
     }
-
-    // 3. Add to the new group
     for (const { node } of this.restorePoints) {
       this.newGroup.addChild(node);
     }
 
-    // 4. Insert the group where the first node was
-    if (firstPoint.parent) {
-      // Need to find safe insertion index as array might have shrunk
-      const safeIndex = Math.min(firstPoint.index, firstPoint.parent.children.length);
-      firstPoint.parent.insertChildAt(this.newGroup, safeIndex);
+    // 4. Insert the group (clamped: the sibling list may have shrunk)
+    if (anchorParent) {
+      anchorParent.insertChildAt(this.newGroup, Math.min(anchorIndex, anchorParent.children.length));
     } else {
-      const safeIndex = Math.min(firstPoint.index, this.rootNodes.length);
-      this.rootNodes.splice(safeIndex, 0, this.newGroup);
+      this.rootNodes.splice(Math.min(anchorIndex, this.rootNodes.length), 0, this.newGroup);
     }
+
+    // 5. Linked members keep their primary group
+    for (const fixture of link) {
+      if (!isMemberOf(fixture, this.newGroup)) this.newGroup.addLink(fixture);
+    }
+    pruneRedundantLinks([this.newGroup]);
   }
 
   undo() {
@@ -76,10 +144,9 @@ export class GroupNodesCommand implements SerializableCommand {
       if (child) this.newGroup.removeChild(child);
       else break;
     }
+    this.newGroup.setLinks([]);
 
-    // 3. Restore children to original positions.
-    // Important: restore in the original order we recorded them to reconstruct array properly.
-    // Actually, sorting by index ascending ensures we push them back correctly.
+    // 3. Restore children to original positions (ascending index rebuilds each list)
     const sortedPoints = [...this.restorePoints].sort((a, b) => a.index - b.index);
     for (const pt of sortedPoints) {
       if (pt.parent) {
@@ -90,6 +157,7 @@ export class GroupNodesCommand implements SerializableCommand {
         pt.node.parent = null;
       }
     }
+    restoreLinks(this.linkSnapshot);
   }
 }
 
@@ -107,9 +175,15 @@ registerCommand('GroupNodes', (payload, ctx) => {
   }
   const nodes = findNodes(payload.nodeIds, ctx.sceneNodes);
   const group = new FixtureGroup(payload.groupId, payload.groupName);
-  return new GroupNodesCommand(ctx.sceneNodes, nodes, group);
+  return new GroupNodesCommand(ctx.sceneNodes, nodes, group, payload.linkIds ?? []);
 });
 
+/**
+ * Dissolves a group: its children take its place in the parent (or root).
+ * Linked members move up to the parent group as links. A fixture that lands
+ * on the scene root but is linked into other groups "jumps" into the first of
+ * them (sidebar order): that group becomes its new primary group.
+ */
 export class UngroupNodesCommand implements SerializableCommand {
   readonly commandType = 'UngroupNodes';
   description = 'Ungroup Items';
@@ -117,6 +191,7 @@ export class UngroupNodesCommand implements SerializableCommand {
   private parent: FixtureGroup | null = null;
   private restoreIndex: number = -1;
   private children: SceneNode[] = [];
+  private linkSnapshot: LinkSnapshot = [];
 
   constructor(
     private rootNodes: SceneNode[],
@@ -128,8 +203,11 @@ export class UngroupNodesCommand implements SerializableCommand {
   }
 
   execute() {
+    this.linkSnapshot = captureLinks(this.rootNodes);
     this.parent = this.groupToUngroup.parent;
     this.children = [...this.groupToUngroup.children];
+    const links = [...this.groupToUngroup.links];
+    this.groupToUngroup.setLinks([]);
 
     if (this.parent) {
       this.restoreIndex = this.parent.children.indexOf(this.groupToUngroup);
@@ -138,6 +216,10 @@ export class UngroupNodesCommand implements SerializableCommand {
       for (let i = 0; i < this.children.length; i++) {
         const child = this.children[i];
         if (child) this.parent.insertChildAt(child, this.restoreIndex + i);
+      }
+      // Links move up one level unless the fixture is a member there already.
+      for (const fixture of links) {
+        if (!isMemberOf(fixture, this.parent)) this.parent.addLink(fixture);
       }
     } else {
       this.restoreIndex = this.rootNodes.indexOf(this.groupToUngroup);
@@ -153,19 +235,34 @@ export class UngroupNodesCommand implements SerializableCommand {
           child.parent = null;
         }
       }
+      this.promoteLinkedRootFixtures();
+    }
+  }
+
+  /** Root-level former children that are linked elsewhere move into their first linked group. */
+  private promoteLinkedRootFixtures() {
+    const order = collectGroups(this.rootNodes);
+    for (const child of this.children) {
+      if (child instanceof FixtureGroup || child.parent || child.linkedIn.length === 0) continue;
+      const target = [...child.linkedIn].sort((a, b) => order.indexOf(a) - order.indexOf(b))[0]!;
+      target.removeLink(child);
+      const idx = this.rootNodes.indexOf(child);
+      if (idx !== -1) this.rootNodes.splice(idx, 1);
+      target.addChild(child);
     }
   }
 
   undo() {
-    // Remove children from their new parent
+    // Take the children back from wherever they went (parent, root or a
+    // promoted primary group) and put them back into the group.
     for (const child of this.children) {
-      if (this.parent) {
-        this.parent.removeChild(child);
+      if (child.parent) {
+        child.parent.removeChild(child);
       } else {
         const idx = this.rootNodes.indexOf(child);
         if (idx !== -1) this.rootNodes.splice(idx, 1);
       }
-      this.groupToUngroup.addChild(child);  // Put them back in the group
+      this.groupToUngroup.addChild(child);
     }
 
     // Reinsert group
@@ -174,6 +271,7 @@ export class UngroupNodesCommand implements SerializableCommand {
     } else {
       this.rootNodes.splice(this.restoreIndex, 0, this.groupToUngroup);
     }
+    restoreLinks([...this.linkSnapshot]);
   }
 }
 
