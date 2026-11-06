@@ -6,7 +6,11 @@ import { DeleteNodesCommand } from '../commands/delete-node-command';
 import { MoveNodesCommand } from '../commands/move-nodes-command';
 import { AddLinksCommand, MakePrimaryCommand, RemoveLinkCommand } from '../commands/link-commands';
 import type { ResolvedMove } from './use-scene-tree-dnd';
-import { MoveFixtureCommand } from '../commands/move-fixture-command';
+import { MoveFixtureCommand, type FixturePositionSnapshot } from '../commands/move-fixture-command';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
+import { project, unproject } from '~/utils/views/view-faces';
+import { faceMovesHeight } from './view-face-edit';
 import { WORLD_WIDTH, WORLD_HEIGHT } from '~/utils/engine/constants';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { createAddFixturesCommand, selectionWithAdded } from '~/utils/engine/add-fixtures';
@@ -18,6 +22,7 @@ export function useWorkspaceOperations(
   flatFixtures: ComputedRef<Fixture[]>
 ) {
   const history = useHistory();
+  const canvasView = useCanvasViewStore();
 
   /**
    * Adds fixtures from the add dialog through the shared add path (plan
@@ -121,9 +126,19 @@ export function useWorkspaceOperations(
     const targetFixtures = flatFixtures.value.filter(f => selectedIds.value.has(f.id));
     if (targetFixtures.length < 2) return;
 
+    // Alignment runs on the canvas axes of the current face: `after` holds
+    // projected (u, v) as x / y and is unprojected (depth kept) at the end.
+    // In top this is the identity, so x / y align exactly as before.
+    const face = canvasView.face;
+    const withZ = faceMovesHeight(face);
     const count = targetFixtures.length;
-    const before = targetFixtures.map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }));
-    const after = targetFixtures.map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }));
+    const before: FixturePositionSnapshot[] = targetFixtures.map(f => (withZ
+      ? { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z: f.positionZ }
+      : { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }));
+    const after = targetFixtures.map((f) => {
+      const p = project(face, fixtureOrigin3(f));
+      return { id: f.id, x: p.u, y: p.v };
+    });
 
     const minX = Math.min(...after.map(f => f.x));
     const maxX = Math.max(...after.map(f => f.x));
@@ -205,7 +220,15 @@ export function useWorkspaceOperations(
       }
     }
 
-    const command = new MoveFixtureCommand(flatFixtures.value, before, after);
+    // Back from the face's (u, v) to world positions; the floor clamps height.
+    const byId = new Map(targetFixtures.map(f => [f.id, f]));
+    const afterWorld: FixturePositionSnapshot[] = after.map((a) => {
+      const f = byId.get(a.id)!;
+      if (face === 'top') return { id: a.id, x: a.x, y: a.y };
+      const p = unproject(face, a.x, a.y, fixtureOrigin3(f));
+      return withZ ? { id: a.id, x: p.x, y: p.y, z: Math.max(0, p.z) } : { id: a.id, x: p.x, y: p.y };
+    });
+    const command = new MoveFixtureCommand(flatFixtures.value, before, afterWorld);
     history.execute(command);
   }
 

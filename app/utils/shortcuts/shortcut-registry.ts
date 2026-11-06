@@ -43,6 +43,14 @@ export const SHORTCUTS = [
   { id: 'design.renameFixture', label: 'Rename Fixture', scope: 'design', defaults: [{ key: 'F2' }] },
   { id: 'design.savePreset', label: 'Create Preset', scope: 'design', defaults: [{ key: 'p', shift: true }] },
   { id: 'design.overwritePreset', label: 'Overwrite Active Preset', scope: 'design', defaults: [{ key: 's', shift: true }] },
+  // View faces of the 2D canvas (view cube); only active while the cube shows.
+  // Digits 1–6 walk round the cube: top, front, right, back, left, bottom.
+  { id: 'view.top', label: 'Top View', scope: 'design', defaults: [{ key: '1' }] },
+  { id: 'view.front', label: 'Front View', scope: 'design', defaults: [{ key: '2' }] },
+  { id: 'view.right', label: 'Right View', scope: 'design', defaults: [{ key: '3' }] },
+  { id: 'view.back', label: 'Back View', scope: 'design', defaults: [{ key: '4' }] },
+  { id: 'view.left', label: 'Left View', scope: 'design', defaults: [{ key: '5' }] },
+  { id: 'view.bottom', label: 'Bottom View', scope: 'design', defaults: [{ key: '6' }] },
   // ── Live ───────────────────────────────────────────────
   { id: 'live.copy', label: 'Copy', scope: 'live', defaults: [{ key: 'c', mod: true }] },
   { id: 'live.paste', label: 'Paste', scope: 'live', defaults: [{ key: 'v', mod: true }] },

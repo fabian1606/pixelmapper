@@ -46,6 +46,11 @@ function rig(points: [number, number][]): Fixture[] {
   }) as unknown as Fixture);
 }
 
+/** Dimmer fixtures at (x, y) with heights z (view faces: stacked rigs). */
+function rig3(points: [number, number, number][]): Fixture[] {
+  return rig(points.map(([x, y]) => [x, y])).map((f, i) => ({ ...f, positionZ: points[i]![2] }) as Fixture);
+}
+
 /** A segment over the whole motion with a hold-only envelope. */
 function segment(extra: Partial<MotionSegment> = {}): MotionSegment {
   return {
@@ -72,14 +77,14 @@ function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Textur
 /** Reader positioned at the first segment of a one-effect packet (1 type, 1 mask byte). */
 function atSegments(packet: Uint8Array): Reader {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(3); // packet version
-  r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4));
+  expect(r.u8()).toBe(4); // packet version
+  r.skip(2 + 4 + 1 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4)); // count, key, view, types, mask, timings
   return r;
 }
 
 // ── Encoding ─────────────────────────────────────────────────────────────────
 
-describe('buildEffectsBin v3', () => {
+describe('buildEffectsBin v4', () => {
   it('derives the spot front from the width', () => {
     expect(effectiveFront(segment({ width: 0.2 }))).toBe('spot');
     expect(effectiveFront(segment({ kind: 'rotate', width: 0.2 }))).toBe('spot');
@@ -138,6 +143,39 @@ describe('buildEffectsBin v3', () => {
   });
 });
 
+// ── View faces (view faces plan, Phase 5) ────────────────────────────────────
+
+describe('buildEffectsBin v4 view faces', () => {
+  it('writes the view face byte after the key (missing = top)', () => {
+    const fixtures = rig([[0, 0.5]]);
+    const ids = (['top', 'front', 'left', undefined] as const).map((view) => {
+      const r = new Reader(buildEffectsBin([{ ...effect(fixtures, []), view }], fixtures).subarray(5));
+      r.skip(1 + 2 + 4);
+      return r.u8();
+    });
+    expect(ids).toEqual([0, 2, 4, 0]);
+  });
+
+  it('orders pattern heads on the effect face (front: by height)', () => {
+    // Three fixtures at one spot on the floor plan, heights 0, 0.4, 0.2.
+    const fixtures = rig3([[0.5, 0.5, 0], [0.5, 0.5, 0.4], [0.5, 0.5, 0.2]]);
+    // Front canvas: v = −z; the line runs from the top (v −0.5) to the floor.
+    const seg = segment({ kind: 'pattern', pattern: { unit: 'fixture', order: 'drawn', fold: 1, line: { from: { x: 0.5, y: -0.5 }, to: { x: 0.5, y: 0 } } } });
+    const r = atSegments(buildEffectsBin([{ ...effect(fixtures, [seg]), view: 'front' }], fixtures));
+    r.skip(2 + 4 + 4 + 2 + 20 + 4 + 16 + 2 + 1 + 4 + 2);
+    expect(r.u16()).toBe(3); // rank count
+    const n = r.u16();
+    const ranks: Record<number, number> = {};
+    for (let i = 0; i < n; i++) {
+      const index = r.u16();
+      r.u16();
+      ranks[index] = r.u16();
+    }
+    // Highest first: f1 (0.4) → 0, f2 (0.2) → 1, f0 (floor) → 2.
+    expect(ranks).toEqual({ 1: 0, 2: 1, 0: 2 });
+  });
+});
+
 // ── Round trip through the engine ────────────────────────────────────────────
 
 const corePkg = enginePkgDir('rs-engine-core');
@@ -178,6 +216,16 @@ describe.skipIf(!existsSync(join(corePkg, 'rs_engine_core_bg.wasm')))('engine ro
     const e = await engineWith(fixtures, effect(fixtures, [seg]));
     expect(e.at(1)).toEqual([200, 0, 200, 0]);
     expect(e.at(3)).toEqual([0, 200, 0, 200]);
+    e.free();
+  });
+
+  it('renders a front-face spot by height', async () => {
+    // Two fixtures at one floor spot, at z 0 and z 0.4; the front spot runs
+    // left → right along v = −0.4 (the upper fixture's height).
+    const fixtures = rig3([[0.5, 0.5, 0], [0.5, 0.5, 0.4]]);
+    const seg = segment({ origin: { x: 0, y: -0.4 }, target: { x: 1, y: -0.4 }, width: 0.2 });
+    const e = await engineWith(fixtures, { ...effect(fixtures, [seg]), view: 'front' });
+    expect(e.at(2)).toEqual([0, 200]);
     e.free();
   });
 

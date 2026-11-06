@@ -13,6 +13,7 @@ import {
 } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
 import { usePatternGroups } from '~/components/engine/canvas-tools/use-pattern-groups';
+import { viewFaceOrDefault } from '~/utils/views/view-faces';
 import type { MotionSegment, PatternFold, PatternOrder, PatternShape } from '~/utils/effects/types';
 import type { PatternStepOption } from './element-kinds';
 import { useEffectPanelActions } from './use-effect-panel-actions';
@@ -26,7 +27,7 @@ export function usePatternPanel(segment: Ref<MotionSegment | null>) {
   const unitCount = computed(() => {
     const seg = segment.value;
     const effect = active.effect.value;
-    return seg && effect ? patternUnitCount(effect, seg, patternFixtures(active.fixtures.value), groups.value) : 0;
+    return seg && effect ? patternUnitCount(effect, seg, patternFixtures(active.fixtures.value, viewFaceOrDefault(effect.view)), groups.value) : 0;
   });
 
   /** A Reassign session runs on the selected segment. */

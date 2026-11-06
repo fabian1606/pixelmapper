@@ -17,6 +17,7 @@ pub mod beat_clock;
 pub mod speed_layer;
 pub mod runtime;
 pub mod room;
+pub mod view;
 
 // ── Host ABI ─────────────────────────────────────
 
@@ -30,7 +31,8 @@ pub mod room;
 /// 4: intensity packet 0x18, tempo layers (`align_beat`, `base_beat_time`, `speed_time`, `request_speed`, `speed`).
 /// 5: merge of 3 (effect editor) and 4 (tempo / intensity).
 /// 6: effects packet 0x17 v3 (pattern ranks per head).
-pub const ENGINE_ABI_VERSION: u32 = 6;
+/// 7: view faces: effects packet 0x17 v4 and modifiers packet 0x16 v3 carry a view face byte.
+pub const ENGINE_ABI_VERSION: u32 = 7;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]

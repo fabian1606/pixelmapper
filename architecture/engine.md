@@ -43,6 +43,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 | `bin_protocol.rs` | Payload parsers for 0x14 / 0x15 / 0x16 / 0x17 / 0x18 (see [binary-protocol.md](binary-protocol.md)) |
 | `timing.rs` | Layer timing of the effect editor: clock, common cycle, playback, per-step positions (§ Effect timing); mirrored in `app/utils/effects/timing.ts`, parity-tested on `timing_vectors.json` |
 | `effects.rs` | Effects stage: targets of an effect, mask + textures on intensity channels |
+| `view.rs` | View faces: `ViewFace` (wire ids, unknown = top), `project(x, y, z) → (u, v)`, `ViewCache` (projected targets / heads + `Room` per face in use); mirrored in `app/utils/views/view-faces.ts`, parity-tested on `view_vectors.json` (see *View faces*) |
 | `motion.rs` | Motion segments: spatial position, easing, envelope, mask |
 | `texture.rs` | Textures: strength LUT, native Noise (port of `plugins/noise`), Sparkle, Strobe, anchor weights (front / space area) |
 | `signatures.rs` | `Signature` (scalar / rgb / panTilt), color-system read/write (RGB, RGBW, RGBA, CMY), 16-bit pairs, range remap |
@@ -58,6 +59,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 
 1. **Base values** — every target's chaser value (0–255) into `base_buffer` and `render_buffer` (step at the layer clock, see Effect timing; a step fades in from the previous step in play order over `fadeDuration`).
 2. **Effects** (packet 0x17, `effects.rs`) — for each effect, every coarse channel of its category types on its fixtures that is an *intensity* channel (color types RED…INDIGO and DIMMER, ids 0–13; others pass through, plan D7) is multiplied by:
+   - positions are the targets' projection onto the effect's **view face** (see *View faces*; `top` = world x/y);
    - the **motion mask** at the motion progress: 1 without segments; else the sum of the active segments clamped to 0–1, 0 outside every segment. Segment value = `strength × envelope(frac(phase))` with `q` = eased local progress in the segment window and `s` = the sample's spatial position (`distribution.rs`: travel = linear origin→target, expand = radial with the radius as handle length, rotate = conical, pattern = folded rank / rank count). Travel/expand: `phase = q × (repeat + 1) − s`, 0 outside `0..repeat` (every sample with s in 0–1 gets `repeat` full passes inside the segment); rotate and pattern: `phase = q × repeat − s`, cyclic (pattern = one round through the ranks per repeat; ranks resolved and folded in TS, `app/utils/effects/pattern.ts`, per fixture or per head — `Segment::pattern_rank(fixture, head)` takes the head rank, else the fixture rank; samples without a rank stay dark). `front: spot` (width > 0, travel/rotate) multiplies the segment value by `1 − smoothstep(w/4, w/2, d)`: travel `d` = distance from the arrow line, rotate `d` = distance from the orbit ring (radius, else |target − origin|, else 0.25) — an orbiting spot. The envelope normalizes attack/hold/release/gap to one pass (linear ramps; all 0 = hold);
    - every active **texture** (window on the texture progress): `v ← v × (1 − k × (1 − n))`, `k` = strength LUT at the texture's local progress, `n` = texture value. Noise is keyed per fixture head (fixture hash, head, texture seed) and steps `rate` times per beat (default 8); coherence uses Perlin patches at the sample position. Sparkle (per head, seeded): 8 slots per beat, a slot flashes with probability `density` at a random point inside it, the flash decays as `(1 − age/decay)²` over 0.05–2 beats; `n` = flash level (0 between flashes). Strobe: `n = frac(phase + scatter × hash(head)) < flash ? 1 : 0`, phase = beat time / rate (beats) or `time_ms / 1000 × rate` (Hz) when the texture layer is in time mode. Anchors weight `k`: `progress` × 1, `front` × the summed motion mask of the sample, `space` × the area weight (1 inside the rectangle, smoothstep to 0 over a soft edge of 15 % of its smaller side, min 0.01).
    The result also becomes the modifiers' base (`base_buffer`).
@@ -65,7 +67,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
    1. *Collect samples* by signature: `scalar` → one sample per targeted channel (filtered by channel types and fixture mask); `rgb` → one per head with a color system; `panTilt` → one per head with pan + tilt.
    2. *Fill `FrameCtx`*: time, beat time, BPM, phase speed, arity, instance seed, strength, and (v1.1) `timePhase`, `rankCount`, `distGroupCount`, (v1.2) `spread` and the handle.
    3. *Fill samples*:
-      - world x/y;
+      - x/y on the instance's view face (`top` = world x/y), the true height `z`, and `u`/`v` in that face's room;
       - the distribution values (`spatial`, `rank`, `distGroup`, see below) and the legacy `phase = timePhase − spatial`;
       - rank among targeted fixtures, head index/count;
       - a stable 24-bit seed of (fixture id hash, head, instance);
@@ -104,6 +106,25 @@ pub fn read_head_signatures(&self, requests: &[u32]) -> Vec<f32>
 pub fn get_dmx_view(&self) -> js_sys::Uint8Array                   // zero-copy
 pub fn engine_abi_version() -> u32                                  // free function: host handshake
 ```
+
+## View faces (ABI 7)
+
+Effects and modifier instances compute in 2D on the projection of the heads onto their *view face* (view faces plan, Phase 5; [view-faces-implementation-plan.md](view-faces-implementation-plan.md)). Depth is ignored; plugins are unchanged: `Sample.x/y` are the projected (u, v), `Sample.z` stays the true height, `Sample.u/v`, `Frame.worldAspect/worldDepth` come from the room of the face.
+
+| face | u | v |
+|------|---|---|
+| top | x | y |
+| bottom | x | 1 − y |
+| front | x | −z |
+| back | 1 − x | −z |
+| right | 1 − y | −z |
+| left | y | −z |
+
+- **Data model:** `Effect.view` / `ModifierInstance.view` (missing = top). A new effect takes the current canvas face (`useCanvasViewStore().face` in `useActiveEffect` / `useBakedEffectEdit` → `resolveEffectForEdit({ view })` → `createEffect(…, view)`) and keeps it forever; split copies, presets and snapshots copy it (plain JSON). `top` is never stored, so top-view projects serialize unchanged. Agent ops: `modifiers.add { view }` (validated with `isViewFace`, default top; the spread axis and ranks are computed on that face); `modifiers.list` reports `view`.
+- **Packets:** one `u8` view id per effect (0x17 v4) and per instance (0x16 v3), see [binary-protocol.md](binary-protocol.md#view-faces-0x16-v3-0x17-v4). The layout packet already carries the true 3D head positions.
+- **Engine cache:** `EffectEngine::views` (`ViewCache`) holds, per face that an effect or an enabled instance uses, the projected (u, v) of every target and head and a `Room::from_points` of the projected targets. It is cleared on layout sync and rebuilt lazily at the start of the next frame (`ensure_views`), so frames do no projection work or allocation. `top` is never cached: it reads `world_x/y` and the layout room directly, bit-identical to the engine before view faces.
+- **Host mirrors:** pattern ranks (`patternFixtures(fixtures, face)`: top = heads' x/y with the fixture rotation frame; other faces = projected `beamWorld3` heads in a canvas-aligned frame), modifier order ranks (`resolveDistribution` projects the fixture origins with `m.view`), step gradients (`gradientChannels(…, face)`), the observation preview (`withSpread` projects the head samples) and `sampleDistribution` (inputs are face coordinates).
+- **Tests:** `view.rs` / `view-vectors.test.ts` (shared vectors), `view_engine_tests.rs` (six upright bars: a front-face gradient top → bottom runs along every bar in sync, equals the same rig laid flat in top; top keeps one value per bar), encoder tests for the view byte and versions, a WASM round trip with a front-face spot.
 
 ## Tempo layers
 
@@ -197,7 +218,7 @@ A light rAF loop forwards changed packets to the worker (`subarray(5)` strips th
 
 ## Modifier instances (TS model)
 
-`ModifierInstance` (`app/utils/engine/types.ts`, ADR §6.3/A20): `id`, `plugin` (hash), `signature`, `targetChannels`, `targetFixtureIds?`, `blendMode`, `strength` (0–1), `speed`, `distribution`, `params`. Instances are plain JSON (cloned with `cloneModifier`); `createModifier(hash)` fills manifest defaults (params and `distribution.default`). On add (operations layer), the recipe matching the selection is applied and placed on it (`recipes.ts`). The modifier card UI (cards, recipe bar, Distribution section, canvas overlays) was removed in effect-editor Phase 1 (D2); modifiers remain an engine concept.
+`ModifierInstance` (`app/utils/engine/types.ts`, ADR §6.3/A20): `id`, `plugin` (hash), `signature`, `targetChannels`, `targetFixtureIds?`, `blendMode`, `strength` (0–1), `speed`, `distribution`, `params`, `view?` (view face, see *View faces*). Instances are plain JSON (cloned with `cloneModifier`); `createModifier(hash)` fills manifest defaults (params and `distribution.default`). On add (operations layer), the recipe matching the selection is applied and placed on it (`recipes.ts`). The modifier card UI (cards, recipe bar, Distribution section, canvas overlays) was removed in effect-editor Phase 1 (D2); modifiers remain an engine concept.
 
 ### Distribution
 

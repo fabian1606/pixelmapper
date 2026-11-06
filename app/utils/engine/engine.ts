@@ -359,6 +359,11 @@ export class EffectEngine {
     this.canvasPost('canvas.set_world', { worldW: w, worldH: h });
   }
 
+  /** View face of the editor canvas (`VIEW_FACE_ID`; side faces draw a ground line). */
+  public setCanvasFace(faceId: number): void {
+    this.canvasPost('canvas.set_face', { faceId });
+  }
+
   public setCanvasMarquee(active: boolean, sx: number, sy: number, ex: number, ey: number): void {
     this.canvasPost('canvas.set_marquee', {
       marqueeActive: active, marqueeSx: sx, marqueeSy: sy, marqueeEx: ex, marqueeEy: ey,

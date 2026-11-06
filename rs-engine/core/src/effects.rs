@@ -10,7 +10,10 @@
 //   4. active textures scale the same channels (texture.rs); their
 //      strength is weighted by the anchor (front = the summed mask,
 //      space = the area rectangle).
-// Other channel types pass through unchanged.
+// Other channel types pass through unchanged. Positions are the targets'
+// projection onto the effect's view face (view faces plan, Phase 5;
+// `view.rs`): `top` reads the world x/y as before, other faces read the
+// engine's `ViewCache`.
 
 use std::collections::HashMap;
 
@@ -18,6 +21,7 @@ use crate::motion::{mask, Segment};
 use crate::texture::{apply, Texture};
 use crate::timing::layer_progress;
 use crate::types::{Playback, RenderTarget, SpeedConfig, SpeedMode};
+use crate::view::{ViewCache, ViewFace};
 
 /// Highest intensity channel type id: RED (0) … INDIGO (12) and DIMMER (13).
 pub const LAST_INTENSITY_TYPE: u8 = 13;
@@ -48,6 +52,9 @@ impl LayerTiming {
 pub struct EffectDef {
     /// FNV-1a of the effect id (texture seeds).
     pub key: u32,
+    /// View face the effect computes in (its segments and areas are in
+    /// that face's canvas coordinates).
+    pub view: ViewFace,
     /// Channel types of the effect's category (empty = all).
     pub channel_types: Vec<u8>,
     /// Targeted fixtures by group index (`None` = all).
@@ -78,6 +85,9 @@ pub struct EffectsFrame<'a> {
     pub targets: &'a [RenderTarget],
     /// Fixture id hashes by group index (texture seeds).
     pub fixture_hashes: &'a [u32],
+    /// Projected target positions per view face (must hold every face an
+    /// effect uses; missing faces project on the fly).
+    pub views: &'a ViewCache,
     pub beat_time: f32,
     pub time_ms: f32,
 }
@@ -96,17 +106,24 @@ pub fn render_effects(effects: &[EffectDef], frame: &EffectsFrame, buf: &mut [f3
             continue; // mask 1 and no texture: nothing changes
         }
         let time_mode = effect.texture.speed.mode == SpeedMode::Time;
-        for t in frame.targets.iter().filter(|t| effect.scales(t)) {
-            let m = mask(&effect.segments, motion_p, t.world_x, t.world_y, t.group_index, t.head_index, &mut perms);
+        // Projected positions of the effect's face (`None` = top or not cached).
+        let face = frame.views.face(effect.view);
+        for (i, t) in frame.targets.iter().enumerate().filter(|(_, t)| effect.scales(t)) {
+            let (x, y) = match face.and_then(|f| f.targets.get(i)) {
+                Some(&p) => p,
+                None if effect.view == ViewFace::Top => (t.world_x, t.world_y),
+                None => effect.view.project(t.world_x, t.world_y, t.world_z),
+            };
+            let m = mask(&effect.segments, motion_p, x, y, t.group_index, t.head_index, &mut perms);
             let mut factor = m;
             if factor > 0.0 {
                 let hash = frame.fixture_hashes.get(t.group_index).copied().unwrap_or(0);
                 for &(tex, k) in &active {
-                    let k = k * tex.anchor_weight(t.world_x, t.world_y, m);
+                    let k = k * tex.anchor_weight(x, y, m);
                     if k <= 0.0 {
                         continue;
                     }
-                    let n = tex.value(seed_of(hash, t.head_index, tex.key), t.world_x, t.world_y, frame.beat_time, frame.time_ms, time_mode);
+                    let n = tex.value(seed_of(hash, t.head_index, tex.key), x, y, frame.beat_time, frame.time_ms, time_mode);
                     factor = apply(factor, k, n);
                 }
             }

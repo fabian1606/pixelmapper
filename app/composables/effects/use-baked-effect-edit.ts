@@ -18,6 +18,7 @@
  */
 import { useEngineStore } from '~/stores/engine-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { useHistory } from '~/components/engine/composables/use-history';
 import { CompositeCommand } from '~/components/engine/commands/composite-command';
 import { buildEffectEditCommand } from '~/components/engine/commands/set-effect-command';
@@ -59,7 +60,8 @@ export function useBakedEffectEdit(): BakedEffectEdit {
     const fixtureIds = fixtures.map(f => f.id);
 
     // Gradients live on the steps layer's effect.
-    const res = resolveEffectForEdit(engineStore.effects, category, 'steps', fixtureIds);
+    // A new steps effect takes the current canvas face (its gradient lines are drawn there).
+    const res = resolveEffectForEdit(engineStore.effects, category, 'steps', fixtureIds, { view: useCanvasViewStore().face });
     if (!res) return false;
     const out = mutator(cloneEffect(res.effect));
     const changes = editChanges(res, out.effect);

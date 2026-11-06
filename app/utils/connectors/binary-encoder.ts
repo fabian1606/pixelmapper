@@ -4,14 +4,16 @@ import type { CurvePoint, Effect, LayerTiming, MotionSegment, Playback, Texture 
 import type { ContentPluginManifest } from '@pixelmapper/plugin-toolchain/types';
 import { encodeParams } from '@pixelmapper/plugin-toolchain/params';
 import { modifierKey } from '~/utils/engine/modifiers';
-import { WORLD_WIDTH, WORLD_HEIGHT, STAGE_SIZE_METERS } from '~/utils/engine/constants';
-import { beamWorldPx } from '~/utils/kinds/kind-host';
+import { STAGE_SIZE_METERS } from '~/utils/engine/constants';
+import { beamWorld3, fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
 import { resolveDistribution, usesRanks } from '~/utils/engine/distribution/resolve';
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import { effectCycle, speedUnit } from '~/utils/effects/timing';
 import { patternRanks } from '~/utils/effects/pattern';
 import type { PatternFixture, PatternGroup } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
+import { VIEW_FACE_ID, viewFaceOrDefault } from '~/utils/views/view-faces';
+import type { ViewFace } from '~/utils/views/view-faces';
 
 // ── Packet type constants ─────────────────────────────────────────────────────
 
@@ -118,21 +120,17 @@ export function buildLayoutBin(fixtures: Fixture[]): Uint8Array {
     for (const ch of f.channels) {
       // Channel position = its beam's world position (kind beams via their
       // offset, classic beams via the rotated local offset), else the origin.
-      let worldX = f.fixturePosition.x;
-      let worldY = f.fixturePosition.y;
+      // True 3D position (view faces plan, Phase 1): tilt / roll lift heads
+      // into z, x/y are the top view of that position.
       const beam = ch.beamId ? beamById.get(ch.beamId) : undefined;
-      if (beam) {
-        const p = beamWorldPx(f, beam);
-        worldX = p.x / WORLD_WIDTH;
-        worldY = p.y / WORLD_HEIGHT;
-      }
+      const p3 = beam ? beamWorld3(f, beam) : fixtureOrigin3(f);
 
       w.u16(f.startAddress - 1 + ch.addressOffset);
       w.u8(CHANNEL_TYPE_ID[ch.type] ?? 255);
-      w.f32(worldX);
-      w.f32(worldY);
-      // v3: height above the floor, normalized like x/y (fixture.ts `positionZ`).
-      w.f32(Number.isFinite(f.positionZ) ? f.positionZ : 0);
+      w.f32(p3.x);
+      w.f32(p3.y);
+      // v3: height above the floor, normalized like x/y — per head.
+      w.f32(p3.z);
       
       // Send resolution and fine offsets for 16-bit / 24-bit packing
       const res = ch.isFine ? 0 : (ch.resolution ?? 1);
@@ -208,10 +206,10 @@ export function buildChannelsBin(fixtures: Fixture[]): Uint8Array {
   return w.toPacket(TYPE_CHAN_BIN);
 }
 
-// ── Modifiers packet (TYPE_MODIFIERS_BIN 0x16, version 2) ───────────────────
+// ── Modifiers packet (TYPE_MODIFIERS_BIN 0x16, version 3) ───────────────────
 // Payload (see rs-engine/core/src/bin_protocol.rs):
-//   u8 version(2); u16 count; per instance:
-//   u32 key; u16 pluginIndex; u8 signature; u8 output; u8 blend; f32 strength;
+//   u8 version(3); u16 count; per instance:
+//   u32 key; u8 view (VIEW_FACE_ID, missing = top); u16 pluginIndex; u8 signature; u8 output; u8 blend; f32 strength;
 //   speed; distribution; u8 nTypes; u8[] types; u16 maskBytes (0 = all);
 //   u8[] mask; u16 nParams; f32[] params.
 // distribution (plan M3.4):
@@ -226,7 +224,7 @@ export function buildChannelsBin(fixtures: Fixture[]): Uint8Array {
 // The plugin table (index → hash) travels next to the packet (worker message).
 
 /** Version byte of the modifiers packet. */
-export const MODIFIERS_BIN_VERSION = 2;
+export const MODIFIERS_BIN_VERSION = 3;
 
 const BLEND_MODE_ID: Record<string, number> = { add: 0, override: 1, multiply: 2, max: 3, min: 4 };
 const SIGNATURE_ID: Record<string, number> = { scalar: 0, rgb: 1, panTilt: 2 };
@@ -268,6 +266,8 @@ export function buildModifiersBin(
     if (pluginIndex < 0) pluginIndex = plugins.push(m.plugin) - 1;
 
     w.u32(modifierKey(m.id));
+    // v3: view face the instance computes in (positions, handles, ranks).
+    w.u8(VIEW_FACE_ID[viewFaceOrDefault(m.view)]);
     w.u16(pluginIndex);
     w.u8(SIGNATURE_ID[m.signature] ?? 0);
     w.u8(OUTPUT_MODE_ID[manifest.output] ?? 0);
@@ -275,7 +275,7 @@ export function buildModifiersBin(
     w.f32(Math.max(0, Math.min(1, m.strength)));
     w.speed(m.speed);
 
-    // Distribution block; ranks are resolved here and sent as a table.
+    // Distribution block; ranks are resolved here (on the instance's face) and sent as a table.
     const d = m.distribution;
     const resolved = resolveDistribution(m, fixtures);
     w.u8(d.scope === 'within' ? 1 : 0);
@@ -325,11 +325,12 @@ export function buildModifiersBin(
   return { packet: w.toPacket(TYPE_MODIFIERS_BIN), plugins };
 }
 
-// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 3) ─────────────────────────
+// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 4) ─────────────────────────
 // Motion and texture layers of the effect editor (plan §3.2). Payload (see
 // rs-engine/core/src/bin_protocol.rs `parse_effects_bin`):
-//   u8 version(3); u16 count; per effect:
-//   u32 key (FNV-1a of the id); u8 nTypes; u8[] channel types (category);
+//   u8 version(4); u16 count; per effect:
+//   u32 key (FNV-1a of the id); u8 view (VIEW_FACE_ID, missing = top; positions,
+//   origins and areas are in that face's canvas coordinates); u8 nTypes; u8[] channel types (category);
 //   u16 maskBytes; u8[] mask (bit i = fixture at layout index i);
 //   timing motion; timing texture   (timing = speed; u8 playback; f32 cycle)
 //   u16 nSegments; per segment:
@@ -341,11 +342,11 @@ export function buildModifiersBin(
 //   u16 nTextures; per texture:
 //     f32 start, end; u8 kind; u8 anchor; f32 areaX, areaY, areaW, areaH;
 //     f32[32] strength LUT; f32[8] params
-// Size: 47 bytes per effect + types + mask, 63 per segment (+ 6 per rank),
+// Size: 48 bytes per effect + types + mask, 63 per segment (+ 6 per rank),
 // 186 per texture.
 
 /** Version byte of the effects packet. */
-export const EFFECTS_BIN_VERSION = 3;
+export const EFFECTS_BIN_VERSION = 4;
 /** Entries of a texture's strength LUT (sampled at i / 31). */
 export const STRENGTH_LUT_SIZE = 32;
 /** Param slots per texture. */
@@ -458,15 +459,22 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
   fixtures.forEach((f, i) => indexById.set(f.id, i));
   const fixtureById = new Map(fixtures.map(f => [f.id, f] as const));
   const maskBytes = Math.max(1, Math.ceil(fixtures.length / 8));
-  // Heads are only needed by pattern segments; built once per packet.
-  let heads: PatternFixture[] | null = null;
-  const pattern = () => (heads ??= patternFixtures(fixtures));
+  // Heads are only needed by pattern segments; built once per packet and face.
+  const heads = new Map<ViewFace, PatternFixture[]>();
+  const pattern = (face: ViewFace) => {
+    let list = heads.get(face);
+    if (!list) heads.set(face, (list = patternFixtures(fixtures, face)));
+    return list;
+  };
 
   const w = new BufWriter();
   w.u8(EFFECTS_BIN_VERSION);
   w.u16(effects.length);
   for (const effect of effects) {
     w.u32(fixtureIdHash(effect.id));
+    // v4: view face the effect computes in.
+    const face = viewFaceOrDefault(effect.view);
+    w.u8(VIEW_FACE_ID[face]);
 
     // Category channel types.
     const typeIds = categoryChannelTypeIds(effect.category);
@@ -517,7 +525,7 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
       w.u8(PATTERN_ORDER_ID[s.pattern?.order ?? 'drawn'] ?? 0);
       w.u8(patternFoldId(s.pattern?.fold ?? 1));
       // Pattern: folded ranks by layout index and head (other kinds: none).
-      const { entries, rankCount } = s.kind === 'pattern' ? patternRanks(effect, s, pattern(), groups) : { entries: [], rankCount: 0 };
+      const { entries, rankCount } = s.kind === 'pattern' ? patternRanks(effect, s, pattern(face), groups) : { entries: [], rankCount: 0 };
       const wire = entries
         .map(e => [indexById.get(e.fixtureId) ?? indexById.get(String(e.fixtureId)), e.head ?? ALL_HEADS, e.rank] as const)
         .filter((e): e is readonly [number, number, number] => e[0] !== undefined);

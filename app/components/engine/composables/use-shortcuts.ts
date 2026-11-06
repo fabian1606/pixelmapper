@@ -4,12 +4,21 @@ import { matchesBinding, type KeyBinding } from '~/utils/shortcuts/key-binding';
 import { getBindings } from '~/composables/use-shortcut-bindings';
 
 /**
+ * Optional gate of a shortcut: while it returns false the shortcut is
+ * skipped entirely (no `preventDefault`), so the key reaches the page or a
+ * later shortcut as if it were not bound. Omitted → always enabled.
+ */
+interface ShortcutGate {
+  enabled?: () => boolean;
+}
+
+/**
  * A keyboard shortcut handler. Rebindable shortcuts name a registry `id`
  * (keys come from Settings → Shortcuts); fixed ones pass their `keys`.
  */
-type ShortcutDef =
-  | { id: ShortcutId; handler: () => void }
-  | { keys: readonly KeyBinding[]; label?: string; handler: () => void };
+export type ShortcutDef =
+  | ({ id: ShortcutId; handler: () => void } & ShortcutGate)
+  | ({ keys: readonly KeyBinding[]; label?: string; handler: () => void } & ShortcutGate);
 
 /**
  * Central keyboard shortcut manager.
@@ -32,6 +41,8 @@ export function useShortcuts(shortcuts: ShortcutDef[]): void {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
     for (const shortcut of shortcuts) {
+      // A disabled shortcut leaves the key untouched.
+      if (shortcut.enabled && !shortcut.enabled()) continue;
       const keys = 'id' in shortcut ? getBindings(shortcut.id) : shortcut.keys;
       if (keys.some(b => matchesBinding(e, b))) {
         e.preventDefault();

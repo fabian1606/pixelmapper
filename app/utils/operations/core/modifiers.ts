@@ -21,7 +21,7 @@ import { getManifest } from '~/utils/plugins/plugin-store';
 import { defineCoreOperation } from '../define';
 import type { CoreReadApi } from '../read-api';
 import type { CoreOperation } from '../registry';
-import { buildInstance, instanceFindings, InstanceFieldsSchema, patchInstance, withRecipe } from './modifier-build';
+import { buildInstance, instanceFindings, InstanceFieldsSchema, patchInstance, ViewFaceSchema, withRecipe } from './modifier-build';
 import { BaseColorSchema, baseColorCommands, type BaseColorResult } from './modifier-color';
 import { darkTargetFindings } from './modifier-dark';
 import { modifiersTrigger } from './modifier-trigger';
@@ -172,6 +172,7 @@ export const modifiersAdd = defineCoreOperation({
     recipe: z.string().optional().describe('Recipe id or label of the plugin (e.g. "chase", "candle"); default = the card\'s pick for the targets.'),
     index: z.number().int().min(0).optional().describe('Stack position to insert at (0 = bottom); default = top.'),
     color: BaseColorSchema.optional(),
+    view: ViewFaceSchema.optional(),
     id: ClientIdSchema.optional().describe('Choose the new modifier id yourself (e.g. "ai-corner-wave") so later ops in the SAME apply batch (live.addWidget effect-param mappings) can reference it; the whole batch stays one undo step. Must not exist yet. Default: a generated id.'),
   }),
   output: InstanceOutputSchema,

@@ -29,6 +29,13 @@ describe('runsLabel', () => {
     expect(runsLabel(-1, -1)).toBe('bottom-right→top-left');
   });
 
+  it('uses vertical words when the height difference dominates', () => {
+    expect(runsLabel(0.1, 0, 1)).toBe('bottom→top (vertical)');
+    expect(runsLabel(0, 0.1, -1)).toBe('top→bottom (vertical)');
+    // Shallower than 45° stays a compass word of the top view.
+    expect(runsLabel(1, 0, 0.5)).toBe('left→right');
+  });
+
   it('has no direction for coincident heads', () => {
     expect(orientationFromPoints([{ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }])).toBeNull();
   });
@@ -36,10 +43,10 @@ describe('runsLabel', () => {
 
 describe('fixtureOrientation', () => {
   it.each([
-    [0, 'left→right', { dx: 1, dy: 0 }],
-    [90, 'top→bottom', { dx: 0, dy: 1 }],
-    [180, 'right→left', { dx: -1, dy: 0 }],
-    [270, 'bottom→top', { dx: 0, dy: -1 }],
+    [0, 'left→right', { dx: 1, dy: 0, dz: 0 }],
+    [90, 'top→bottom', { dx: 0, dy: 1, dz: 0 }],
+    [180, 'right→left', { dx: -1, dy: 0, dz: 0 }],
+    [270, 'bottom→top', { dx: 0, dy: -1, dz: 0 }],
   ])('rotation %i° → heads run %s', (rotation, runs, axis) => {
     const o = fixtureOrientation(makeBar('bar', 0.5, 0.5, rotation))!;
     expect(o.runs).toBe(runs);
@@ -47,6 +54,28 @@ describe('fixtureOrientation', () => {
     // Head 0 sits on the opposite side of the center from the last head.
     expect(Math.sign(o.firstHead.x - 0.5) + 0).toBe(-Math.sign(axis.dx) + 0);
     expect(Math.sign(o.firstHead.y - 0.5) + 0).toBe(-Math.sign(axis.dy) + 0);
+  });
+
+  it('measures the true 3D axis of a rolled bar (roll 90° = upright)', () => {
+    const bar = makeBar('bar', 0.5, 0.5, 0);
+    bar.positionZ = 0.1;
+    bar.rollZ = 90;
+    const o = fixtureOrientation(bar)!;
+    expect(o.runs).toBe('bottom→top (vertical)');
+    expect(o.axis).toEqual({ dx: 0, dy: 0, dz: 1 });
+    expect(o.firstHead.x).toBeCloseTo(0.5);
+    expect(o.firstHead.z).toBeLessThan(0.1);
+    expect(o.lastHead.z).toBeGreaterThan(0.1);
+    bar.rollZ = -90;
+    expect(fixtureOrientation(bar)!.runs).toBe('top→bottom (vertical)');
+  });
+
+  it('keeps the top-view words for a bar tilted about its own length', () => {
+    const bar = makeBar('bar', 0.5, 0.5, 90);
+    bar.tiltX = 60;
+    const o = fixtureOrientation(bar)!;
+    expect(o.runs).toBe('top→bottom');
+    expect(o.axis.dz).toBe(0);
   });
 
   it('is absent for single-head fixtures', () => {
@@ -62,6 +91,12 @@ describe('rotationToAlign', () => {
     expect(rotationToAlign(bar, 'x', true)).toBe(180);
     expect(rotationToAlign(bar, 'y', true)).toBe(270);
     expect(rotationToAlign(bar, { dx: 1, dy: 1 })).toBe(45);
+  });
+
+  it('has nothing to align for an upright bar', () => {
+    const bar = makeBar('bar', 0.5, 0.5, 0);
+    bar.rollZ = 90;
+    expect(rotationToAlign(bar, 'x')).toBeNull();
   });
 
   it('accounts for fixtures whose pixels run along local y', () => {
@@ -112,6 +147,23 @@ describe('operations', () => {
       'fixture front: rotation 270°, heads run bottom→top',
       'fixture side: rotation 0°, heads run left→right',
     ]));
+  });
+
+  it('fixtures.rotate sets tiltX / rollZ and reports them in fixtures.get', async () => {
+    seed();
+    const res = await applyOperations({ label: 'Stand up', ops: [{ op: 'fixtures.rotate', input: { rotations: [
+      { fixtureId: 'front', rollZ: 90 },
+    ] } }] }, { actor: 'user', registry, read: readApi });
+    expect(res.committed).toBe(true);
+    expect(readApi.fixture('front')).toMatchObject({ rotation: 0, tiltX: 0, rollZ: 90 });
+    expect(res.findings.map(f => f.message)).toContain('fixture front: rotation 0°, tiltX 0°, rollZ 90°, heads run bottom→top (vertical)');
+    const get = await runQuery({ registry, read: readApi, events: eventLog }, 'fixtures.get', { ids: ['front'] }) as {
+      fixtures: Array<{ rollZ: number; orientation: { runs: string; axis: { dz: number } }; detail: { heads: Array<{ z: number }> } }>;
+    };
+    expect(get.fixtures[0]!.rollZ).toBe(90);
+    expect(get.fixtures[0]!.orientation.axis.dz).toBe(1);
+    const zs = get.fixtures[0]!.detail.heads.map(h => h.z);
+    expect(zs[zs.length - 1]!).toBeGreaterThan(zs[0]!);
   });
 
   it('fixtures.rotate rejects alignTo on single-head fixtures and ambiguous entries', async () => {

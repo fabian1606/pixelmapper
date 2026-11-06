@@ -263,7 +263,7 @@ fn scale_output_is_a_fraction_of_the_programmed_value() {
 #[test]
 fn bad_modifier_packets_are_rejected() {
     let (mut e, _) = engine(vec![0.0]);
-    assert_eq!(e.dispatch_bin(0x16, &[3, 0, 0]), -1, "unknown version");
+    assert_eq!(e.dispatch_bin(0x16, &[4, 0, 0]), -1, "unknown version");
     assert_eq!(e.dispatch_bin(0x16, &[1, 1, 0]), -1, "truncated");
 }
 
@@ -419,3 +419,8 @@ fn intensity_scales_output_and_keeps_programmed_values() {
     assert_eq!(e.dmx_buffer[0], 200);
     assert_eq!(e.dispatch_bin(0x18, &[1, 0, 0]), -1);
 }
+
+// ── View faces ───────────────────────────────────
+
+#[path = "view_engine_tests.rs"]
+mod view_faces;

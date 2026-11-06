@@ -20,6 +20,7 @@ import { distributionForParams } from '~/utils/engine/option-distribution';
 import { applyPreset, applyPresetOnSelection, cardPresets, pickPreset } from '~/utils/engine/recipes';
 import type { BlendMode, ChannelType, ModifierInstance, Signature } from '~/utils/engine/types';
 import { getManifest } from '~/utils/plugins/plugin-store';
+import { isViewFace, project, VIEW_FACES, type ViewFace } from '~/utils/views/view-faces';
 import type { CoreReadApi, FixtureInfo } from '../read-api';
 import { paramProblems } from './modifier-params';
 import { applySpeed, directedAxis, SpeedSchema, SpreadSchema, spreadToDistribution, type Direction } from './modifier-spread';
@@ -40,6 +41,10 @@ export const TargetsSchema = z.object({
   channelTypes: z.array(z.string()).optional()
     .describe('Scalar signature only: channel types to drive, e.g. ["DIMMER"] or ["STROBE"]. Default: DIMMER (rgb: the color channels, panTilt: PAN/TILT).'),
 }).describe('Which fixtures the modifier acts on. Omit fixtureIds and groupIds to target every fixture offering the signature (stored as an explicit id list).');
+
+/** View face of a new modifier (view faces plan, Phase 5); validated with `isViewFace`. */
+export const ViewFaceSchema = z.custom<ViewFace>(isViewFace, { message: `view must be one of ${VIEW_FACES.join(', ')}` })
+  .describe(`View face the modifier computes in (${VIEW_FACES.join(' | ')}; default top = the floor plan). In front/back/left/right, positions, spread handles and directions are on that face: x across, y = −height (up is negative y), so "top-to-bottom" runs down upright bars. Fixed once the modifier exists.`);
 
 /** Fields shared by `modifiers.add` and `modifiers.update`. */
 export const InstanceFieldsSchema = z.object({
@@ -148,10 +153,23 @@ export function resolveTargets(
  * predictable axis: `direction`, default left→right along x (see
  * `directedAxis`), so a chase never silently runs front-to-back.
  */
-export function targetShape(fixtures: readonly FixtureInfo[], direction?: Direction): SelectionShape {
-  const shape = analyzeSelection(fixtures.map(f => ({ x: f.x, y: f.y, heads: f.heads })));
-  const axis = directedAxis(fixtures, direction);
+export function targetShape(fixtures: readonly FixtureInfo[], direction?: Direction, view: ViewFace = 'top'): SelectionShape {
+  const onFace = facedFixtures(fixtures, view);
+  const shape = analyzeSelection(onFace.map(f => ({ x: f.x, y: f.y, heads: f.heads })));
+  const axis = directedAxis(onFace, direction);
   return axis ? { ...shape, axis } : shape;
+}
+
+/**
+ * Fixture views as view face `view` sees them: x/y replaced by the
+ * projected origin (view faces plan, Phase 5); `top` returns the list as is.
+ */
+function facedFixtures(fixtures: readonly FixtureInfo[], view: ViewFace): readonly FixtureInfo[] {
+  if (view === 'top') return fixtures;
+  return fixtures.map((f) => {
+    const p = project(view, { x: f.x, y: f.y, z: f.z });
+    return { ...f, x: p.u, y: p.v };
+  });
 }
 
 /** Direction named by a spread input, if any. */
@@ -203,11 +221,13 @@ function applyFields(m: ModifierInstance, manifest: ContentPluginManifest, input
 export function buildInstance(
   read: CoreReadApi,
   plugin: { hash: string; manifest: ContentPluginManifest },
-  input: InstanceFields & { recipe?: string },
+  input: InstanceFields & { recipe?: string; view?: ViewFace },
 ): ModifierInstance {
   const { hash, manifest } = plugin;
   const targets = resolveTargets(read, manifest, input.targets);
-  const shape = targetShape(targets.fixtures, spreadDirection(input));
+  // The face is stored only when it is not the default (top projects stay unchanged).
+  const view = input.view ?? 'top';
+  const shape = targetShape(targets.fixtures, spreadDirection(input), view);
   // Spread along the targets' main axis only when the plugin offers linear;
   // otherwise keep the manifest's default distribution (e.g. modes ["none"]).
   const modes = manifest.distribution?.modes;
@@ -219,6 +239,7 @@ export function buildInstance(
     strength: 1,
     speed: { mode: 'beat', timeMs: 2000, beatValue: 1, beatOffset: 0 },
     blendMode: manifest.output === 'absolute' ? 'override' : 'add',
+    ...(view !== 'top' ? { view } : {}),
     ...(linear ? { distribution: { mode: 'linear', origin: { ...shape.axis.a }, end: { ...shape.axis.b } } } : {}),
   });
   const preset = input.recipe
@@ -243,7 +264,7 @@ export function patchInstance(read: CoreReadApi, current: ModifierInstance, inpu
     next.signature = targets.signature;
     next.targetChannels = targets.targetChannels;
   }
-  return applyFields(next, manifest, input, targetShape(targets.fixtures, spreadDirection(input)));
+  return applyFields(next, manifest, input, targetShape(targets.fixtures, spreadDirection(input), current.view ?? 'top'));
 }
 
 /** `m` with a recipe applied like the card's preset bar (placed on the targets when the spread changes). */
@@ -251,7 +272,7 @@ export function withRecipe(read: CoreReadApi, m: ModifierInstance, recipe: strin
   const manifest = getManifest(m.plugin);
   if (!manifest) throw new Error(`plugin ${m.plugin} of modifier "${m.id}" is not loaded`);
   const preset = findRecipe(manifest, recipe);
-  const instance = applyPresetOnSelection(cloneModifier(m), manifest, preset, targetShape(targetFixtures(read, m.targetFixtureIds)));
+  const instance = applyPresetOnSelection(cloneModifier(m), manifest, preset, targetShape(targetFixtures(read, m.targetFixtureIds), undefined, m.view ?? 'top'));
   return { instance, recipeId: preset.id };
 }
 

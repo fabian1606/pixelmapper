@@ -262,3 +262,23 @@ describe('modifiers.update / remove / reorder / applyRecipe', () => {
     expect(useHistory().canUndo.value).toBe(false);
   });
 });
+
+// ── View faces (view faces plan, Phase 5) ───────
+
+describe('modifiers.add view', () => {
+  it('stores a non-top face, omits top and reports it in the view', async () => {
+    const front = await add({ plugin: 'waveform', view: 'front' });
+    expect(readApi.modifier(front)!.view).toBe('front');
+    const top = await add({ plugin: 'waveform', view: 'top' });
+    expect(readApi.modifier(top)!.view).toBeUndefined();
+    const res = await apply({ label: 'List', ops: [{ op: 'modifiers.list', input: {} }] });
+    const views = (res.results[0]!.value as { modifiers: { id: string; view: string }[] }).modifiers;
+    expect(views.find(v => v.id === front)!.view).toBe('front');
+    expect(views.find(v => v.id === top)!.view).toBe('top');
+  });
+
+  it('rejects an unknown face', async () => {
+    const res = await apply({ label: 'Bad', ops: [{ op: 'modifiers.add', input: { plugin: 'waveform', view: 'side' } }] });
+    expect(res.committed).toBe(false);
+  });
+});

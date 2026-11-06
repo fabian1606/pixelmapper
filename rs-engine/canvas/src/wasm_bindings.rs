@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 use femtovg::{Canvas, renderer::OpenGl};
+use crate::affine;
 use crate::spatial::SpatialIndex;
 use crate::types::{BodyPrimitive, FixtureCanvasData};
 use crate::svg_render::{SvgCachedFixture, parse_svg};
-
-const FIXTURE_RADIUS: f32 = 18.0;
 
 /// Squared distance from a point to the closest segment of a polyline.
 /// Returns true if any segment is within sqrt(threshold_sq).
@@ -120,6 +119,21 @@ impl WasmCanvas {
 
     #[wasm_bindgen]
     pub fn init_gl(&mut self, html_canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
+        // WebGL only exists on wasm; native builds (unit tests) have no renderer.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = html_canvas;
+            Err(JsValue::from_str("init_gl is only available on wasm32"))
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.init_gl_wasm(html_canvas)
+    }
+}
+
+impl WasmCanvas {
+    /// WebGL renderer + femtovg canvas + label font (wasm only).
+    #[cfg(target_arch = "wasm32")]
+    fn init_gl_wasm(&mut self, html_canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
         let renderer = OpenGl::new_from_html_canvas(&html_canvas)
             .map_err(|e| JsValue::from_str(&format!("Failed to create OpenGl renderer: {:?}", e)))?;
 
@@ -135,11 +149,27 @@ impl WasmCanvas {
         self.canvas = Some(femto_canvas);
         Ok(())
     }
+}
 
+#[wasm_bindgen]
+impl WasmCanvas {
     #[wasm_bindgen]
     pub fn sync_fixtures(&mut self, serialized_fixtures: &str) -> Result<(), JsValue> {
         let fixtures: Vec<FixtureCanvasData> = serde_json::from_str(serialized_fixtures)
             .map_err(|e| JsValue::from_str(&format!("Failed to parse fixtures: {}", e)))?;
+        self.load_fixtures(fixtures);
+        Ok(())
+    }
+}
+
+// ── Pure (non-wasm) helpers, also used by native unit tests ────────────────
+
+impl WasmCanvas {
+    /// Replaces the fixture list: depth sort (far → near = draw order; stable,
+    /// so equal depths keep the payload order), SVG cache, spatial index and
+    /// occlusion flags.
+    pub fn load_fixtures(&mut self, mut fixtures: Vec<FixtureCanvasData>) {
+        fixtures.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
 
         // Rebuild SVG cache: parse new/changed SVGs, drop removed ones
         let mut new_cache: HashMap<String, SvgCachedFixture> = HashMap::new();
@@ -167,8 +197,100 @@ impl WasmCanvas {
             self.render_state.world_w,
             self.render_state.world_h,
         );
-        Ok(())
+        self.update_occlusion();
     }
+
+    /// Marks fixtures whose center lies on a nearer fixture's body (simple
+    /// occlusion heuristic; only the body is dimmed when drawing).
+    fn update_occlusion(&mut self) {
+        let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
+        let flags: Vec<bool> = (0..self.fixtures.len()).map(|i| {
+            let f = &self.fixtures[i];
+            let (cx, cy) = (f.world_x * ww, f.world_y * wh);
+            self.spatial_index.hits_at(cx, cy).into_iter().any(|n| {
+                if n.index == i || n.depth >= f.depth - crate::spatial::DEPTH_EPS { return false; }
+                let other = &self.fixtures[n.index];
+                // Kind fixtures: their AABB is loose (bent strips), test the body.
+                !other.is_kind() || kind_hit(other, cx, cy, 0.0)
+            })
+        }).collect();
+        for (f, occluded) in self.fixtures.iter_mut().zip(flags) {
+            f.occluded = occluded;
+        }
+    }
+
+    /// Ids of all fixtures under a viewport point, near → far. Kind fixtures
+    /// are tested precisely against body and emitters (their AABB alone
+    /// would hit between strip bends).
+    pub fn hit_stack(&self, vx: f32, vy: f32) -> Vec<String> {
+        let scale = self.render_state.scale;
+        let wx = (vx - self.render_state.cam_x) / scale;
+        let wy = (vy - self.render_state.cam_y) / scale;
+        let hit_dist = (8.0 / scale).max(2.0);
+        self.spatial_index.hits_at(wx, wy).into_iter()
+            .filter(|n| {
+                let f = &self.fixtures[n.index];
+                !f.is_kind() || kind_hit(f, wx, wy, hit_dist)
+            })
+            .map(|n| n.id.clone())
+            .collect()
+    }
+
+    /// Rotation corner under a viewport point (see `hit_test_rotation_zone`).
+    pub fn rotation_zone_at(&self, vx: f32, vy: f32) -> Option<String> {
+        let scale = self.render_state.scale;
+        let world_w = self.render_state.world_w;
+        let world_h = self.render_state.world_h;
+
+        let wx = (vx - self.render_state.cam_x) / scale;
+        let wy = (vy - self.render_state.cam_y) / scale;
+
+        let hit_r = 8.0 / scale;
+        let margin = 6.0 / scale;
+
+        // Nearest fixtures first (the list is drawn far → near).
+        for fixture in self.fixtures.iter().rev() {
+            if fixture.beams.len() <= 1 { continue; }
+            // Kind fixtures expose their own handles instead of rotation corners.
+            if fixture.is_kind() { continue; }
+
+            let fx = fixture.world_x * world_w;
+            let fy = fixture.world_y * world_h;
+            let (hw, hh) = fixture.half_size();
+            let m = fixture.matrix(affine::MIN_HALF_EXTENT);
+            let dx = wx - fx;
+            let dy = wy - fy;
+
+            if affine::is_rotation(&m) {
+                // Plain rotation (top view without tilt): corners of the
+                // rotated body in its local frame, as before.
+                let Some((lx, ly)) = affine::inverse_apply(&m, dx, dy) else { continue };
+                let corners = [
+                    (-hw - margin, -hh - margin),
+                    ( hw + margin, -hh - margin),
+                    (-hw - margin,  hh + margin),
+                    ( hw + margin,  hh + margin),
+                ];
+                if corners.iter().any(|(cx, cy)| (lx - cx).abs() <= hit_r && (ly - cy).abs() <= hit_r) {
+                    return Some(fixture.id.clone());
+                }
+            } else {
+                // Projected (skewed / foreshortened) body: corners of its
+                // screen-aligned bounds, so rotation works in every face.
+                let (ex, ey) = affine::rect_half_extents(&m, hw, hh);
+                let (ex, ey) = (ex + margin, ey + margin);
+                let corners = [(-ex, -ey), (ex, -ey), (-ex, ey), (ex, ey)];
+                if corners.iter().any(|(cx, cy)| (dx - cx).abs() <= hit_r && (dy - cy).abs() <= hit_r) {
+                    return Some(fixture.id.clone());
+                }
+            }
+        }
+        None
+    }
+}
+
+#[wasm_bindgen]
+impl WasmCanvas {
 
     /// Update selection state without a full R-Tree rebuild.
     #[wasm_bindgen]
@@ -237,6 +359,13 @@ impl WasmCanvas {
         self.render_state.world_h = h;
     }
 
+    /// View face of the canvas (top 0, bottom 1, front 2, back 3, left 4,
+    /// right 5). Side faces draw a ground line at world y = 0.
+    #[wasm_bindgen]
+    pub fn set_face(&mut self, face_id: u8) {
+        self.render_state.face = face_id;
+    }
+
     #[wasm_bindgen]
     pub fn set_marquee(&mut self, is_active: bool, sx: f32, sy: f32, ex: f32, ey: f32) {
         self.render_state.is_marquee = is_active;
@@ -253,81 +382,32 @@ impl WasmCanvas {
         }
     }
 
-    /// Hit test in viewport space. Returns fixture id or undefined.
-    ///
-    /// Kind fixtures are tested precisely against their body and emitters so
-    /// the AABB doesn't produce false positives (e.g. between strip bends);
-    /// other fixtures use the AABB result directly.
+    /// Hit test in viewport space: the nearest fixture under the point
+    /// (smallest depth), or undefined.
     #[wasm_bindgen]
     pub fn hit_test(&self, vx: f32, vy: f32) -> Option<String> {
-        let scale = self.render_state.scale;
-        let wx = (vx - self.render_state.cam_x) / scale;
-        let wy = (vy - self.render_state.cam_y) / scale;
+        self.hit_stack(vx, vy).into_iter().next()
+    }
 
-        let hit_dist = (8.0 / scale).max(2.0);
-
-        let candidate_ids = self.spatial_index.hit_test_all(wx, wy);
-        for cid in &candidate_ids {
-            // Look up the actual fixture data to decide precise vs AABB.
-            let f = match self.fixtures.iter().find(|f| f.id == *cid) {
-                Some(f) => f,
-                None => continue,
-            };
-            if f.is_kind() {
-                if kind_hit(f, wx, wy, hit_dist) { return Some(f.id.clone()); }
-                // AABB hit but not on the body.
-                continue;
-            }
-            return Some(f.id.clone());
+    /// All fixture ids under a viewport point, sorted near → far (smallest
+    /// depth first; equal depths: the one drawn on top first). Used to click
+    /// through overlapping fixtures.
+    #[wasm_bindgen]
+    pub fn hit_test_stack(&self, vx: f32, vy: f32) -> js_sys::Array {
+        let arr = js_sys::Array::new();
+        for id in self.hit_stack(vx, vy) {
+            arr.push(&JsValue::from_str(&id));
         }
-        None
+        arr
     }
 
     /// Returns fixture id if viewport point is over a rotation corner handle.
-    /// Only multi-beam fixtures have rotation handles.
+    /// Only multi-beam fixtures have rotation handles. Works in every view
+    /// face (corners of the projected body bounds when it is not a plain
+    /// rotation).
     #[wasm_bindgen]
     pub fn hit_test_rotation_zone(&self, vx: f32, vy: f32) -> Option<String> {
-        let scale = self.render_state.scale;
-        let world_w = self.render_state.world_w;
-        let world_h = self.render_state.world_h;
-
-        let wx = (vx - self.render_state.cam_x) / scale;
-        let wy = (vy - self.render_state.cam_y) / scale;
-
-        let hit_r = 8.0 / scale;
-        let margin = 6.0 / scale;
-
-        for fixture in &self.fixtures {
-            if fixture.beams.len() <= 1 { continue; }
-            // Kind fixtures expose their own handles instead of rotation corners.
-            if fixture.is_kind() { continue; }
-
-            let fx = fixture.world_x * world_w;
-            let fy = fixture.world_y * world_h;
-            let hw = FIXTURE_RADIUS * fixture.width;
-            let hh = FIXTURE_RADIUS * fixture.height;
-
-            let rot = fixture.rotation.to_radians();
-            let cos_r = rot.cos();
-            let sin_r = rot.sin();
-            let dx = wx - fx;
-            let dy = wy - fy;
-            let lx =  dx * cos_r + dy * sin_r;
-            let ly = -dx * sin_r + dy * cos_r;
-
-            let corners = [
-                (-hw - margin, -hh - margin),
-                ( hw + margin, -hh - margin),
-                (-hw - margin,  hh + margin),
-                ( hw + margin,  hh + margin),
-            ];
-            for (cx, cy) in corners {
-                if (lx - cx).abs() <= hit_r && (ly - cy).abs() <= hit_r {
-                    return Some(fixture.id.clone());
-                }
-            }
-        }
-        None
+        self.rotation_zone_at(vx, vy)
     }
 
     /// Hit-test for fixture-kind handles. Returns `"<fixtureId>\u{1f}<handleId>"`
@@ -362,5 +442,57 @@ impl WasmCanvas {
             arr.push(&JsValue::from_str(&id));
         }
         arr
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Canvas with world 1000 × 1000 and an identity camera.
+    fn canvas_with(json: &str) -> WasmCanvas {
+        let mut c = WasmCanvas::new();
+        c.render_state.world_w = 1000.0;
+        c.render_state.world_h = 1000.0;
+        c.load_fixtures(serde_json::from_str(json).unwrap());
+        c
+    }
+
+    /// One classic fixture (identity matrix) as JSON.
+    fn fx(id: &str, x: f32, depth: f32) -> String {
+        format!(r#"{{"id":"{id}","name":"","worldX":{},"worldY":0.5,"width":1,"height":1,"transform":[1,0,0,1],"depth":{depth},"svg":null,"channelStart":0}}"#, x / 1000.0)
+    }
+
+    #[test]
+    fn sorts_far_to_near_and_flags_occlusion() {
+        let json = format!("[{},{},{}]", fx("near", 500.0, -1.0), fx("far", 505.0, 1.0), fx("alone", 900.0, 2.0));
+        let c = canvas_with(&json);
+        let order: Vec<&str> = c.fixtures.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(order, ["alone", "far", "near"]);
+        let occ: Vec<bool> = c.fixtures.iter().map(|f| f.occluded).collect();
+        assert_eq!(occ, [false, true, false]);
+        assert_eq!(c.hit_stack(502.0, 500.0), ["near", "far"]);
+    }
+
+    #[test]
+    fn equal_depths_keep_payload_order_without_occlusion() {
+        let json = format!("[{},{}]", fx("a", 500.0, 0.0), fx("b", 505.0, 0.0));
+        let c = canvas_with(&json);
+        let order: Vec<&str> = c.fixtures.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(order, ["a", "b"]);
+        assert!(c.fixtures.iter().all(|f| !f.occluded));
+    }
+
+    #[test]
+    fn rotation_zone_on_projected_bounds() {
+        // Two-beam bar squashed vertically (side view of a tilted bar).
+        let json = r#"[{"id":"bar","name":"","worldX":0.5,"worldY":0.5,"width":2,"height":1,"transform":[1,0,0,0.5],"depth":0,"svg":null,"channelStart":0,
+            "beams":[{"id":"1","localX":-0.25,"localY":0},{"id":"2","localX":0.25,"localY":0}]}]"#;
+        let c = canvas_with(json);
+        // Bounds half extents 36 × 9 plus 6 px margin → corner at (542, 515).
+        assert_eq!(c.rotation_zone_at(542.0, 515.0).as_deref(), Some("bar"));
+        assert_eq!(c.rotation_zone_at(500.0, 500.0), None);
     }
 }

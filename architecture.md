@@ -162,6 +162,17 @@ pixelmapper/
 | **Endless strip** | Animated preview of a modifier on "infinitely many pixels", independent of the fixture count. |
 
 
+## View faces
+
+The 2D editor can show the rig from the six faces of a cube around the stage (`top`, `bottom`, `front`, `back`, `left`, `right`): orthographic projections of the true 3D head positions, so tilted fixtures (e.g. vertical bars on towers) can be edited and programmed. Each effect / modifier instance stores the face it computes in (`view`, missing = `top`); the engine projects the heads onto that face and computes in 2D as before. Plan and decisions: [architecture/view-faces-implementation-plan.md](architecture/view-faces-implementation-plan.md). In code the concept is called `ViewFace`, never "layer".
+
+- `app/utils/geometry/fixture-world-3d.ts` — true 3D head positions (yaw, tilt, roll; `beamWorld3`), shared by engine packets, canvas and 3D viewport.
+- `app/utils/views/view-faces.ts` — `ViewFace`, `project` / `unproject`, `rotateInView`; mirrored by `rs-engine/core/src/view.rs`.
+- `app/utils/views/needs-view-switch.ts` — when the switch is offered (tilted/rolled fixtures, head height spread > 0.25 m, or any effect / modifier / preset effect row bound to a non-top face; `bound-views.ts` collects those).
+- `app/stores/canvas-view-store.ts` — current face + one camera per face (UI state only: not saved, no history). `use-face-camera.ts` stores/restores the camera on a switch and fits the projected heads (`face-fit-points.ts`) on the first visit.
+- `app/components/engine/canvas-tools/ViewCube.vue` — CSS-3D view cube at the top left of the canvas, mounted only while needed; click a face to switch. Shortcuts `view.top` … `view.bottom` (digits 1–6 by default, rebindable).
+- `app/components/engine/composables/use-view-switch.ts` — visibility, fallback to `top` when the switch disappears, reset on project load, F1 (focusing an effect of another face switches the canvas there) and the overlay gate: effect glyphs/handles show only in the focused effect's face.
+
 ## Presets, Variants & Groups
 
 - **Presets** are snapshots of programmed channel values (incl. the steps' chaser timing) and effects for a set of fixtures, grouped into `PresetCategory` (color, movement, …) for display. A row with `effect` holds the motion + texture snapshot of one effect (`channels: []`, targets = the row's `fixtureIds`); applying a preset gives those fixtures that effect and takes them out of other effects of the category (`preset-effects.ts`). "One pass" of a preset in live mode = its longest effect or steps section (`preset-pass.ts`).

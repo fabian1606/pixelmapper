@@ -6,6 +6,10 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import FixtureCanvas from './FixtureCanvas.vue';
 import { useCamera } from './composables/use-camera';
+import { useFaceCamera } from './composables/use-face-camera';
+import { useEffectFaceMatch } from './composables/use-view-switch';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { faceCenter, faceFitPoints } from '~/utils/views/face-fit-points';
 import { useSelection } from './composables/use-selection';
 import { useSwapHandles } from './composables/use-swap-handles';
 import { useCanvasSceneDrop } from './composables/use-canvas-scene-drop';
@@ -69,7 +73,10 @@ const engineStore = useEngineStore();
 // Steps tab while the Gradient tool is armed — the effect overlay owns the
 // pointer: fixtures get no hover, swap handles or selection.
 const effectEditor = useEffectEditorStore();
-const effectOwnsPointer = computed(() => overlayCapturesPointer(effectEditor.state));
+// In a face other than the focused effect's the overlay is hidden, so the
+// fixtures keep the pointer there (view faces plan, Phase 5.5).
+const effectFaceMatches = useEffectFaceMatch();
+const effectOwnsPointer = computed(() => effectFaceMatches.value && overlayCapturesPointer(effectEditor.state));
 
 /** Fixture under a viewport point (Reassign clicks of the effect overlay). */
 function hitTestFixture(vx: number, vy: number): string | null {
@@ -91,33 +98,31 @@ function onOverlayFixtureClick(id: string | number | null, additive: boolean) {
 }
 
 // ─── Zoom ─────────────────────────────────────────────────────────────────────
+/** Current view face of the canvas (zoom targets are projected onto it). */
+const canvasView = useCanvasViewStore();
+
 function zoomTo(node: SceneNode) {
   // Hidden editor (other viewport mode active): centering against a 0×0
   // viewport would throw the camera permanently off-world.
   if (editorWidth.value < 50 || editorHeight.value < 50) return;
-  let avgPos = { x: 0, y: 0 };
-  if (node instanceof FixtureGroup) {
-    const gf = node.getAllFixtures();
-    if (gf.length === 0) return;
-    avgPos.x = gf.reduce((s: number, f: Fixture) => s + f.fixturePosition.x, 0) / gf.length;
-    avgPos.y = gf.reduce((s: number, f: Fixture) => s + f.fixturePosition.y, 0) / gf.length;
-  } else {
-    avgPos.x = (node as Fixture).fixturePosition.x;
-    avgPos.y = (node as Fixture).fixturePosition.y;
-  }
+  // Center of the fixture origins as drawn in the current view face.
+  const members = node instanceof FixtureGroup ? node.getAllFixtures() : [node as Fixture];
+  const center = faceCenter(members, canvasView.face, WORLD_WIDTH, WORLD_HEIGHT);
+  if (!center) return;
   if (camera.scale < 1.0) camera.scale = 1.0;
-  centerOn(avgPos.x * WORLD_WIDTH, avgPos.y * WORLD_HEIGHT, editorWidth.value, editorHeight.value);
+  centerOn(center.wx, center.wy, editorWidth.value, editorHeight.value);
 }
 
+/** Fits the camera to all heads as projected in the current view face. */
 function zoomToFit() {
   if (editorWidth.value < 50 || editorHeight.value < 50) return;
-  const points = props.fixtures.map(f => ({
-    wx: f.fixturePosition.x * WORLD_WIDTH,
-    wy: f.fixturePosition.y * WORLD_HEIGHT,
-  }));
+  const points = faceFitPoints(props.fixtures, canvasView.face, WORLD_WIDTH, WORLD_HEIGHT);
   fitAll(points, editorWidth.value, editorHeight.value);
   fixtureCanvas.value?.draw();
 }
+
+// One camera per view face: restore on switch, fit on the first visit.
+useFaceCamera(camera, zoomToFit, () => fixtureCanvas.value?.draw());
 
 defineExpose({ zoomTo, zoomToFit });
 
@@ -169,6 +174,8 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
   worldToViewport,
   viewportToWorld,
   getScale: () => camera.scale,
+  // Handles, hover zones and ghosts follow the face the canvas shows.
+  getFace: () => canvasView.face,
   // Hidden while another interaction owns the pointer.
   isAvailable: () => interaction.value.type === 'idle' && !effectOwnsPointer.value,
   onLayoutChange: () => {
@@ -192,6 +199,8 @@ const { highlights: dropHighlights, onDragOver: onSceneDragOver, onDragLeave: on
     getScale: () => camera.scale,
     worldWidth: WORLD_WIDTH,
     worldHeight: WORLD_HEIGHT,
+    // Drop outlines sit where the current face draws each fixture.
+    getFace: () => canvasView.face,
   });
 
 /** Neutral, low-key handle color — must not compete with the fixture glows. */

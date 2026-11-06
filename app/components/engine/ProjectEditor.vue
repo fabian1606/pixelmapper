@@ -24,6 +24,7 @@ import AddFixtureDialog from '~/components/engine/AddFixtureDialog.vue';
 import CustomFixtureEditorDialog from '~/components/engine/custom-fixture-editor/CustomFixtureEditorDialog.vue';
 import FixtureWorkspace from '~/components/engine/FixtureWorkspace.vue';
 import { useShortcuts } from '~/components/engine/composables/use-shortcuts';
+import { useViewSwitchVisible, viewFaceShortcuts } from '~/components/engine/composables/use-view-switch';
 import ViewportModeSwitcher, { type ViewportMode } from '~/components/design/ViewportModeSwitcher.vue';
 import EffectTimelineHost from '~/components/engine/effect-timeline/EffectTimelineHost.vue';
 import UniverseInspector from '~/components/design/UniverseInspector.vue';
@@ -250,8 +251,11 @@ function handleUpdateFixtureType(newOfl: import('~/utils/ofl/types').OflFixture)
   editFixtureDefinition.value = null
 }
 
+/** Whether the view cube shows (gates the view.* shortcuts). */
+const viewSwitchVisible = useViewSwitchVisible()
+
 useShortcuts([
-  { id: 'edit.undo',          handler: () => history.undo() },
+  { id: 'edit.undo',         handler: () => history.undo() },
   { id: 'edit.redo',          handler: () => history.redo() },
   { id: 'edit.selectAll',     handler: handleSelectAll },
   { id: 'edit.group',         handler: handleGroup },
@@ -260,6 +264,8 @@ useShortcuts([
   { id: 'design.addFixture',  handler: () => { addDialogOpen.value = true } },
   // design.savePreset / design.overwritePreset are bound by PresetsSidebar
   { id: 'edit.save',          handler: () => triggerSaveSnapshot() },
+  // view.* (view cube faces): only in the 2D editor while the cube shows
+  ...viewFaceShortcuts(() => viewportMode.value === '2d' && viewSwitchVisible.value),
 ])
 </script>
 

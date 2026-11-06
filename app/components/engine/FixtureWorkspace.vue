@@ -13,11 +13,20 @@ import { useGlobalContextMenu, type ContextMenuItemOption } from '~/composables/
 import CanvasToolbar from './canvas-tools/CanvasToolbar.vue';
 import { useCanvasEffectActions } from './canvas-tools/use-canvas-effect-actions';
 import { shortcutLabel } from '~/composables/use-shortcut-bindings';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { useViewFaceSync } from './composables/use-view-switch';
+import ViewCube from './canvas-tools/ViewCube.vue';
 import { Trash2, Lightbulb } from 'lucide-vue-next';
 
 const engineStore = useEngineStore();
 const { sceneNodes, selectedIds, flatFixtures } = storeToRefs(engineStore);
 const engine = engineStore.engine;
+
+// View faces: current face (UI state) and the rules that keep it valid
+// (fallback to top, project reset, F1 follow-focus); installed once here.
+const canvasView = useCanvasViewStore();
+const { face: currentFace } = storeToRefs(canvasView);
+const { visible: viewSwitchVisible } = useViewFaceSync();
 
 const { 
   handleGroup, 
@@ -219,6 +228,13 @@ defineExpose({
       @group="handleGroup"
       @ungroup="handleUngroup"
       @contextmenu.prevent="onWorkspaceContextMenu"
+    />
+
+    <!-- View cube (view faces plan, Phase 6): only while a face other than top adds something -->
+    <ViewCube
+      v-if="viewSwitchVisible"
+      :face="currentFace"
+      @select="canvasView.setFace"
     />
 
     <DeleteConfirmDialog

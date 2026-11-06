@@ -7,11 +7,14 @@
  * (`applyEffectGradients`, next to `applyEffectCycles`) whenever effects
  * change or fixtures are rebuilt (moved, re-patched), so baked values
  * follow the rig.
+ *
+ * View faces (plan Phase 5): a gradient's line is drawn in its effect's
+ * face, so head positions are projected onto that face (`top` = x/y).
  */
-import { WORLD_HEIGHT, WORLD_WIDTH } from '~/utils/engine/constants';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { ChannelChaserConfig } from '~/utils/engine/types';
-import { beamWorldPx } from '~/utils/kinds/kind-host';
+import { beamWorld3, fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
+import { project, viewFaceOrDefault, type ViewFace } from '~/utils/views/view-faces';
 import { categoryTypes, interpolateStops, writeStep } from './gradient';
 import type { Effect, StepGradient, Vec2 } from './types';
 
@@ -20,7 +23,7 @@ export interface GradientChannel {
   fixtureId: string | number;
   /** Channel type (`RED`, `DIMMER`, …). */
   type: string;
-  /** Normalized world position of the channel's head (fixture origin without a head). */
+  /** Position of the channel's head on the effect's face (fixture origin without a head; top = world x/y). */
   position: Vec2;
   chaser: ChannelChaserConfig;
 }
@@ -36,6 +39,7 @@ export function gradientChannels(
   fixtures: readonly Fixture[],
   fixtureIds: readonly (string | number)[],
   category: Effect['category'],
+  face: ViewFace = 'top',
 ): GradientChannel[] {
   const types = new Set(categoryTypes(category));
   const ids = new Set(fixtureIds.map(String));
@@ -46,10 +50,14 @@ export function gradientChannels(
     for (const ch of f.channels) {
       if (!types.has(ch.type)) continue;
       const beam = ch.beamId ? beams.get(ch.beamId) : undefined;
-      let position: Vec2 = { x: f.fixturePosition.x, y: f.fixturePosition.y };
-      if (beam) {
-        const p = beamWorldPx(f, beam);
-        position = { x: p.x / WORLD_WIDTH, y: p.y / WORLD_HEIGHT };
+      // Top view of the head's true 3D position (tilt / roll applied), as
+      // the layout packet sends it.
+      const p3 = beam ? beamWorld3(f, beam) : null;
+      let position: Vec2 = p3 ? { x: p3.x, y: p3.y } : { x: f.fixturePosition.x, y: f.fixturePosition.y };
+      if (face !== 'top') {
+        // Other faces: the true 3D head (or origin) projected onto the face.
+        const p = project(face, p3 ?? fixtureOrigin3(f));
+        position = { x: p.u, y: p.v };
       }
       out.push({ fixtureId: f.id, type: ch.type, position, chaser: ch.chaserConfig });
     }
@@ -97,7 +105,7 @@ export function applyEffectGradients(effects: readonly Effect[], fixtures: reado
     for (const g of effect.gradients) {
       const ids = g.fixtureIds.filter(id => members.has(String(id)));
       if (ids.length === 0 || g.stops.length === 0) continue;
-      const channels = gradientChannels(fixtures, ids, effect.category);
+      const channels = gradientChannels(fixtures, ids, effect.category, viewFaceOrDefault(effect.view));
       for (const { channel, value } of bakeGradient(g, channels)) {
         if (writeStep(channel.chaser, g.stepIndex, value)) changed = true;
       }

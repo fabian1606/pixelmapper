@@ -338,6 +338,17 @@ describe('CanvasToolbar (4A)', () => {
     expect(editor.activeTool).toBe('select');
   });
 
+  it('hides the effect tools in a face other than the effect\'s (view faces)', async () => {
+    const { useCanvasViewStore } = await import('~/stores/canvas-view-store');
+    showEffect(createEffect('color', 'motion', ['a']), 'motion');
+    const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
+    expect(wrapper.find('[data-tool]').exists()).toBe(true);
+    // The effect computes in top; the canvas turns to the front face.
+    useCanvasViewStore().setFace('front');
+    await nextTick();
+    expect(wrapper.find('[data-tool]').exists()).toBe(false);
+  });
+
   it('has the fixed TB-A width in every tab', async () => {
     const editor = showEffect(createEffect('color', 'motion', ['a']), 'steps');
     const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });

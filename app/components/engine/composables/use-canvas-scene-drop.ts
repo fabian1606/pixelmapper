@@ -3,6 +3,7 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Point } from './use-camera';
 import { useSceneDragStore } from '~/stores/scene-drag-store';
 import { fixtureCenterWorld, fixtureFootprint } from '~/utils/engine/swap-positions';
+import type { ViewFace } from '~/utils/views/view-faces';
 
 /** Viewport-space outline of one fixture of the highlighted drop group. */
 export interface DropHighlight {
@@ -26,6 +27,8 @@ export interface CanvasSceneDropOptions {
   getScale: () => number;
   worldWidth: number;
   worldHeight: number;
+  /** Face the canvas shows (view faces); omitted → `top` (classic 2D). */
+  getFace?: () => ViewFace;
 }
 
 /**
@@ -64,10 +67,12 @@ export function useCanvasSceneDrop(opts: CanvasSceneDropOptions) {
     const group = drag.dropGroup;
     if (!group) return [];
     const scale = opts.getScale();
+    // Outlines sit where the current face draws each fixture.
+    const face = opts.getFace?.() ?? 'top';
     return group.getAllFixtures().map((f) => {
-      const c = fixtureCenterWorld(f, opts.worldWidth, opts.worldHeight);
+      const c = fixtureCenterWorld(f, opts.worldWidth, opts.worldHeight, face);
       const v = opts.worldToViewport(c.x, c.y);
-      const fp = fixtureFootprint(f);
+      const fp = fixtureFootprint(f, face);
       return { id: f.id, x: v.x, y: v.y, halfW: fp.halfW * scale + 3, halfH: fp.halfH * scale + 3, rotation: fp.rotation };
     });
   });

@@ -15,6 +15,7 @@ import {
   autoPatternRepeat, parseHeadKey, patternGhostLines, patternNumbers, patternOf, patternSpace, setPatternCell,
 } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
+import { viewFaceOrDefault } from '~/utils/views/view-faces';
 import type { PatternGroup } from '~/utils/effects/pattern-units';
 import type { Effect, MotionSegment, PatternRepeat, Vec2 } from '~/utils/effects/types';
 import type { ScreenPoint } from './glyph-geometry';
@@ -48,12 +49,15 @@ export interface PatternCanvasContext {
 
 /** Pattern canvas state and helpers of the overlay. */
 export function usePatternCanvas(ctx: PatternCanvasContext) {
-  /** Effect fixtures with their heads (beam positions). */
-  const patternFx = computed(() => patternFixtures(ctx.fixtures.value));
+  /** Effect fixtures with their heads (beam positions), as the effect's view face sees them. */
+  const patternFx = computed(() => patternFixtures(ctx.fixtures.value, viewFaceOrDefault(ctx.shown.value?.view)));
 
-  /** Effect fixtures in viewport px. */
+  /**
+   * Effect fixtures in viewport px, at their origin as the effect's face
+   * sees it (same projection as the heads; `top` = `fixturePosition`).
+   */
   function screenFixtures(): ScreenFixture[] {
-    return ctx.fixtures.value.map(f => ({ id: f.id, ...ctx.project(f.fixturePosition) }));
+    return patternFx.value.map(f => ({ id: f.id, ...ctx.project(f.fixturePosition) }));
   }
 
   /** The selected pattern's session, when a Reassign runs on it. */

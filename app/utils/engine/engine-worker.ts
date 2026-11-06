@@ -179,6 +179,8 @@ function handleMessage(e: MessageEvent) {
     cameraX?: number; cameraY?: number; cameraScale?: number;
     viewportW?: number; viewportH?: number;
     worldW?: number; worldH?: number;
+    /** View face id (`canvas.set_face`). */
+    faceId?: number;
     marqueeActive?: boolean; marqueeSx?: number; marqueeSy?: number; marqueeEx?: number; marqueeEy?: number;
     ids?: Array<string | number>;
     requestId?: number;
@@ -286,6 +288,12 @@ function handleMessage(e: MessageEvent) {
     case 'canvas.set_world':
       if (canvas && m.worldW !== undefined) {
         canvas.set_world(m.worldW, m.worldH!);
+      }
+      break;
+    case 'canvas.set_face':
+      // View face of the editor canvas (side faces draw a ground line).
+      if (canvas && m.faceId !== undefined) {
+        canvas.set_face(m.faceId);
       }
       break;
     case 'canvas.set_marquee':
