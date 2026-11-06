@@ -264,4 +264,10 @@ export interface Effect {
   texture: TextureLayerState;
   /** Step gradients (at most one per step); baked into the chasers' step values. */
   gradients?: StepGradient[];
+  /**
+   * View face the effect computes in (view faces plan, Phase 5): heads are
+   * projected onto this face, depth is ignored. Set from the canvas view on
+   * creation and never changed afterwards. Missing = top.
+   */
+  view?: import('~/utils/views/view-faces').ViewFace;
 }

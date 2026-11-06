@@ -117,4 +117,9 @@ export interface ModifierInstance {
   distribution: import('@pixelmapper/extension-api').Distribution;
   /** Plugin params by key (defaults from the manifest). */
   params: Record<string, ParamValue>;
+  /**
+   * View face the instance computes in (view faces plan, Phase 5): heads are
+   * projected onto this face before distribution and plugin. Missing = top.
+   */
+  view?: import('~/utils/views/view-faces').ViewFace;
 }
