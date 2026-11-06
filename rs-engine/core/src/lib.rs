@@ -29,7 +29,8 @@ pub mod room;
 /// 3: effects packet 0x17 v2 (spot width, pattern rank count, texture area).
 /// 4: intensity packet 0x18, tempo layers (`align_beat`, `base_beat_time`, `speed_time`, `request_speed`, `speed`).
 /// 5: merge of 3 (effect editor) and 4 (tempo / intensity).
-pub const ENGINE_ABI_VERSION: u32 = 5;
+/// 6: effects packet 0x17 v3 (pattern ranks per head).
+pub const ENGINE_ABI_VERSION: u32 = 6;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]

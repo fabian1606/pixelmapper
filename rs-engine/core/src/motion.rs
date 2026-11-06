@@ -13,8 +13,8 @@
 //     segment (the front enters at the origin and leaves at the target);
 //   rotate / pattern: span = repeat and the envelope is cyclic (one turn,
 //     or one round through the ranks, per repeat). Pattern: s = folded
-//     rank / rank count (ranks resolved and folded by `every` in the host);
-//     fixtures without a rank stay dark.
+//     rank / rank count (ranks resolved and folded in the host, per fixture
+//     or per head); samples without a rank stay dark.
 //
 // `front: spot` (Phase 5): the band value is multiplied by a falloff
 // across the motion with `width` (world units): travel = distance from
@@ -175,6 +175,9 @@ pub struct Segment {
     pub strength: f32,
     /// Spatial measure derived from kind/origin/target/radius/ranks.
     pub distribution: Distribution,
+    /// Pattern ranks per head, by fixture index then head index (−1 = none);
+    /// they win over the fixture rank of `distribution` (units head / space).
+    pub head_ranks: Vec<Vec<i32>>,
 }
 
 impl Segment {
@@ -198,11 +201,24 @@ impl Segment {
         }
     }
 
+    /// Pattern rank of a sample: its head rank, else its fixture rank (−1 = none).
+    pub fn pattern_rank(&self, fixture: usize, head: usize) -> i32 {
+        match self.head_ranks.get(fixture).and_then(|h| h.get(head)) {
+            Some(&r) if r >= 0 => r,
+            _ => self.distribution.fixture_rank(fixture),
+        }
+    }
+
     /// Spatial position `s` of a sample (`None` = not part of the motion:
-    /// a pattern fixture without a rank).
-    pub fn spatial(&self, x: f32, y: f32, fixture: usize, perms: &mut HashMap<usize, Vec<u32>>) -> Option<f32> {
-        if self.kind == MotionKind::Pattern && (self.distribution.fixture_rank(fixture) < 0 || self.distribution.rank_count == 0) {
-            return None;
+    /// a pattern sample without a rank).
+    pub fn spatial(&self, x: f32, y: f32, fixture: usize, head: usize, perms: &mut HashMap<usize, Vec<u32>>) -> Option<f32> {
+        if self.kind == MotionKind::Pattern {
+            let rank = self.pattern_rank(fixture, head);
+            let count = self.distribution.rank_count;
+            if rank < 0 || count == 0 {
+                return None;
+            }
+            return Some(rank as f32 / count as f32);
         }
         Some(self.distribution.sample(x, y, fixture, 0, 1, perms).spatial)
     }
@@ -263,9 +279,9 @@ impl Segment {
     }
 }
 
-/// Mask 0–1 of a sample at motion progress `p`: 1 without segments, else the
-/// clamped sum of the segment values (0 in gaps).
-pub fn mask(segments: &[Segment], p: f32, x: f32, y: f32, fixture: usize, perms: &mut HashMap<usize, Vec<u32>>) -> f32 {
+/// Mask 0–1 of a sample (fixture, head) at motion progress `p`: 1 without
+/// segments, else the clamped sum of the segment values (0 in gaps).
+pub fn mask(segments: &[Segment], p: f32, x: f32, y: f32, fixture: usize, head: usize, perms: &mut HashMap<usize, Vec<u32>>) -> f32 {
     if segments.is_empty() {
         return 1.0;
     }
@@ -274,7 +290,7 @@ pub fn mask(segments: &[Segment], p: f32, x: f32, y: f32, fixture: usize, perms:
         if window(seg.start, seg.end, p).is_none() {
             continue;
         }
-        let Some(s) = seg.spatial(x, y, fixture, perms) else { continue };
+        let Some(s) = seg.spatial(x, y, fixture, head, perms) else { continue };
         let v = seg.value(p, s);
         if v > 0.0 {
             sum += v * seg.spot_falloff(x, y);

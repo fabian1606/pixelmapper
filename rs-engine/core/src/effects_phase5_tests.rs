@@ -2,7 +2,7 @@
 //
 // Spot width, pattern ranks folded by `every`, sparkle, strobe and the
 // texture anchors `front` / `space`, driven through packets 0x14/0x15/0x17
-// (v2) with the builders of `effects_tests.rs`. At 120 BPM beat b = b × 500 ms.
+// (v3) with the builders of `effects_tests.rs`. At 120 BPM beat b = b × 500 ms.
 
 use super::*;
 use crate::texture::{sparkle, strobe, TEXTURE_PARAM_COUNT};
@@ -119,6 +119,36 @@ fn pattern_one_by_one_steps_through_the_ranks() {
         let lit: Vec<usize> = (0..4).filter(|&i| v[i] > 0.0).collect();
         assert_eq!(lit, vec![3 - r], "beat {}", r as f32 + 0.5);
     }
+}
+
+#[test]
+fn pattern_head_ranks_win_over_the_fixture_rank() {
+    // Fixture 0: four heads (DMX 0–3) ranked 0,1,0,1 per head; fixture 1:
+    // one head (DMX 4) ranked 0 as a whole fixture.
+    let mut w = W::default();
+    w.f32(12.0).u16(2);
+    w.u16(0).u32(1000).u16(4);
+    for h in 0..4u16 {
+        w.u16(h).u8(13).f32(0.1 + h as f32 * 0.1).f32(0.5).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(h);
+    }
+    w.u16(1).u32(1001).u16(1);
+    w.u16(4).u8(13).f32(0.9).f32(0.5).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(0);
+    let mut e = EffectEngine::new();
+    assert_eq!(e.dispatch_bin(0x14, &w.0), 2);
+    let c = fixed(200.0);
+    let entries: Vec<(u16, &Chaser)> = (0..5).map(|i| (i as u16, &c)).collect();
+    e.dispatch_bin(0x15, &channels(&entries));
+    let seg = Seg {
+        kind: 3,
+        env: [0.0, 0.5, 0.0, 0.5],
+        rank_count: 2,
+        ranks: vec![(1, 0)],
+        head_ranks: vec![(0, 0, 0), (0, 1, 1), (0, 2, 0), (0, 3, 1)],
+        ..travel()
+    };
+    assert_eq!(e.dispatch_bin(0x17, &effects(&[fx(vec![seg])])), 1);
+    assert_eq!(frame(&mut e, 1.0, 5), vec![200.0, 0.0, 200.0, 0.0, 200.0]);
+    assert_eq!(frame(&mut e, 3.0, 5), vec![0.0, 200.0, 0.0, 200.0, 0.0]);
 }
 
 // ── Sparkle ──────────────────────────────────────

@@ -34,7 +34,6 @@ import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import { useActiveEffect } from '~/composables/effects/use-active-effect';
 import { useBakedEffectEdit } from '~/composables/effects/use-baked-effect-edit';
 import { updateSegment, updateTexture } from '~/utils/effects/effect-edits';
-import { reassignNumbers } from '~/utils/effects/editor-state';
 import {
   addGradientStop,
   deleteGradientStop,
@@ -44,7 +43,7 @@ import {
   moveGradientStop,
   setStepGradient,
 } from '~/utils/effects/gradient';
-import { patternNumbers, setPatternLine } from '~/utils/effects/pattern';
+import { patternOf, setPatternLine } from '~/utils/effects/pattern';
 import type { Effect, MotionSegment, Vec2 } from '~/utils/effects/types';
 import { TIMELINE_RIGHT_PX } from '~/components/engine/effect-timeline/timeline-geometry';
 import { overlayCapturesPointer, showsGradientOverlay, showsMotionGlyphs, showsTextureAreas } from './canvas-gating';
@@ -62,10 +61,11 @@ import { isEditableTarget, isMotionGestureTool } from './overlay-input';
 import { isAdditiveModifier } from '~/utils/engine/selection-logic';
 import { rigBounds, widthDragPatch, widthHandleFor, WIDTH_HANDLE_TOOLTIP, type WidthHandleView } from './spot-width';
 import { gradientOverlayView, gradientStepIndex, lineParam } from './gradient-overlay';
-import { nearestFixture, numberBadges, REASSIGN_HINT, type NumberBadge, type ScreenFixture } from './pattern-overlay';
 import { areaDragLabel, areaDragPatch, areaView, textureArea, type AreaRole, type AreaView } from './area-overlay';
 import { useEffectPanelActions } from '~/components/engine/effect-panel/use-effect-panel-actions';
 import { usePatternGroups } from './use-pattern-groups';
+import { usePatternCanvas } from './use-pattern-canvas';
+import PatternCanvasExtras from './PatternCanvasExtras.vue';
 import GradientGlyph from './GradientGlyph.vue';
 import AreaGlyph from './AreaGlyph.vue';
 
@@ -241,23 +241,20 @@ const selectedPattern = computed<MotionSegment | null>(() => {
   return glyphsVisible.value && seg?.kind === 'pattern' ? seg : null;
 });
 
-/** Effect fixtures in viewport px. */
-function screenFixtures(): ScreenFixture[] {
-  return active.fixtures.value.map(f => ({ id: f.id, ...project(f.fixturePosition) }));
-}
-
-/** Number badges: the selected pattern's numbers, or the Reassign session's (yellow). */
-const badges = computed<{ items: NumberBadge[]; session: boolean }>(() => {
-  trackCamera();
-  const seg = selectedPattern.value;
-  const effect = shown.value;
-  if (!seg || !effect) return { items: [], session: false };
-  const fixtures = screenFixtures();
-  if (reassign.value?.segmentId === seg.id) return { items: numberBadges(reassignNumbers(state.value), fixtures, null), session: true };
-  const numbers = patternNumbers(effect, seg, active.fixtures.value, patternGroups.value);
-  const line = seg.pattern?.line ? { start: project(seg.pattern.line.from), end: project(seg.pattern.line.to) } : null;
-  return { items: numberBadges(numbers, fixtures, line), session: false };
+/** Pattern units on the canvas: numbers, ghost lines, space grid, Reassign hits, auto repeat. */
+const pattern = usePatternCanvas({
+  shown,
+  selectedPattern,
+  fixtures: active.fixtures,
+  groups: patternGroups,
+  state,
+  project,
+  pxPerUnit,
+  viewport: () => ({ width: props.editorWidth, height: props.editorHeight }),
+  trackCamera,
+  hitTestFixture: props.hitTestFixture,
 });
+const { badges, ghosts: patternGhosts, grid: patternGrid, reassignHint, hint: repeatHint } = pattern;
 
 /** Rule 5: a click on a glyph selects its segment. */
 function onGlyphDown(e: MouseEvent, id: string) {
@@ -352,7 +349,8 @@ function onAreaBodyDown(e: MouseEvent, id: string) {
 interface HandleDrag {
   type: 'handle';
   id: string;
-  role: HandleRole | 'width';
+  /** `width` = spot width (FR-C), `cell` = space cell size (SH-A). */
+  role: HandleRole | 'width' | 'cell';
 }
 
 /** A running gradient line-end or stop drag. */
@@ -414,7 +412,7 @@ function startDrag(e: MouseEvent, d: Drag): void {
 }
 
 /** Starts dragging a handle of the selected segment. */
-function onHandleDown(e: MouseEvent, id: string, role: HandleRole | 'width') {
+function onHandleDown(e: MouseEvent, id: string, role: HandleRole | 'width' | 'cell') {
   startDrag(e, { type: 'handle', id, role });
 }
 
@@ -478,8 +476,16 @@ function onWindowMove(e: MouseEvent) {
       // Rule 10: the dragged value is shown live, one undo step on release.
       const seg = active.effect.value?.motion.items.find(s => s.id === d.id);
       if (!seg) return;
-      const patch = d.role === 'width' ? widthDragPatch(seg, world, rig.value) : handleDragPatch(seg, d.role, world);
-      preview(effect => updateSegment(effect, d.id, patch));
+      const effect0 = active.effect.value!;
+      const patch = d.role === 'width'
+        ? widthDragPatch(seg, world, rig.value)
+        : d.role === 'cell' ? pattern.cellPatch(effect0, seg, world) : handleDragPatch(seg, d.role, world);
+      // A moved pattern line end re-detects "inside one fixture" live (S-A).
+      const lineEnd = d.role === 'lineFrom' || d.role === 'lineTo';
+      preview((effect) => {
+        const next = updateSegment(effect, d.id, patch);
+        return lineEnd ? pattern.withAutoRepeat(next, d.id).effect : next;
+      });
       return;
     }
     case 'area': {
@@ -516,9 +522,11 @@ function onWindowUp() {
   endDrag();
   if (!d) return;
   switch (d.type) {
-    case 'handle':
-      commitPreview(d.role === 'width' ? 'Change Spot Width' : handleDragLabel(d.role));
+    case 'handle': {
+      if (d.role === 'lineFrom' || d.role === 'lineTo') flashRepeatChange(d.id);
+      commitPreview(d.role === 'width' ? 'Change Spot Width' : d.role === 'cell' ? 'Change Cell Size' : handleDragLabel(d.role));
       return;
+    }
     case 'area':
       commitPreview(areaDragLabel(d.role));
       return;
@@ -529,6 +537,17 @@ function onWindowUp() {
     case 'gesture':
       finishGesture(d);
   }
+}
+
+/** Hint when a line drag switched the repeat (model before vs. drag preview). */
+function flashRepeatChange(id: string) {
+  const before = active.effect.value?.motion.items.find(s => s.id === id);
+  const after = previewed.value?.motion.items.find(s => s.id === id);
+  if (!before || !after || before.kind !== 'pattern') return;
+  const a = patternOf(before);
+  const b = patternOf(after);
+  if (a.unit === b.unit && (a.repeat ?? 'rig') === (b.repeat ?? 'rig')) return;
+  pattern.flashRepeat(b.repeat ?? 'rig');
 }
 
 /** Finishes a drawing gesture by its tool. */
@@ -553,13 +572,18 @@ function createFromGesture(d: GestureDrag) {
   if (!segmentFromGesture(gesture)) return;
   const points = fixturePoints();
   let createdId: string | null = null;
+  let switched: 'rig' | 'container' | null = null;
   active.update((effect) => {
     const res = applyMotionGesture(effect, gesture, points);
     if (!res) return effect;
     createdId = res.id;
-    return res.effect;
+    // A pattern line inside one fixture orders the heads of each fixture (S-A).
+    const auto = pattern.withAutoRepeat(res.effect, res.id);
+    switched = auto.switched;
+    return auto.effect;
   }, LABELS[tool]);
   if (createdId) editor.elementCreated('motion', createdId);
+  pattern.flashRepeat(switched);
 }
 
 /** Undo labels of the creation gestures. */
@@ -594,24 +618,21 @@ function finishReassignGesture(d: GestureDrag) {
     const from = clampToWorld(d.start);
     const to = clampToWorld(d.end);
     editor.cancelReassign();
+    let switched: 'rig' | 'container' | null = null;
     active.update((effect) => {
       const seg = effect.motion.items.find(s => s.id === session.segmentId);
-      return seg ? updateSegment(effect, seg.id, { pattern: setPatternLine(seg, from, to).pattern, origin: from, target: to }) : effect;
+      if (!seg) return effect;
+      const next = updateSegment(effect, seg.id, { pattern: setPatternLine(seg, from, to).pattern, origin: from, target: to });
+      const auto = pattern.withAutoRepeat(next, seg.id);
+      switched = auto.switched;
+      return auto.effect;
     }, 'Reassign Order');
+    pattern.flashRepeat(switched);
     return;
   }
-  const id = fixtureAt(d.startPx);
-  if (id !== null) editor.assignRank(id, d.shift);
-}
-
-/** Effect fixture under a viewport point (canvas hit test, else the nearest fixture). */
-function fixtureAt(p: { x: number; y: number }): string | number | null {
-  const ids = new Set(active.fixtures.value.map(f => String(f.id)));
-  const hit = props.hitTestFixture?.(p.x, p.y);
-  if (hit !== undefined && hit !== null && ids.has(String(hit))) {
-    return active.fixtures.value.find(f => String(f.id) === String(hit))!.id;
-  }
-  return nearestFixture(screenFixtures(), p)?.id ?? null;
+  // The unit decides what a click numbers: a head (head unit) or a fixture.
+  const key = pattern.reassignKeyAt(d.startPx);
+  if (key !== null) editor.assignRank(key, d.shift);
 }
 
 /** Provisional arrow (Arrow tool) or line (Pattern, Gradient, Reassign) while a gesture is dragged. */
@@ -700,7 +721,7 @@ onBeforeUnmount(() => {
     @mousedown="onLayerDown"
   >
     <svg
-      v-if="glyphs.length > 0 || draft || gradientView || areas.length > 0 || badges.items.length > 0"
+      v-if="glyphs.length > 0 || draft || gradientView || areas.length > 0 || badges.items.length > 0 || patternGrid || patternGhosts.length > 0"
       class="absolute inset-0 pointer-events-none"
       :width="editorWidth"
       :height="editorHeight"
@@ -813,10 +834,24 @@ onBeforeUnmount(() => {
         </template>
       </g>
 
-      <!-- Pattern numbers (N-A) / Reassign numbers (yellow) -->
+      <!-- Selected pattern: space grid, line copies per container, cell handle (S-A, SH-A) -->
+      <PatternCanvasExtras
+        v-if="patternGrid || patternGhosts.length > 0"
+        :grid="patternGrid"
+        :ghosts="patternGhosts"
+        @cell-down="ev => selectedPattern && onHandleDown(ev, selectedPattern.id, 'cell')"
+      />
+
+      <!-- Pattern numbers (N-A): badges per fixture, digits on heads; Reassign numbers (yellow) -->
       <g v-for="b in badges.items" :key="b.id" :data-pattern-number="b.id" :data-reassign="badges.session || undefined" pointer-events="none">
-        <circle :cx="b.x" :cy="b.y" r="9" :fill="badges.session ? '#2a2412' : '#202024'" :stroke="badges.session ? AMBER : '#3a3a42'" />
-        <text :x="b.x" :y="b.y + 3.5" text-anchor="middle" font-size="10" font-family="ui-sans-serif, system-ui" :fill="badges.session ? AMBER : '#a1a1aa'">{{ b.n }}</text>
+        <template v-if="b.head">
+          <circle :cx="b.x" :cy="b.y" r="5.5" :fill="badges.session ? '#2a2412' : '#202024'" fill-opacity="0.85" />
+          <text :x="b.x" :y="b.y + 2.5" text-anchor="middle" font-size="7.5" font-family="ui-sans-serif, system-ui" :fill="badges.session ? AMBER : '#d4d4d8'">{{ b.n }}</text>
+        </template>
+        <template v-else>
+          <circle :cx="b.x" :cy="b.y" r="9" :fill="badges.session ? '#2a2412' : '#202024'" :stroke="badges.session ? AMBER : '#3a3a42'" />
+          <text :x="b.x" :y="b.y + 3.5" text-anchor="middle" font-size="10" font-family="ui-sans-serif, system-ui" :fill="badges.session ? AMBER : '#a1a1aa'">{{ b.n }}</text>
+        </template>
       </g>
 
       <!-- Line being drawn: Arrow (solid arrow), Pattern / Reassign (dashed arrow), Gradient (line with round ends) -->
@@ -832,14 +867,14 @@ onBeforeUnmount(() => {
       </g>
     </svg>
 
-    <!-- Reassign session hint (R1), centered under the toolbar -->
+    <!-- Reassign session hint (R1) or a repeat switch (S-A), centered under the toolbar -->
     <div
-      v-if="reassign && glyphsVisible"
+      v-if="(reassign || repeatHint) && glyphsVisible"
       data-reassign-hint
       class="absolute left-1/2 -translate-x-1/2 pointer-events-none whitespace-nowrap rounded-full border border-border bg-background/90 px-3 py-1 text-xs text-foreground shadow-sm"
       :style="{ top: `${HINT_TOP_PX}px` }"
     >
-      {{ REASSIGN_HINT }}
+      {{ reassign ? reassignHint : repeatHint }}
     </div>
   </div>
 </template>

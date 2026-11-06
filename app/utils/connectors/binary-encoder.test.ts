@@ -153,7 +153,7 @@ describe('buildEffectsBin', () => {
     expect(bytes.length).toBe(3 + 47 + types.length + 2 + 63 + 186);
 
     const r = new Reader(bytes);
-    expect([r.u8(), r.u16()]).toEqual([2, 1]);
+    expect([r.u8(), r.u16()]).toEqual([3, 1]);
     expect(r.u32()).toBe(fixtureIdHash('fx-1'));
     expect(r.u8()).toBe(1);
     expect(r.u8()).toBe(13);
@@ -173,7 +173,7 @@ describe('buildEffectsBin', () => {
     expect(r.f32()).toBe(0); // no spot width
     expect([r.f32(), r.f32(), r.f32(), r.f32(), r.u16(), r.u8()]).toEqual([1, 2, 3, 4, 3, 2]);
     expect(r.f32()).toBeCloseTo(0.7);
-    expect([r.u8(), r.u8(), r.u16(), r.u16()]).toEqual([0, 1, 0, 0]); // drawn order, every 1, no ranks
+    expect([r.u8(), r.u8(), r.u16(), r.u16()]).toEqual([0, 1, 0, 0]); // drawn order, fold 1, no ranks
     // Texture.
     expect(r.u16()).toBe(1);
     expect([r.f32(), r.f32(), r.u8(), r.u8()]).toEqual([0.25, 0.75, 0, 0]);

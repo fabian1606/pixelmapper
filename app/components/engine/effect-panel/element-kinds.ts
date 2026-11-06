@@ -5,8 +5,9 @@
  * thing.
  */
 import type { Component } from 'vue';
-import { CircleDashed, Grid3x3, MoveRight, RotateCw, Sparkle, Waves, Zap } from 'lucide-vue-next';
-import type { Easing, MotionKind, PatternEvery, PatternOrder, TextureKind } from '~/utils/effects/types';
+import { Boxes, CircleDashed, CircleDot, Columns4, Grid2x2, Grid3x3, MoveRight, RotateCw, Sparkle, Waves, Zap } from 'lucide-vue-next';
+import type { Easing, MotionKind, PatternFold, PatternOrder, PatternRepeat, PatternShape, PatternUnit, TextureKind } from '~/utils/effects/types';
+import { FOLD_PICTOGRAMS, SHAPE_PICTOGRAMS } from './pattern-pictograms';
 
 /** Motion kinds offered in the panel. */
 export const MOTION_KINDS: { value: MotionKind; label: string; icon: Component }[] = [
@@ -33,19 +34,54 @@ export const TEXTURE_KINDS: Record<TextureKind, { label: string; icon: Component
   strobe: { label: 'Strobe', icon: Zap },
 };
 
-/** Fold of a pattern (ORDER group, approved UX PT-A). */
-export const PATTERN_EVERY: { value: PatternEvery; label: string }[] = [
-  { value: 1, label: 'One by one' },
-  { value: 2, label: 'Every 2nd' },
-  { value: 3, label: 'Every 3rd' },
-  { value: 4, label: 'Every 4th' },
+/** One "Step by" choice: a unit with its repeat (approved UX U-A). */
+export interface PatternStepOption {
+  value: string;
+  label: string;
+  icon: Component;
+  unit: PatternUnit;
+  repeat: PatternRepeat;
+}
+
+/** "Step by" options of the ORDER group, each repeat right below its unit. */
+export const PATTERN_STEPS: PatternStepOption[] = [
+  { value: 'group', label: 'Groups', icon: Boxes, unit: 'group', repeat: 'rig' },
+  { value: 'fixture', label: 'Fixtures', icon: CircleDot, unit: 'fixture', repeat: 'rig' },
+  { value: 'fixture-each', label: 'Fixtures · each group', icon: CircleDot, unit: 'fixture', repeat: 'container' },
+  { value: 'head', label: 'Heads', icon: Columns4, unit: 'head', repeat: 'rig' },
+  { value: 'head-each', label: 'Heads · each fixture', icon: Columns4, unit: 'head', repeat: 'container' },
+  { value: 'space', label: 'Space', icon: Grid2x2, unit: 'space', repeat: 'rig' },
+];
+
+/** "Step by" value of a unit and repeat. */
+export function patternStepValue(unit: PatternUnit, repeat: PatternRepeat | undefined): string {
+  const each = repeat === 'container' && (unit === 'fixture' || unit === 'head');
+  return each ? `${unit}-each` : unit;
+}
+
+/** Fold of a pattern (approved UX F-A): pictogram + label. */
+export const PATTERN_FOLDS: { value: PatternFold; label: string; icon: Component }[] = [
+  { value: 1, label: 'One by one', icon: FOLD_PICTOGRAMS[1]! },
+  { value: 2, label: 'Every 2nd', icon: FOLD_PICTOGRAMS[2]! },
+  { value: 3, label: 'Every 3rd', icon: FOLD_PICTOGRAMS[3]! },
+  { value: 4, label: 'Every 4th', icon: FOLD_PICTOGRAMS[4]! },
+  { value: 'pairs', label: 'Pairs', icon: FOLD_PICTOGRAMS.pairs! },
+  { value: 'halves', label: 'Halves', icon: FOLD_PICTOGRAMS.halves! },
+];
+
+/** Cell shapes of the space unit (approved UX SH-A). */
+export const PATTERN_SHAPE_OPTIONS: { value: PatternShape; label: string; icon: Component }[] = [
+  { value: 'stripes', label: 'Stripes', icon: SHAPE_PICTOGRAMS.stripes },
+  { value: 'checker', label: 'Checker', icon: SHAPE_PICTOGRAMS.checker },
+  { value: 'rings', label: 'Rings', icon: SHAPE_PICTOGRAMS.rings },
+  { value: 'diamonds', label: 'Diamonds', icon: SHAPE_PICTOGRAMS.diamonds },
+  { value: 'sectors', label: 'Sectors', icon: SHAPE_PICTOGRAMS.sectors },
 ];
 
 /** Order source of a pattern (under "More"; choosing Random again reshuffles). */
 export const PATTERN_ORDERS: { value: PatternOrder; label: string }[] = [
   { value: 'drawn', label: 'Drawn' },
   { value: 'patch', label: 'Patch order' },
-  { value: 'groups', label: 'Groups' },
   { value: 'random', label: 'Random' },
 ];
 

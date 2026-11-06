@@ -21,7 +21,9 @@ pub const MODIFIERS_BIN_VERSION: u8 = 2;
 /// Legacy version byte (direction block); still parsed and mapped.
 pub const MODIFIERS_BIN_VERSION_V1: u8 = 1;
 /// Version byte of the effects packet (0x17).
-pub const EFFECTS_BIN_VERSION: u8 = 2;
+pub const EFFECTS_BIN_VERSION: u8 = 3;
+/// Pattern rank entry head of packet 0x17 v3: the rank applies to every head.
+pub const ALL_HEADS: u16 = 0xFFFF;
 
 // ── Cursor ───────────────────────────────────────
 
@@ -252,7 +254,7 @@ pub fn parse_intensity_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Modifiers (0x16) ─────────────────────────────
 
 /// Parses modifier instances:
-/// `u8 version(2); u16 count; { u32 key; u16 plugin; u8 signature;
+/// `u8 version(3); u16 count; { u32 key; u16 plugin; u8 signature;
 /// u8 output; u8 blend; f32 strength; speed; distribution; u8 nTypes;
 /// u8[] types; u16 maskBytes (0 = all); u8[] mask; u16 nParams; f32[] params }`
 /// with `distribution = u8 scope; u8 mode; f32 originX, originY, endX, endY;
@@ -307,17 +309,18 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Effects (0x17) ───────────────────────────────
 
 /// Parses effects (motion + texture layers of the effect editor):
-/// `u8 version(2); u16 count; { u32 key; u8 nTypes; u8[] types;
+/// `u8 version(3); u16 count; { u32 key; u8 nTypes; u8[] types;
 /// u16 maskBytes; u8[] mask; timing motion; timing texture;
 /// u16 nSegments; segment[]; u16 nTextures; texture[] }` with
 /// `timing = speed; u8 playback; f32 cycle`,
 /// `segment = f32 start, end; u8 kind; u8 front; f32 originX, originY,
 /// targetX, targetY, radius, width; f32 attack, hold, release, gap;
-/// u16 repeat; u8 easing; f32 strength; u8 order; u8 every; u16 rankCount;
-/// u16 rankEntries; { u16 fixtureIndex; u16 rank }` (ranks already folded
-/// by `every` in the host) and `texture = f32 start, end; u8 kind;
+/// u16 repeat; u8 easing; f32 strength; u8 order; u8 fold; u16 rankCount;
+/// u16 rankEntries; { u16 fixtureIndex; u16 head; u16 rank }` (ranks
+/// already resolved and folded in the host; head 0xFFFF = every head of
+/// the fixture) and `texture = f32 start, end; u8 kind;
 /// u8 anchor; f32 areaX, areaY, areaW, areaH; f32[32] strength LUT;
-/// f32[8] params`. Only version 2 is accepted. See
+/// f32[8] params`. Only version 3 is accepted. See
 /// architecture/binary-protocol.md.
 pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn segment(c: &mut Cursor) -> Option<Segment> {
@@ -332,23 +335,36 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         let envelope = Envelope { attack: c.f32()?, hold: c.f32()?, release: c.f32()?, gap: c.f32()?, repeat: (c.u16()? as u32).max(1) };
         let easing = Easing::from_id(c.u8()?);
         let strength = c.f32()?.clamp(0.0, 1.0);
-        // Pattern: order kind and `every` are informational (the host folds
-        // the ranks); s = rank / rankCount.
+        // Pattern: order kind and fold are informational (the host resolves
+        // and folds the ranks); s = rank / rankCount.
         let _order = c.u8()?;
-        let _every = c.u8()?;
+        let _fold = c.u8()?;
         let rank_count = c.u16()? as u32;
         let entries = c.u16()? as usize;
         let mut ranks: Vec<i32> = Vec::new();
+        let mut head_ranks: Vec<Vec<i32>> = Vec::new();
         for _ in 0..entries {
             let index = c.u16()? as usize;
+            let head = c.u16()?;
             let rank = c.u16()? as i32;
-            if ranks.len() <= index {
-                ranks.resize(index + 1, -1);
+            if head == ALL_HEADS {
+                if ranks.len() <= index {
+                    ranks.resize(index + 1, -1);
+                }
+                ranks[index] = rank;
+            } else {
+                if head_ranks.len() <= index {
+                    head_ranks.resize(index + 1, Vec::new());
+                }
+                let heads = &mut head_ranks[index];
+                if heads.len() <= head as usize {
+                    heads.resize(head as usize + 1, -1);
+                }
+                heads[head as usize] = rank;
             }
-            ranks[index] = rank;
         }
         let distribution = Segment::distribution_for(kind, origin, target, radius, ranks, rank_count);
-        Some(Segment { start, end, kind, front, origin, target, radius, width, envelope, easing, strength, distribution })
+        Some(Segment { start, end, kind, front, origin, target, radius, width, envelope, easing, strength, distribution, head_ranks })
     }
     fn texture(c: &mut Cursor, key: u32) -> Option<Texture> {
         let start = c.f32()?;
