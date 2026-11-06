@@ -20,6 +20,7 @@
 import type { Easing, MotionSegment, Vec2 } from '~/utils/effects/types';
 import { setPatternLine } from '~/utils/effects/pattern';
 import { clampToWorld, MIN_EXPAND_RADIUS, ROTATE_DIRECTION_LENGTH } from './motion-gestures';
+import type { ViewFace } from '~/utils/views/view-faces';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -244,8 +245,8 @@ export function handlesFor(glyph: Glyph): HandleView[] {
  * (normalized world). Points are clamped into the world; a rotate keeps its
  * start direction when its center moves; a radius has a minimum.
  */
-export function handleDragPatch(seg: MotionSegment, role: HandleRole, p: Vec2): Partial<MotionSegment> {
-  const point = clampToWorld(p);
+export function handleDragPatch(seg: MotionSegment, role: HandleRole, p: Vec2, face: ViewFace = 'top'): Partial<MotionSegment> {
+  const point = clampToWorld(p, face);
   switch (role) {
     case 'origin':
       if (seg.kind === 'rotate' && seg.target) {

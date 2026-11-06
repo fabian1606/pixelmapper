@@ -31,10 +31,14 @@ import { NOISE_PRESETS, matchNoisePreset } from './noise-presets';
 import { spanLabels } from './span-labels';
 import { TEXTURE_FADERS, anchorOptions, moreDiffers, paramValue, strobeRate, strobeRateLabel, strobeRateOptions, strobeRateUnit } from './texture-options';
 import { useEffectPanelActions } from './use-effect-panel-actions';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { fixtureFacePoint, viewFaceOrDefault } from '~/utils/views/view-faces';
 
 const emit = defineEmits<{ 'dropdown-open-change': [boolean] }>();
 
 const { active, editor, selectedId, addNoise, deleteSelected, setTiming, scrub } = useEffectPanelActions();
+/** Canvas face (fallback for an effect without its own face). */
+const canvasView = useCanvasViewStore();
 
 const texture = computed(() => active.effect.value?.texture ?? null);
 const items = computed(() => texture.value?.items ?? []);
@@ -107,7 +111,10 @@ function setAnchor(anchor: TextureAnchor) {
   const t = current.value;
   if (!t || t.anchor === anchor) return;
   // "In an area" starts on the right half of the rig, not the whole stage.
-  const area = areaOverFixtures(active.fixtures.value.map(f => f.fixturePosition));
+  // In the effect's face (the area lives in that projection).
+  const e = active.effect.value;
+  const face = e ? viewFaceOrDefault(e.view) : canvasView.face;
+  const area = areaOverFixtures(active.fixtures.value.map(f => fixtureFacePoint(f, face)));
   active.update(e => setTextureAnchor(e, t.id, anchor, area), 'Change Anchor');
 }
 

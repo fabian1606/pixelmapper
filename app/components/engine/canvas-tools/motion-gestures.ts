@@ -18,6 +18,7 @@ import { createMotionSegment } from '~/utils/effects/defaults';
 import { addMotionSegment, type AddResult } from '~/utils/effects/effect-edits';
 import { setPatternLine } from '~/utils/effects/pattern';
 import type { Effect, MotionSegment, Vec2 } from '~/utils/effects/types';
+import { isHorizontalFace, type ViewFace } from '~/utils/views/view-faces';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -42,6 +43,8 @@ export const ROTATE_DIRECTION_LENGTH = 0.1;
 /** A finished canvas gesture of a motion tool. */
 export interface MotionGesture {
   tool: MotionGestureTool;
+  /** View face the gesture is drawn in (clamping bounds); default top. */
+  face?: ViewFace;
   /** Pointer-down position (normalized world). */
   start: Vec2;
   /** Pointer-up position (normalized world). */
@@ -57,9 +60,15 @@ export interface MotionGesture {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-/** Clamps a point into the world (0–1 on both axes). */
-export function clampToWorld(p: Vec2): Vec2 {
-  return { x: Math.min(1, Math.max(0, p.x)), y: Math.min(1, Math.max(0, p.y)) };
+/**
+ * Clamps a point into the world of a view face: 0–1 on both axes in top /
+ * bottom; in the side faces 0–1 horizontally and from the floor (v = 0)
+ * upward without limit (height is unbounded, up = negative v).
+ */
+export function clampToWorld(p: Vec2, face: ViewFace = 'top'): Vec2 {
+  const x = Math.min(1, Math.max(0, p.x));
+  if (!isHorizontalFace(face)) return { x, y: Math.min(0, p.y) };
+  return { x, y: Math.min(1, Math.max(0, p.y)) };
 }
 
 /**
@@ -102,11 +111,11 @@ export function maxVisibleRadiusPx(center: { x: number; y: number }, visible: Vi
  * `fixturePoints` are the normalized positions of the effect's fixtures.
  */
 export function segmentFromGesture(gesture: MotionGesture, fixturePoints: readonly Vec2[] = []): MotionSegment | null {
-  const start = clampToWorld(gesture.start);
+  const start = clampToWorld(gesture.start, gesture.face);
   switch (gesture.tool) {
     case 'arrow':
       if (gesture.dragPx < MIN_ARROW_PX) return null;
-      return createMotionSegment('travel', { origin: start, target: clampToWorld(gesture.end) });
+      return createMotionSegment('travel', { origin: start, target: clampToWorld(gesture.end, gesture.face) });
     case 'point':
       return createMotionSegment('expand', { origin: start, radius: expandRadiusFor(start, fixturePoints, gesture.maxRadius) });
     case 'rotate':
@@ -116,7 +125,7 @@ export function segmentFromGesture(gesture: MotionGesture, fixturePoints: readon
       });
     case 'pattern': {
       if (gesture.dragPx < MIN_ARROW_PX) return null;
-      const end = clampToWorld(gesture.end);
+      const end = clampToWorld(gesture.end, gesture.face);
       return setPatternLine(createMotionSegment('pattern', { origin: start, target: end }), start, end);
     }
   }

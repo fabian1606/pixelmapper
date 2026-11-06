@@ -27,6 +27,7 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 import {
   axisAngleMat3,
   fixtureMat3,
+  fixtureOrigin3,
   mat3ToAngles,
   mulMat3,
   type FixtureAngles,
@@ -125,6 +126,13 @@ export function unprojectDelta(face: ViewFace, du: number, dv: number): Vec3 {
     y: du * a.U.y + dv * a.V.y,
     z: du * a.U.z + dv * a.V.z,
   };
+}
+
+/** A fixture's origin projected onto a face (normalized canvas u/v as x/y). */
+export function fixtureFacePoint(f: Pick<Fixture, 'fixturePosition' | 'positionZ'>, face: ViewFace): Vec2 {
+  if (face === 'top') return { x: f.fixturePosition.x, y: f.fixturePosition.y };
+  const p = project(face, fixtureOrigin3(f));
+  return { x: p.u, y: p.v };
 }
 
 /** True for faces that look along the height axis (yaw is a screen rotation there). */

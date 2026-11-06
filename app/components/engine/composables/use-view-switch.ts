@@ -86,10 +86,12 @@ export function useViewFaceSync(): { visible: ComputedRef<boolean> } {
   // Another project: forget the face and the per-face cameras.
   watch(currentProjectId, () => view.reset());
 
-  // F1: the focused effect (timeline group, else the active tab's effect).
-  // Only a change of focus switches, so the user can still look at other
-  // faces while an effect stays focused (its overlays hide there).
-  const focusedItem = computed(() => active.focused.value ?? active.effect.value);
+  // F1: an effect focused in the timeline (an element of it selected). Only
+  // an explicit focus switches: the selection alone finds effects of the
+  // current face only, so building a new effect in a side face is never
+  // pulled back to top. Only a change of focus switches, so the user can
+  // still look at other faces while an effect stays focused (overlays hide).
+  const focusedItem = computed(() => active.focused.value);
   watch(() => focusedItem.value?.id ?? null, (id) => {
     if (id === null) return;
     const next = faceToFollow(focusedItem.value, view.face);

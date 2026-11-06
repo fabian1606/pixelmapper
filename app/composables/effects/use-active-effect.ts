@@ -130,7 +130,8 @@ export function useActiveEffect(): ActiveEffect {
     if (!cat) return null;
     const f = focused.value;
     if (f && f.layer === layer) return f;
-    const found = findEffectForSelection(effects.value, cat, layer, fixtureIds.value).effect;
+    // Only an effect of the current canvas face is the one a layer edits.
+    const found = findEffectForSelection(effects.value, cat, layer, fixtureIds.value, useCanvasViewStore().face).effect;
     return found ? withPreview(found) : null;
   }
 

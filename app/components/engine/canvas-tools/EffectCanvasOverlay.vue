@@ -74,6 +74,8 @@ import { moveLinePatch } from './pattern-canvas';
 import GradientGlyph from './GradientGlyph.vue';
 import AreaGlyph from './AreaGlyph.vue';
 import { useEffectFaceMatch } from '~/components/engine/composables/use-view-switch';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { fixtureFacePoint } from '~/utils/views/view-faces';
 
 const props = defineProps<{
   editorWidth: number;
@@ -134,6 +136,8 @@ const rootEl = ref<HTMLElement | null>(null);
  * (`v-show`), so it takes no presses and `isOnScreen()` mutes its keys.
  */
 const faceMatches = useEffectFaceMatch();
+/** Current canvas face (gesture bounds, fixture positions). */
+const canvasView = useCanvasViewStore();
 /** This layer takes every press (Motion / Texture tab, armed Gradient tool). */
 const ownsPointer = computed(() => faceMatches.value && overlayCapturesPointer(state.value));
 /** Glyphs show in the Motion tab only (rule 5). */
@@ -236,7 +240,8 @@ function cancelPreview() {
 
 /** Normalized positions of the effect's fixtures. */
 function fixturePoints(): Vec2[] {
-  return active.fixtures.value.map(f => ({ x: f.fixturePosition.x, y: f.fixturePosition.y }));
+  // Positions in the current face (the overlay only shows in the effect's face).
+  return active.fixtures.value.map(f => fixtureFacePoint(f, canvasView.face));
 }
 
 /** Padded bounding box of the effect's fixtures ("the rig", FR-C). */
@@ -546,7 +551,7 @@ function onWindowMove(e: MouseEvent) {
       const patch = d.role === 'width'
         ? widthDragPatch(seg, world, rig.value)
         : d.role === 'cell' ? pattern.cellPatch(effect0, seg, world)
-          : d.role === 'move' ? moveLinePatch(seg, d.line!, d.grab!, world) : handleDragPatch(seg, d.role, world);
+          : d.role === 'move' ? moveLinePatch(seg, d.line!, d.grab!, world) : handleDragPatch(seg, d.role, world, canvasView.face);
       // A moved pattern line end re-detects "inside one fixture" live (S-A).
       const lineEnd = d.role === 'lineFrom' || d.role === 'lineTo';
       preview((effect) => {
@@ -558,7 +563,7 @@ function onWindowMove(e: MouseEvent) {
     case 'area': {
       const t = active.effect.value?.texture.items.find(x => x.id === d.id);
       if (!t) return;
-      const area = areaDragPatch(textureArea(t), d.role, world);
+      const area = areaDragPatch(textureArea(t), d.role, world, canvasView.face);
       preview(effect => updateTexture(effect, d.id, { area }));
       return;
     }
@@ -573,7 +578,7 @@ function dragGradient(d: GradientDrag, p: { x: number; y: number }, world: Vec2)
   if (!g) return;
   d.moved = true;
   if (d.type === 'gradient-end') {
-    const point = clampToWorld(world);
+    const point = clampToWorld(world, canvasView.face);
     const moved = d.end === 'from' ? moveGradientLine(g, point, g.to) : moveGradientLine(g, g.from, point);
     preview(effect => setStepGradient(effect, moved));
     return;
@@ -637,7 +642,7 @@ function maxExpandRadius(centerPx: { x: number; y: number }): number {
 /** Rules 14–16: adds the gesture's segment, selects it, tool back to Select. */
 function createFromGesture(d: GestureDrag) {
   const tool = d.tool as MotionGestureTool;
-  const gesture = { tool, start: d.start, end: d.end, dragPx: d.dragPx, maxRadius: tool === 'point' ? maxExpandRadius(d.startPx) : undefined };
+  const gesture = { tool, face: canvasView.face, start: d.start, end: d.end, dragPx: d.dragPx, maxRadius: tool === 'point' ? maxExpandRadius(d.startPx) : undefined };
   // A click with the Arrow / Pattern creates nothing; the tool stays armed.
   if (!segmentFromGesture(gesture)) return;
   const points = fixturePoints();
@@ -673,7 +678,7 @@ function createGradient(d: GestureDrag) {
   const step = stepIndex.value;
   if (step === null || d.dragPx < MIN_ARROW_PX) return;
   const fixtures = active.fixtures.value;
-  const dragArgs = { stepIndex: step, from: clampToWorld(d.start), to: clampToWorld(d.end), fixtureIds: fixtures.map(f => f.id), fixtures };
+  const dragArgs = { stepIndex: step, from: clampToWorld(d.start, canvasView.face), to: clampToWorld(d.end, canvasView.face), fixtureIds: fixtures.map(f => f.id), fixtures };
   const existing = active.effect.value ? getStepGradient(active.effect.value, step) : undefined;
   if (existing) active.update(effect => dragStepGradient(effect, dragArgs), 'Move Gradient Line');
   else baked.commit(effect => ({ effect: dragStepGradient(effect, dragArgs) }), 'Add Gradient');
@@ -685,8 +690,8 @@ function finishReassignGesture(d: GestureDrag) {
   const session = reassign.value;
   if (!session) return;
   if (d.dragPx >= MIN_ARROW_PX) {
-    const from = clampToWorld(d.start);
-    const to = clampToWorld(d.end);
+    const from = clampToWorld(d.start, canvasView.face);
+    const to = clampToWorld(d.end, canvasView.face);
     editor.cancelReassign();
     let switched: 'rig' | 'container' | null = null;
     active.update((effect) => {
@@ -710,7 +715,7 @@ const draft = computed<{ glyph: Glyph; dashed: boolean } | null>(() => {
   trackCamera();
   const d = drag.value;
   if (!d || d.type !== 'gesture' || d.tool === 'point' || d.tool === 'rotate' || d.dragPx < MIN_ARROW_PX) return null;
-  const seg = segmentFromGesture({ tool: 'arrow', start: d.start, end: d.end, dragPx: d.dragPx });
+  const seg = segmentFromGesture({ tool: 'arrow', face: canvasView.face, start: d.start, end: d.end, dragPx: d.dragPx });
   const glyph = seg ? glyphFor(seg as MotionSegment, project, pxPerUnit.value) : null;
   return glyph ? { glyph, dashed: d.tool !== 'arrow' } : null;
 });

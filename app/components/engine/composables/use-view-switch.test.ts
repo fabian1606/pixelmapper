@@ -96,6 +96,11 @@ describe('useViewFaceSync', () => {
     editor.setPanelContext('color', fixtures);
     editor.selectTab('texture');
     await nextTick();
+    // The selection alone does not switch: in top it finds no top effect.
+    expect(view.face).toBe('top');
+    // Focusing the effect in the timeline does.
+    editor.select('texture', 't-e1');
+    await nextTick();
     await nextTick();
     expect(view.face).toBe('front');
     expect(faceMatch.value).toBe(true);

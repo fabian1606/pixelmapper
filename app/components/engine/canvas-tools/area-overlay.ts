@@ -8,6 +8,7 @@ import { createTextureArea } from '~/utils/effects/defaults';
 import type { Texture, TextureArea, Vec2 } from '~/utils/effects/types';
 import type { ScreenPoint } from './glyph-geometry';
 import { clampToWorld } from './motion-gestures';
+import type { ViewFace } from '~/utils/views/view-faces';
 
 /** Smallest area side (normalized world units). */
 export const MIN_AREA_SIZE = 0.02;
@@ -39,8 +40,8 @@ export function areaView(area: TextureArea, project: (p: Vec2) => ScreenPoint): 
 }
 
 /** New area for a handle drag with the pointer at `p`. */
-export function areaDragPatch(area: TextureArea, role: AreaRole, p: Vec2): TextureArea {
-  if (role === 'center') return { center: clampToWorld(p), size: { ...area.size } };
+export function areaDragPatch(area: TextureArea, role: AreaRole, p: Vec2, face: ViewFace = 'top'): TextureArea {
+  if (role === 'center') return { center: clampToWorld(p, face), size: { ...area.size } };
   return {
     center: { ...area.center },
     size: {

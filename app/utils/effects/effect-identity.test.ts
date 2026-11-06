@@ -242,12 +242,31 @@ describe('resolveEffectForEdit view faces', () => {
     expect('view' in top.effect).toBe(false);
   });
 
-  it('keeps the face of an existing effect and of a split copy', () => {
+  it('splits an effect of the same face; the copy keeps its face', () => {
     const a: Effect = { ...withMotion('a', [1, 2, 3]), view: 'left' };
-    const split = resolveEffectForEdit([a], 'color', 'motion', [1], { newId: ids(), view: 'front' })!;
+    const split = resolveEffectForEdit([a], 'color', 'motion', [1], { newId: ids(), view: 'left' })!;
+    expect(split.relation).toBe('subset');
     expect(split.effect.view).toBe('left');
     expect(split.effects.every(e => e.view === 'left')).toBe(true);
     // Plain JSON clones (presets, snapshots) carry it.
     expect(JSON.parse(JSON.stringify(a)).view).toBe('left');
+  });
+
+  it('starts a new effect in another face and takes the fixtures from the old one', () => {
+    // A top effect on 1–3; editing 1–3 in the right face must not reuse it.
+    const top = withMotion('a', [1, 2, 3]);
+    const res = resolveEffectForEdit([top], 'color', 'motion', [1, 2, 3], { newId: ids(), view: 'right' })!;
+    expect(res.effect.id).not.toBe('a');
+    expect(res.effect.view).toBe('right');
+    expect(res.effect.fixtureIds).toEqual([1, 2, 3]);
+    // The top effect lost all its fixtures (one effect per fixture and slot).
+    expect(res.effects.find(e => e.id === 'a')?.fixtureIds ?? []).toEqual([]);
+  });
+
+  it('only finds effects of the requested face', () => {
+    const top = withMotion('a', [1, 2]);
+    expect(findEffectForSelection([top], 'color', 'motion', [1, 2]).effect?.id).toBe('a');
+    expect(findEffectForSelection([top], 'color', 'motion', [1, 2], 'top').effect?.id).toBe('a');
+    expect(findEffectForSelection([top], 'color', 'motion', [1, 2], 'right').relation).toBe('none');
   });
 });

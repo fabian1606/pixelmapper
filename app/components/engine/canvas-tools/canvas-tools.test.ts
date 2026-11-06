@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { createEffect, createMotionSegment } from '~/utils/effects/defaults';
 import type { Effect, MotionSegment, Vec2 } from '~/utils/effects/types';
 import { canvasPointerOwner, canvasToolbarMode, showsMotionGlyphs } from './canvas-gating';
+import { clampToWorld as clampToWorldForFaces, segmentFromGesture as segmentFromGestureForFaces } from './motion-gestures';
 import {
   applyMotionGesture,
   DEFAULT_EXPAND_RADIUS,
@@ -212,5 +213,23 @@ describe('glyph geometry (G1, H)', () => {
     const angle = handleDragPatch(rot, 'angle', { x: 0.5, y: 0.1 });
     expect(rotateStartAngle({ ...rot, ...angle })).toBeCloseTo(-Math.PI / 2);
     expect(handleDragPatch(rot, 'angle', { x: 0.5, y: 0.5 })).toEqual({});
+  });
+});
+
+// ── View faces: gesture bounds ───────────────────────────────────────────────
+
+describe('clampToWorld per view face', () => {
+  it('keeps 0–1 on both axes in top', () => {
+    expect(clampToWorldForFaces({ x: 1.2, y: -0.3 }, 'top')).toEqual({ x: 1, y: 0 });
+  });
+  it('allows any height above the floor in side faces', () => {
+    // Above the floor = negative v; below the floor clamps to the ground line.
+    expect(clampToWorldForFaces({ x: 0.4, y: -0.3 }, 'right')).toEqual({ x: 0.4, y: -0.3 });
+    expect(clampToWorldForFaces({ x: -0.1, y: 0.2 }, 'front')).toEqual({ x: 0, y: 0 });
+  });
+  it('creates a side-face arrow above the floor', () => {
+    const seg = segmentFromGestureForFaces({ tool: 'arrow', face: 'right', start: { x: 0.5, y: -0.4 }, end: { x: 0.5, y: 0 }, dragPx: 100 });
+    expect(seg?.origin).toEqual({ x: 0.5, y: -0.4 });
+    expect(seg?.target).toEqual({ x: 0.5, y: 0 });
   });
 });
