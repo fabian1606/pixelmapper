@@ -2,7 +2,8 @@
 //
 // The core orchestrates rendering; modifiers run behind this trait (ADR D6,
 // §6.8). Browser: `JsModifierRuntime` (runtime_js.rs) calls the worker's
-// plugin bridge. Tauri (later): wasmtime with fuel. Tests: closures.
+// plugin bridge. Native: `WasmtimeRuntime` (runtime_wasmtime/, feature
+// `native-runtime`). Tests: closures.
 
 /// f32 slots of a frame context (ABI v1; v1.1 fills slots 8–10, v1.2 slots 11–15,
 /// v1.3 grows it to 20: slots 16–18, slot 19 reserved = 0).

@@ -42,3 +42,7 @@ pub const ENGINE_ABI_VERSION: u32 = 9;
 pub mod runtime_js;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm_bindings;
+
+// Native plugin runtime (wasmtime, ADR 0005 D7); never built for wasm32.
+#[cfg(all(feature = "native-runtime", not(target_arch = "wasm32")))]
+pub mod runtime_wasmtime;
