@@ -839,7 +839,6 @@ function wireSlider(ctrl: ControllerControl, group: SVGGElement) {
  */
 type RepaintPart = 'fill' | 'label';
 const repaint = createCoalescedFlush<RepaintPart>((parts) => {
-  const t0 = performance.now(); // [DEBUG-midi] dev perf probe
   const labels = parts.has('label');
   for (const [id, rig] of rigs) {
     if (rig.kind !== 'button') continue;
@@ -851,7 +850,6 @@ const repaint = createCoalescedFlush<RepaintPart>((parts) => {
     sendLedFeedback(id);
   }
   kickAnimation();
-  dbgAdd('w:repaint', performance.now() - t0); // [DEBUG-midi]
 });
 onUnmounted(() => repaint.cancel());
 
@@ -943,12 +941,6 @@ function attachDriver() {
   const d = driver.value;
   if (!d) return;
   offDriverInput = d.onInput((ev: ControlInputEvent) => {
-    // [DEBUG-midi] dev perf probe: time until the next macrotask (sync + Vue flush + repaint).
-    if (ev.type === 'press') {
-      const dbg = (globalThis as any).__pmMidi;
-      const t0 = performance.now();
-      if (dbg) { dbg.w = {}; setTimeout(() => { dbg.flushMs = Math.round(performance.now() - t0); }, 0); }
-    }
     if (ev.type === 'press') {
       setPressed(ev.controlId, true);
       padPress(ev.controlId);
@@ -978,20 +970,8 @@ const ledCache = createLedFeedbackCache();
 
 /** Sends a pad's current LED state to the hardware (deduped; no-op unless connected). */
 function sendLedFeedback(controlId: string) {
-  const t0 = performance.now(); // [DEBUG-midi] dev perf probe
-  try {
-    const state = ledFeedbackState(pad.ledColorFor(controlId), padLevel(controlId), isPadActive(controlId));
-    ledCache.send(driver.value, controlId, state);
-  } finally {
-    dbgAdd('led', performance.now() - t0); // [DEBUG-midi]
-  }
-}
-/** [DEBUG-midi] dev perf probe: accumulates ms per label into `__pmMidi.w` while a press is measured. */
-function dbgAdd(label: string, ms: number) {
-  const w = (globalThis as any).__pmMidi?.w;
-  if (!w) return;
-  const e = (w[label] ??= { n: 0, ms: 0 });
-  e.n++; e.ms += ms;
+  const state = ledFeedbackState(pad.ledColorFor(controlId), padLevel(controlId), isPadActive(controlId));
+  ledCache.send(driver.value, controlId, state);
 }
 
 // ── Lifecycle ──────────────────────────────────────────────────────────────

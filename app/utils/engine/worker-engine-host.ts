@@ -146,11 +146,6 @@ export class WorkerEngineHost implements EngineHost {
       case 'preview':
         // Preview path (D3): consumers run, then the ack lets the worker
         // post the next (latest) frame — previews never queue up here.
-        {
-          // [DEBUG-midi] temporary: first frame after the first packet of a press.
-          const dbg = (globalThis as any).__pmMidi;
-          if (dbg?.packets?.length && dbg.frame === null) dbg.frame = Math.round(performance.now() - dbg.at);
-        }
         try {
           this.previews.emit({ dmx: m.dmx, elapsedMs: m.elapsedMs, clock: m.clock, signatures: m.signatures });
         }
@@ -219,9 +214,6 @@ export class WorkerEngineHost implements EngineHost {
   // ── Packets ───────────────────────────────────
 
   private postPacket(packetType: number, data: Uint8Array): void {
-    // [DEBUG-midi] temporary: packets sent after the last MIDI press.
-    const dbg = (globalThis as any).__pmMidi;
-    if (dbg?.packets && dbg.packets.length < 8) dbg.packets.push(`0x${packetType.toString(16)}@${Math.round(performance.now() - dbg.at)}ms`);
     const copy = data.slice();
     this.worker?.postMessage({ type: 'dispatch', packetType, data: copy.buffer }, [copy.buffer]);
   }
@@ -237,9 +229,6 @@ export class WorkerEngineHost implements EngineHost {
   }
 
   private postModifiers(packet: Uint8Array, plugins: string[]): void {
-    // [DEBUG-midi] temporary
-    const dbg = (globalThis as any).__pmMidi;
-    if (dbg?.packets && dbg.packets.length < 8) dbg.packets.push(`mods@${Math.round(performance.now() - dbg.at)}ms`);
     const copy = packet.slice();
     this.worker?.postMessage({ type: 'modifiers-sync', packet: copy.buffer, plugins }, [copy.buffer]);
   }

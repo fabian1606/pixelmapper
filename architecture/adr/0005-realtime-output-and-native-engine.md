@@ -141,7 +141,7 @@ Controller input (MIDI, button runtime, sections, presets) stays in TypeScript. 
 
 ## 4. Migration plan
 
-Each phase ships separately, keeps both targets working and has an exit criterion measured in the running app. The measurement is press-to-first-sent-frame and the longest main-thread gap, using the `[DEBUG-midi]` probes from 2026-11-10, kept as a dev-only perf probe.
+Each phase ships separately, keeps both targets working and has an exit criterion measured in the running app. The measurement is press-to-first-sent-frame and the longest main-thread gap, measured with temporary `[DEBUG-midi]` probes (2026-11-10, removed in P7); the dev-only long-task monitor (D8) stays as the permanent probe.
 
 | Phase | Content | Target | Exit criterion |
 |---|---|---|---|
