@@ -23,7 +23,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   Channel: FakeChannel,
 }));
 
-const { TauriEngineHost, supportsNativeSink } = await import('./engine');
+const { TauriEngineHost } = await import('./engine');
 
 const NOW = 1_700_000_000_000;
 const CLOCK = { beatTime: 1, baseBeat: 0.5, speedTimeMs: 100, speed: 1 };
@@ -244,12 +244,13 @@ describe('TauriEngineHost', () => {
     invoke.mockClear();
     const native: OutputSinkSpec = { kind: 'artnet', bridge: { transport: 'in-process' }, routes: [{ universe: 1, target: { ip: '10.0.0.5', portAddress: 0 } }], sync: true };
     const ws: OutputSinkSpec = { kind: 'artnet', bridge: { transport: 'websocket', url: 'ws://localhost:9000' }, routes: [], sync: true };
-    const serial: OutputSinkSpec = { kind: 'serial-esp', encoding: 'esp-dmx', portToken: 'esp#1', universes: [1] };
-    expect([native, ws, serial].map(supportsNativeSink)).toEqual([true, false, false]);
-    expect(host.supportsSink(native)).toBe(true);
-    host.setSinks([{ connectorId: 'a', spec: native }, { connectorId: 'b', spec: ws }, { connectorId: 'c', spec: serial }]);
+    const webSerial: OutputSinkSpec = { kind: 'serial-esp', encoding: 'esp-dmx', portToken: 'esp#1', universes: [1] };
+    const serial: OutputSinkSpec = { kind: 'serial-esp', encoding: 'esp-dmx', portToken: 'native-serial:3', universes: [1] };
+    const frames: OutputSinkSpec = { kind: 'ws-frames', url: 'ws://10.0.0.9/ws', encoding: 'esp-pixels', slots: [] };
+    expect([native, ws, webSerial, serial, frames].map(s => host.supportsSink(s))).toEqual([true, false, false, true, false]);
+    host.setSinks([native, ws, webSerial, serial, frames].map((spec, i) => ({ connectorId: `c${i}`, spec })));
     await flush();
-    expect(invoke.mock.calls).toEqual([['engine_set_sinks', { sinks: [{ connectorId: 'a', spec: native }] }]]);
+    expect(invoke.mock.calls).toEqual([['engine_set_sinks', { sinks: [{ connectorId: 'c0', spec: native }, { connectorId: 'c3', spec: serial }] }]]);
   });
 
   it('loads each plugin once, off the lane, and unloads after the load', async () => {

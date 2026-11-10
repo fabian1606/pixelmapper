@@ -15,9 +15,11 @@
  * - **Legacy frames** (`onLegacyFrame`, connectors without a native sink)
  *   are fed from the previews: one per engine frame while the UI keeps up.
  * - **Sinks:** only kinds the engine runs natively reach `engine_set_sinks`
- *   (`supportsNativeSink`: Art-Net over the built-in bridge). Other kinds
- *   (`ws-frames`, `serial-esp` until P6) stay on the legacy path instead of
- *   ending in the engine's fatal "not supported yet" `sink.error`.
+ *   (`isNativeSinkSpec`, `native-sinks.ts`: Art-Net over the built-in
+ *   bridge, `serial-esp` on a native port). Everything else (`ws-frames`,
+ *   WebSocket Art-Net, web port tokens) stays on the legacy path instead of
+ *   ending in the engine's fatal "not supported" `sink.error`. Connectors
+ *   with a native sink get no legacy frames (`OutputRouter.running()`).
  * - **Editor canvas:** `rs-engine-canvas` in a webview worker fed by
  *   previews (`PreviewCanvasHost`).
  *
@@ -37,6 +39,7 @@ import type {
 import { CommandLane } from './engine-commands';
 import { decodePreview, isPreviewMessage } from './engine-preview';
 import { PreviewCanvasHost, type CanvasWorkerLike } from './engine-canvas';
+import { isNativeSinkSpec } from './native-sinks';
 
 /** How to fix a native engine that does not match the app. */
 export const NATIVE_ENGINE_REBUILD_HINT = 'Rebuild the desktop app (`bun run dev:tauri` or `bun run build:tauri`).';
@@ -61,15 +64,6 @@ export interface NativeEngineTiming {
   maxMs: number;
   minMs: number;
   overruns: number;
-}
-
-/**
- * True for sinks the native engine executes (`src-tauri/src/engine/sinks/`):
- * Art-Net through the bridge built into the app. Everything else stays on
- * the legacy path until the engine supports it (P6).
- */
-export function supportsNativeSink(spec: OutputSinkSpec): boolean {
-  return spec.kind === 'artnet' && spec.bridge.transport === 'in-process';
 }
 
 /** Minimal listener set (a throwing listener does not stop the others). */
@@ -357,13 +351,13 @@ export class TauriEngineHost implements EngineHost {
   setSinks(sinks: readonly SinkAssignment[]): void {
     // Plain JSON snapshot now (specs are JSON by contract; the lane may send later).
     const native = sinks
-      .filter(s => supportsNativeSink(s.spec))
+      .filter(s => isNativeSinkSpec(s.spec))
       .map(s => ({ connectorId: s.connectorId, spec: JSON.parse(JSON.stringify(s.spec)) as OutputSinkSpec }));
     this.command('engine_set_sinks', { sinks: native }, 'sinks');
   }
 
   supportsSink(spec: OutputSinkSpec): boolean {
-    return supportsNativeSink(spec);
+    return isNativeSinkSpec(spec);
   }
 
   requestSignatures(flat: Uint32Array, generation: number): void {
