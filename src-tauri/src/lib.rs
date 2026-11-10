@@ -8,6 +8,7 @@
 //! contract messages between that core and the webview.
 
 mod artnet;
+mod engine;
 mod files;
 mod lifecycle;
 mod mcp;
@@ -24,6 +25,8 @@ pub fn run() {
         .manage(artnet::ArtNetBridge::default())
         .manage(lifecycle::QuitGuard::default())
         .manage(midi::MidiConnections::default())
+        // Native engine host (ADR 0005 P5); its thread starts on the first `engine_*` command.
+        .manage(engine::NativeEngine::default())
         // Native menu bar (clicks forwarded as `app-menu` events) and the
         // main-thread MIDI client that receives hot-plug notifications.
         .setup(|app| {
@@ -31,7 +34,11 @@ pub fn run() {
             Ok(menu::setup(app.handle())?)
         })
         // A reloaded page leaves its Art-Net sessions behind; close them.
-        .on_page_load(artnet::ArtNetBridge::on_page_load)
+        // A reload also ends the engine's preview subscription (the engine keeps running).
+        .on_page_load(|webview, payload| {
+            artnet::ArtNetBridge::on_page_load(webview, payload);
+            engine::NativeEngine::on_page_load(webview, payload);
+        })
         // Closing the window lets the frontend flush pending writes first.
         .on_window_event(lifecycle::on_window_event)
         .invoke_handler(tauri::generate_handler![
@@ -52,6 +59,23 @@ pub fn run() {
             net::resource_read,
             lifecycle::app_quit_ready,
             mcp::mcp_setup_info,
+            engine::ipc::engine_subscribe,
+            engine::ipc::engine_unsubscribe,
+            engine::ipc::engine_preview_ack,
+            engine::ipc::engine_dispatch,
+            engine::ipc::engine_sync_modifiers,
+            engine::ipc::engine_sync_effects,
+            engine::ipc::engine_load_plugin,
+            engine::ipc::engine_unload_plugin,
+            engine::ipc::engine_suspend_plugins,
+            engine::ipc::engine_set_bpm,
+            engine::ipc::engine_set_speed,
+            engine::ipc::engine_set_epoch,
+            engine::ipc::engine_align_beat,
+            engine::ipc::engine_request_signatures,
+            engine::ipc::engine_set_sinks,
+            engine::ipc::engine_reset,
+            engine::ipc::engine_timing,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Pixelmapper desktop app")

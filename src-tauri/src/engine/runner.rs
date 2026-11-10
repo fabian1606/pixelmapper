@@ -1,0 +1,381 @@
+//! The engine thread (ADR 0005 D6).
+//!
+//! One dedicated thread owns the engine and its sinks. Per frame, on an
+//! absolute deadline (`timer.rs`):
+//!
+//! 1. apply queued commands (at most [`DRAIN_BUDGET`] of work, the rest
+//!    waits for the next frame so a flood of packets cannot delay output);
+//! 2. render the frame (`EngineCore::tick`) inside `catch_unwind`;
+//! 3. hand the final DMX to every sink (non-blocking);
+//! 4. maybe send a preview (flow-controlled, `preview.rs`);
+//! 5. `sink.stats` once per second; hold the App Nap opt-out while sinks run.
+//!
+//! **Panics** (an engine bug, never a plugin: plugins trap inside wasmtime)
+//! are reported once per message as `engine.failed` (non-fatal); the engine
+//! is rebuilt from its replay cache (`engine.respawned`). After
+//! [`MAX_CONSECUTIVE_PANICS`] failed frames in a row it stops rendering
+//! until the next engine command (new packets, reset), so a deterministic
+//! crash does not loop at 60 Hz. Sinks keep their last frame (the bridge
+//! refreshes it every second).
+
+use std::collections::HashSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rs_engine_core::runtime_wasmtime::WasmtimeRuntime;
+
+use super::activity::{raise_thread_priority, OutputActivity};
+use super::clock::{SystemClock, WallClock};
+use super::command::EngineCommand;
+use super::core::{EngineCore, Frame};
+use super::events::{EngineEvent, FailureKind};
+use super::preview::{encode_preview, PreviewGate};
+use super::sinks::{ArtNetLink, Emit, SinkEnv, SinkSet};
+use super::timer::{FrameTimer, TimingReport, TimingStats, COMPUTATION_BUDGET, FRAME_PERIOD, SPIN_MARGIN};
+use super::ui::UiOutbox;
+
+/// Most time per frame spent applying commands.
+pub const DRAIN_BUDGET: Duration = Duration::from_millis(4);
+/// Failed frames in a row before rendering pauses until new state arrives.
+pub const MAX_CONSECUTIVE_PANICS: u32 = 3;
+
+// ── Renderer seam ────────────────────────────────────
+
+/// What the thread drives: the engine core in the app, a fake in tests.
+pub trait Renderer {
+    /// Applies an engine command; failures go to `events`.
+    fn apply(&mut self, cmd: EngineCommand, now_ms: f64, events: &mut Vec<EngineEvent>);
+    /// Renders one frame.
+    fn tick(&mut self, now_ms: f64) -> &Frame;
+    /// Replaces broken state after a panic (replays the cached packets).
+    fn rebuild(&mut self, now_ms: f64);
+}
+
+impl Renderer for EngineCore {
+    fn apply(&mut self, cmd: EngineCommand, now_ms: f64, events: &mut Vec<EngineEvent>) {
+        EngineCore::apply(self, cmd, now_ms, events)
+    }
+    fn tick(&mut self, now_ms: f64) -> &Frame {
+        EngineCore::tick(self, now_ms)
+    }
+    fn rebuild(&mut self, now_ms: f64) {
+        EngineCore::rebuild(self, now_ms)
+    }
+}
+
+// ── Configuration ────────────────────────────────────
+
+/// Engine thread settings (defaults = production).
+#[derive(Clone)]
+pub struct RunnerConfig {
+    /// Frame period.
+    pub frame_period: Duration,
+    /// Spin margin before each deadline.
+    pub spin: Duration,
+    /// Wall clock for the engine (injectable).
+    pub clock: Arc<dyn WallClock>,
+    /// The in-process Art-Net bridge, if any.
+    pub artnet: Option<Arc<dyn ArtNetLink>>,
+    /// Preview flow control.
+    pub preview_gate: PreviewGate,
+}
+
+impl Default for RunnerConfig {
+    fn default() -> Self {
+        Self { frame_period: FRAME_PERIOD, spin: SPIN_MARGIN, clock: Arc::new(SystemClock), artnet: None, preview_gate: PreviewGate::default() }
+    }
+}
+
+// ── Handle ───────────────────────────────────────────
+
+/// Owner side of the engine thread: queue commands, read timing, shut down.
+pub struct EngineHandle {
+    tx: Sender<EngineCommand>,
+    thread: Option<JoinHandle<()>>,
+    timing: Arc<Mutex<(TimingStats, u64)>>,
+    outbox: UiOutbox,
+    /// The plugin runtime shared with the engine (None for test renderers).
+    runtime: Option<WasmtimeRuntime>,
+}
+
+impl EngineHandle {
+    /// Starts the engine thread with the native plugin runtime.
+    pub fn spawn(config: RunnerConfig) -> Result<Self, String> {
+        let runtime = WasmtimeRuntime::new().map_err(|e| format!("plugin runtime failed to start: {e:?}"))?;
+        let outbox = UiOutbox::start();
+        let events = outbox.clone();
+        runtime.set_event_sink(move |e| {
+            events.event(&EngineEvent::from(e));
+        });
+        let start_ms = config.clock.now_ms();
+        let shared = runtime.clone();
+        let mut handle = Self::spawn_with(config, outbox, move || EngineCore::new(runtime, start_ms))?;
+        handle.runtime = Some(shared);
+        Ok(handle)
+    }
+
+    /// Loads a plugin module: compiles it on the *calling* thread (cranelift
+    /// takes tens of ms per module, which would stall frames on the engine
+    /// thread), then queues `LoadPlugin`, which finds it cached and only
+    /// re-prepares disabled instances. A compile failure is reported as
+    /// `plugin-error` (instance −1) and nothing is queued.
+    #[cfg(test)]
+    pub fn load_plugin(&self, hash: String, wasm: Vec<u8>) -> Result<(), String> {
+        if let Some(rt) = &self.runtime {
+            if rt.compile(&hash, &wasm).is_err() {
+                return Ok(());
+            }
+        }
+        self.send(EngineCommand::LoadPlugin { hash, wasm })
+    }
+
+    /// A clone of this handle's command sender and runtime, for loading plugins off the caller's thread.
+    pub fn plugin_loader(&self) -> (Sender<EngineCommand>, Option<WasmtimeRuntime>) {
+        (self.tx.clone(), self.runtime.clone())
+    }
+
+    /// Starts the thread around the renderer `make` builds on it (the
+    /// engine is not `Send`, so it is created on the engine thread).
+    pub fn spawn_with<R: Renderer + 'static>(config: RunnerConfig, outbox: UiOutbox, make: impl FnOnce() -> R + Send + 'static) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        let timing = Arc::new(Mutex::new((TimingStats::default(), 0u64)));
+        let t = Arc::clone(&timing);
+        let ui = outbox.clone();
+        let thread = std::thread::Builder::new()
+            .name("pm-engine".into())
+            .spawn(move || {
+                raise_thread_priority(config.frame_period, COMPUTATION_BUDGET);
+                EngineThread::new(make(), config, ui, t).run(rx);
+            })
+            .map_err(|e| format!("cannot start the engine thread: {e}"))?;
+        Ok(Self { tx, thread: Some(thread), timing, outbox, runtime: None })
+    }
+
+    /// Queues a command (never blocks).
+    pub fn send(&self, cmd: EngineCommand) -> Result<(), String> {
+        self.tx.send(cmd).map_err(|_| "the engine thread has stopped".to_string())
+    }
+
+    #[cfg(test)]
+    /// A sender for other threads.
+    #[cfg(test)]
+    pub fn sender(&self) -> Sender<EngineCommand> {
+        self.tx.clone()
+    }
+
+    /// Frame interval statistics.
+    pub fn timing(&self) -> TimingReport {
+        let t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
+        t.0.report(t.1)
+    }
+
+    /// Stops the thread (sinks closed, activity ended) and the UI delivery.
+    #[cfg(test)]
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    /// Shared by `shutdown` and `Drop`.
+    fn stop(&mut self) {
+        let _ = self.tx.send(EngineCommand::Shutdown);
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
+        self.outbox.stop();
+    }
+}
+
+impl Drop for EngineHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// ── Thread ───────────────────────────────────────────
+
+/// State owned by the engine thread.
+struct EngineThread<R: Renderer> {
+    renderer: R,
+    config: RunnerConfig,
+    outbox: UiOutbox,
+    sinks: SinkSet,
+    gate: PreviewGate,
+    activity: OutputActivity,
+    timing: Arc<Mutex<(TimingStats, u64)>>,
+    subscribed: bool,
+    /// Rendering paused after repeated panics, until the next engine command.
+    halted: bool,
+    consecutive_panics: u32,
+    /// Non-fatal failure messages already reported (each once, as the worker).
+    reported: HashSet<String>,
+    events: Vec<EngineEvent>,
+    /// Last received command, not applied yet (coalescing, see `drain`).
+    held: Option<EngineCommand>,
+}
+
+/// Text of a panic payload.
+fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown panic".into())
+}
+
+impl<R: Renderer> EngineThread<R> {
+    fn new(renderer: R, config: RunnerConfig, outbox: UiOutbox, timing: Arc<Mutex<(TimingStats, u64)>>) -> Self {
+        let ui = outbox.clone();
+        let emit: Emit = Arc::new(move |e: EngineEvent| {
+            ui.event(&e);
+        });
+        let sinks = SinkSet::new(SinkEnv { artnet: config.artnet.clone(), emit });
+        let gate = config.preview_gate.clone();
+        Self { renderer, config, outbox, sinks, gate, activity: OutputActivity::default(), timing, subscribed: false, halted: false, consecutive_panics: 0, reported: HashSet::new(), events: Vec::new(), held: None }
+    }
+
+    /// The frame loop; returns on `Shutdown` or when every sender is gone.
+    fn run(mut self, rx: Receiver<EngineCommand>) {
+        let mut timer = FrameTimer::new(self.config.frame_period, self.config.spin, Instant::now() + self.config.frame_period);
+        loop {
+            let woke = timer.wait();
+            if let Ok(mut t) = self.timing.lock() {
+                t.0.record(woke);
+                t.1 = timer.overruns();
+            }
+            if !self.drain(&rx, woke + DRAIN_BUDGET) {
+                break;
+            }
+            self.frame();
+            self.sinks.poll_stats(Instant::now(), &mut self.events);
+            self.activity.set_active(self.sinks.is_active());
+            self.flush_events();
+        }
+        // Dropping the sinks closes their sessions; the activity ends with them.
+        self.sinks = SinkSet::new(SinkEnv { artnet: None, emit: Arc::new(|_| {}) });
+        self.activity.set_active(false);
+        self.flush_events();
+    }
+
+    /// Applies queued commands until `deadline`; false = stop the thread.
+    /// The last received command is held back one step so a directly
+    /// following command of the same kind can replace it (`superseded_by`):
+    /// a burst of layout packets costs one parse, not one per packet.
+    fn drain(&mut self, rx: &Receiver<EngineCommand>, deadline: Instant) -> bool {
+        loop {
+            match rx.try_recv() {
+                Ok(EngineCommand::Shutdown) | Err(TryRecvError::Disconnected) => return false,
+                Ok(cmd) => {
+                    // A state command directly followed by one of the same kind is redundant.
+                    if let Some(prev) = self.held.take() {
+                        if !prev.superseded_by(&cmd) {
+                            self.handle(prev);
+                        }
+                    }
+                    self.held = Some(cmd);
+                }
+                Err(TryRecvError::Empty) => {
+                    if let Some(cmd) = self.held.take() {
+                        self.handle(cmd);
+                    }
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                // The held command stays for the next frame (it may still be superseded).
+                return true;
+            }
+        }
+    }
+
+    /// One command: host commands here, engine commands to the renderer.
+    fn handle(&mut self, cmd: EngineCommand) {
+        let now_ms = self.config.clock.now_ms();
+        match cmd {
+            EngineCommand::SetSinks(assignments) => {
+                let events = self.sinks.apply(&assignments, now_ms);
+                self.events.extend(events);
+            }
+            EngineCommand::Subscribe(channel) => {
+                self.outbox.subscribe(channel);
+                self.subscribed = true;
+                self.gate.reset();
+            }
+            EngineCommand::Unsubscribe => {
+                self.outbox.unsubscribe();
+                self.subscribed = false;
+            }
+            EngineCommand::PreviewAck(seq) => self.gate.ack(seq, Instant::now()),
+            EngineCommand::Shutdown => {}
+            cmd => {
+                // New state: a halted engine gets another chance.
+                self.halted = false;
+                self.consecutive_panics = 0;
+                let Self { renderer, events, .. } = self;
+                let applied = catch_unwind(AssertUnwindSafe(|| renderer.apply(cmd, now_ms, events)));
+                if let Err(p) = applied {
+                    self.on_panic(FailureKind::Dispatch, &panic_message(p.as_ref()), now_ms);
+                }
+            }
+        }
+    }
+
+    /// Renders, feeds the sinks and maybe the UI.
+    fn frame(&mut self) {
+        if self.halted {
+            return;
+        }
+        let now_ms = self.config.clock.now_ms();
+        let Self { renderer, sinks, gate, outbox, subscribed, .. } = self;
+        let rendered = catch_unwind(AssertUnwindSafe(|| {
+            let frame = renderer.tick(now_ms);
+            sinks.submit(&frame.dmx);
+            if *subscribed {
+                if let Some(seq) = gate.admit(Instant::now()) {
+                    outbox.preview(encode_preview(seq, frame));
+                }
+            }
+        }));
+        match rendered {
+            Ok(()) => self.consecutive_panics = 0,
+            Err(p) => self.on_panic(FailureKind::Render, &panic_message(p.as_ref()), now_ms),
+        }
+    }
+
+    /// Reports a panic and rebuilds the engine (or halts it, see module comment).
+    fn on_panic(&mut self, kind: FailureKind, message: &str, now_ms: f64) {
+        self.consecutive_panics += 1;
+        let what = if kind == FailureKind::Render { "render" } else { "packet handling" };
+        self.report(kind, format!("Engine {what} panicked: {message}"));
+        if self.consecutive_panics >= MAX_CONSECUTIVE_PANICS {
+            self.halted = true;
+            self.report(kind, format!("Engine stopped rendering after {MAX_CONSECUTIVE_PANICS} panics in a row; it resumes with the next change."));
+            return;
+        }
+        let renderer = &mut self.renderer;
+        match catch_unwind(AssertUnwindSafe(|| renderer.rebuild(now_ms))) {
+            Ok(()) => self.events.push(EngineEvent::EngineRespawned { suspended: Vec::new() }),
+            Err(p) => {
+                self.halted = true;
+                self.report(kind, format!("Engine rebuild panicked: {}", panic_message(p.as_ref())));
+            }
+        }
+    }
+
+    /// Queues a non-fatal failure event.
+    fn report(&mut self, kind: FailureKind, message: String) {
+        eprintln!("[engine] {message}");
+        self.events.push(EngineEvent::failed(kind, message, false));
+    }
+
+    /// Hands queued events to the UI outbox; a non-fatal failure is sent
+    /// once per message (as the worker's `reportFailure`).
+    fn flush_events(&mut self) {
+        for e in self.events.drain(..) {
+            if let EngineEvent::EngineFailed { failure } = &e {
+                if !failure.fatal && !self.reported.insert(failure.message.clone()) {
+                    continue;
+                }
+            }
+            self.outbox.event(&e);
+        }
+    }
+}
