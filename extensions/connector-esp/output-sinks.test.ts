@@ -2,7 +2,8 @@
  * Output sinks of the ESP connectors (ADR 0005 D2): each spec describes
  * exactly what the legacy path sends — serial DMX nodes (universe map + DMX
  * frames), the ESP-NOW bridge (one fixture's color) and WebSocket strip
- * nodes (strip slots + pixel frames) — and `sinkRevision` follows changes.
+ * nodes (strip slots + pixel frames, only while the engine host owns the
+ * node's socket) — and `sinkRevision` follows changes.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
@@ -14,7 +15,8 @@ import { useEngineStore } from '~/stores/engine-store';
 import strips from '../neopixel-strip/extension';
 import { EspSerialConnector } from './serial-connector';
 import { EspNowBridgeConnector } from './espnow-bridge-connector';
-import { WsStripConnector } from './ws-strip-connector';
+import { LAYOUT_REFRESH_MS, WsStripConnector } from './ws-strip-connector';
+import { fakeSinkSockets } from './testing/fake-sink-sockets';
 
 /** WebSocket that opens in the next task. */
 class FakeWebSocket {
@@ -120,36 +122,60 @@ describe('ESP-NOW bridge sink', () => {
 });
 
 describe('WebSocket strip node sink', () => {
-  it('describes the strip slots as pixel frames to the node URL', async () => {
+  it('describes the strip slots as pixel frames to the node URL while relayed', async () => {
     installHost('');
     const store = useEngineStore();
     const f = createKindFixture(getKind('neopixel-strip')!.def, { id: 'strip-1', config: { shapeType: 'line', ledCount: 4, ledsPerMeter: 4, groupSize: 1, chipType: 'WS2812B', clockwise: true, points: [] } as Json });
     f.startAddress = 11;
     store.sceneNodes.push(f);
 
-    const c = WsStripConnector.fromConfig('ws-1', { url: 'ws://node/ws', fixtureSlots: [{ fixtureId: 'strip-1', pin: 7 }] });
+    // The engine host owns the node's socket (fake relay).
+    const relay = fakeSinkSockets();
+    const c = WsStripConnector.fromConfig('ws-1', { url: 'ws://node/ws', fixtureSlots: [{ fixtureId: 'strip-1', pin: 7 }] }, relay.open);
     expect(c.outputSink()).toBeNull();
-    const rev = c.sinkRevision.value;
+    vi.useFakeTimers();
+    try {
+      await c.connect();
+      // Not open yet → no sink.
+      expect(c.outputSink()).toBeNull();
+      const rev = c.sinkRevision.value;
+      relay.sockets[0]!.open();
+      expect(c.status.value).toBe('connected');
+      expect(c.sinkRevision.value).toBeGreaterThan(rev);
+      expect(c.outputSink()).toEqual({
+        kind: 'ws-frames',
+        url: 'ws://node/ws',
+        encoding: 'esp-pixels',
+        slots: [{ start: 10, count: 12, layout: { pin: 7, chipType: 'WS2812B', ledCount: 4, groupSize: 1, ledsPerMeter: 4 } }],
+      });
+
+      // The periodic slot refresh notices a re-patched strip (no `onEngineState` while relayed).
+      const r2 = c.sinkRevision.value;
+      f.startAddress = 101;
+      vi.advanceTimersByTime(LAYOUT_REFRESH_MS);
+      expect(c.sinkRevision.value).toBeGreaterThan(r2);
+      expect(c.outputSink()?.slots[0]?.start).toBe(100);
+
+      // Unchanged slots → no further bumps.
+      const r3 = c.sinkRevision.value;
+      vi.advanceTimersByTime(LAYOUT_REFRESH_MS * 3);
+      expect(c.sinkRevision.value).toBe(r3);
+
+      await c.disconnect();
+      expect(c.outputSink()).toBeNull();
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('has no sink on its own WebSocket (legacy path)', async () => {
+    installHost('');
+    const c = WsStripConnector.fromConfig('ws-2', { url: 'ws://node/ws', fixtureSlots: [{ fixtureId: 'strip-1', pin: 7 }] }, () => null);
     await c.connect();
     await flush();
     expect(c.status.value).toBe('connected');
-    expect(c.sinkRevision.value).toBeGreaterThan(rev);
-    expect(c.outputSink()).toEqual({
-      kind: 'ws-frames',
-      url: 'ws://node/ws',
-      encoding: 'esp-pixels',
-      slots: [{ start: 10, count: 12, layout: { pin: 7, chipType: 'WS2812B', ledCount: 4, groupSize: 1, ledsPerMeter: 4 } }],
-    });
-
-    // The periodic slot refresh notices a re-patched strip.
-    c.onEngineState({ bpm: 120, elapsedMs: 0, beatTime: 0, dmxBuffer: new Uint8Array(512) });
-    const r2 = c.sinkRevision.value;
-    f.startAddress = 101;
-    for (let i = 0; i < 30; i++) c.onEngineState({ bpm: 120, elapsedMs: i * 16, beatTime: 0, dmxBuffer: new Uint8Array(512) });
-    expect(c.sinkRevision.value).toBeGreaterThan(r2);
-    expect(c.outputSink()?.slots[0]?.start).toBe(100);
-
-    await c.disconnect();
     expect(c.outputSink()).toBeNull();
+    await c.disconnect();
   });
 });

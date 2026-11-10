@@ -77,7 +77,7 @@ type OutputSinkSpec =
 | Kind | Connector | What the sink sends per frame |
 |---|---|---|
 | `artnet` | `artnet` (`ArtNetNodeConnector`) | One bridge frame set (contract §7) with one entry per route + ArtSync. Routes = output ports of the node mapped to a universe (output ports only, like `sendFrame`), or the manual target's Port-Addresses at `ip`. Sinks with the same `bridge` share one connection; the bridge limits the rate per node. The spec exists while the connector is connected (routes may be empty while the node is offline). |
-| `ws-frames` / `esp-pixels` | `websocket` (`WsStripConnector`) | `TYPE_STRIP_SLOTS` on slot changes / reopen, then one `TYPE_PIXEL_FRAME` per slot (DMX range `start`, `count`). |
+| `ws-frames` / `esp-pixels` | `websocket` (`WsStripConnector`) | `TYPE_STRIP_SLOTS` on slot changes / reopen, then one `TYPE_PIXEL_FRAME` per slot (DMX range `start`, `count`). The spec exists only while the node is connected through a host-owned socket (see [WebSocket strip node](#websocket-strip-node-worker-owned-socket-adr-0005-d5)). |
 | `serial-esp` / `esp-dmx` | `serial` (`EspSerialConnector`) | `TYPE_UNIVERSE_MAP` on change / reopen, then one `TYPE_DMX_FRAME` per mapped universe. `null` while flashing. |
 | `serial-esp` / `esp-color` | `espnow-bridge` (`EspNowBridgeConnector`) | `TYPE_COLOR_CMD` from the fixture's R/G/B/dimmer indices (−1 = missing; missing dimmer = 255) on change and every `heartbeatMs`. |
 
@@ -244,6 +244,19 @@ Framed packets `[0xAA][0x55][type][len u16 LE][payload]` (ADR D16: firmware enco
 Since plan P6.2 the app streams **rendered output**; the former on-device rendering packets (layout, channels, modifiers, BPM, timesync) are not sent to hardware any more. The firmware projects (`pio*/`) still expect the old packets and must implement `0x21`/`0x22` — firmware changes are out of scope of ADR 0001 (§9), so ESP output does not light until then.
 
 Strip nodes find their strips by kind id (`neopixel-strip`, read via `getFixture`) — the dependency direction is connector → kind, never core → kind.
+
+### WebSocket strip node: worker-owned socket (ADR 0005 D5)
+
+`WsStripConnector` reaches the node through `NodeSocket` (`extensions/connector-esp/node-socket.ts`), which has two modes behind one surface (`send`, `setReady`, `close`, handlers `onOpen` / `onText` / `onError` / `onClose`):
+
+| Mode | When | Socket | Pixel frames |
+|---|---|---|---|
+| **relayed** | `sinkSockets.open(url, …)` (API 1.9) returns a socket — the web app | the engine worker's `RelaySocket` (`app/utils/engine/sinks/relay-socket.ts`); the connector holds the control side over a `MessagePort` (`app/utils/engine/sink-socket-relay.ts`) | the worker: `WsFramesDriver` sends `TYPE_STRIP_SLOTS` when the layouts change or the socket becomes ready, then one `TYPE_PIXEL_FRAME` per slot per rendered frame, encoded by `sinks/esp-encoding.ts` (parity-tested against `protocol.ts`) |
+| **direct** | `sinkSockets.open` returns null — desktop app (until the native engine, P5), tests without host | the connector's own `WebSocket` | the connector's `onEngineState` (legacy path, slots re-read every 30 frames) |
+
+Relayed flow: on open the connector sends `versionRequest()` through the relay, then calls `setReady(true)`; only then does the worker start sending frames into the same socket, so the node sees one client and one ordered stream. Node text lines come back through the relay (`[version] x.y.z`, `pin=N`, logs), binary messages are ignored. `outputSink()` returns the `ws-frames` spec (URL = the URL the socket was opened with) only while connected relayed; in direct mode it returns `null`, so the host keeps calling `onEngineState`. Since the host no longer calls `onEngineState` for a running sink, the connector re-resolves its slots every `LAYOUT_REFRESH_MS` (500 ms) while relayed and bumps `sinkRevision` when they changed (addresses, strip config, pins).
+
+Connect timeout (5 s), retry (every 2 s while `autoReconnect`), status and teardown are the same in both modes. A relay close (also `1006` when the engine worker was respawned) is a normal close → retry, which opens a new relay to the new worker. In direct mode an `error` followed by `close` counts as one failure (one retry).
 
 ## Hardware controllers
 

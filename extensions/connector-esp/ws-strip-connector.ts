@@ -4,11 +4,20 @@
  * receives rendered pixel bytes: a strip-slots layout packet when the slot
  * setup changes and one pixel frame per slot per frame (the strip's
  * channels are contiguous R,G,B(,W) per logical pixel).
+ *
+ * Output paths (ADR 0005 D5, `node-socket.ts`):
+ * - **relayed** (web app): the engine worker owns the node's WebSocket
+ *   (`sinkSockets`, API 1.9). The connector sends the version request
+ *   through it, marks it ready and describes its slots as a `ws-frames`
+ *   sink (`outputSink`); the worker sends layout + pixel frames.
+ * - **direct** (desktop app, no host): the connector's own WebSocket and
+ *   the legacy `onEngineState` path.
  */
 import { ref } from 'vue';
 import { ConnectorBase, getFixture, type ConnectorEngineState, type ConnectorStatus, type FixtureId, type WsFramesSinkSpec } from '@pixelmapper/extension-api';
 import { pixelFrame, stripSlots, versionRequest, type StripSlotPayload } from './protocol';
 import { stripOf } from './strip-view';
+import { hostSinkSocketOpener, openNodeSocket, type NodeSocket, type SinkSocketOpener } from './node-socket';
 
 /** A strip bound to a GPIO pin of the node. */
 export interface FixtureSlot {
@@ -20,8 +29,10 @@ export interface FixtureSlot {
 
 const CONNECT_TIMEOUT_MS = 5000;
 const RETRY_INTERVAL_MS = 2000;
-/** Frames between re-reading the bound fixtures (addresses, strip config). */
+/** Frames between re-reading the bound fixtures (addresses, strip config), direct mode. */
 const LAYOUT_REFRESH_FRAMES = 30;
+/** Interval of re-reading the bound fixtures in relayed mode (no `onEngineState` there). */
+export const LAYOUT_REFRESH_MS = 500;
 
 /** Resolved slot for sending. */
 interface ResolvedSlot {
@@ -39,17 +50,27 @@ export class WsStripConnector extends ConnectorBase {
   /** Data pin reported by the device (fallback for a single slot). */
   devicePin = ref<number | null>(null);
 
-  private ws: WebSocket | null = null;
+  private socket: NodeSocket | null = null;
+  /** URL the current socket was opened with (the sink's URL must match it). */
+  private socketUrl = '';
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private connectWatchdog: ReturnType<typeof setTimeout> | null = null;
+  /** Slot refresh while relayed (the host runs the sink, `onEngineState` is not called). */
+  private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private frame = 0;
   private resolved: ResolvedSlot[] = [];
   private sentSlots = '';
   /** Slot list last reported through `outputSink` (a change bumps `sinkRevision`). */
   private sinkSlotsKey = '';
 
-  constructor(id: string) {
+  /** @param openSinkSocket host-owned socket opener (tests inject one; null result = direct mode) */
+  constructor(id: string, private readonly openSinkSocket: SinkSocketOpener = hostSinkSocketOpener) {
     super(id);
+  }
+
+  /** True while connected through a host-owned socket (the host sends the frames). */
+  get relayed(): boolean {
+    return this.status.value === 'connected' && !!this.socket?.relayed;
   }
 
   /** Connects (idempotent; also used by the retry loop). */
@@ -61,29 +82,22 @@ export class WsStripConnector extends ConnectorBase {
     this.status.value = 'connecting';
     this.errorMessage.value = null;
     this.resetCaches();
-    let ws: WebSocket;
+    const url = this.url.value;
     try {
-      ws = new WebSocket(this.url.value);
+      this.socket = openNodeSocket(url, {
+        onOpen: () => this.handleOpen(),
+        onText: text => this.handleText(text),
+        onClose: () => { this.teardownSocket(); this.pushLog('[ws] closed'); this.scheduleNextStep(); },
+        onError: () => { this.pushLog('[ws] error'); this.errorMessage.value = 'WebSocket error'; this.teardownSocket(); this.scheduleNextStep(); },
+      }, this.openSinkSocket);
     }
     catch (e) {
       return this.handleFailure(e as Error);
     }
-    ws.binaryType = 'arraybuffer';
-    this.ws = ws;
+    this.socketUrl = url;
     this.connectWatchdog = setTimeout(() => {
       if (this.status.value === 'connecting') this.handleFailure(new Error('Connect timeout'));
     }, CONNECT_TIMEOUT_MS);
-    ws.addEventListener('open', () => {
-      this.clearConnectWatchdog();
-      this.status.value = 'connected';
-      this.autoReconnect.value = true;
-      this.bumpSinkRevision();
-      this.pushLog('[ws] connected — requesting version');
-      this.send(versionRequest());
-    });
-    ws.addEventListener('message', ev => this.handleMessage(ev));
-    ws.addEventListener('close', () => { this.teardownSocket(); this.pushLog('[ws] closed'); this.scheduleNextStep(); });
-    ws.addEventListener('error', () => { this.pushLog('[ws] error'); this.errorMessage.value = 'WebSocket error'; this.teardownSocket(); this.scheduleNextStep(); });
   }
 
   /** Disconnects and stops retrying. */
@@ -101,7 +115,8 @@ export class WsStripConnector extends ConnectorBase {
 
   /** Sends the slot layout (on change) and one pixel frame per slot. */
   override onEngineState(state: ConnectorEngineState): void {
-    if (this.status.value !== 'connected' || !this.ws) return;
+    // Relayed: the engine host sends the frames (this is only called until it took over).
+    if (this.status.value !== 'connected' || !this.socket || this.socket.relayed) return;
     if (this.frame++ % LAYOUT_REFRESH_FRAMES === 0) this.resolveSlots();
     if (this.resolved.length === 0) return;
     const key = JSON.stringify(this.resolved.map(r => r.payload));
@@ -117,15 +132,17 @@ export class WsStripConnector extends ConnectorBase {
 
   /**
    * Output sink (ADR 0005 D2): the resolved strip slots as pixel frames to
-   * the node's URL, like `onEngineState`. Null while not connected.
+   * the node's URL, like `onEngineState`. Only while connected through a
+   * host-owned socket (the sink sends into it); null otherwise, which keeps
+   * the direct mode on the legacy path.
    */
   override outputSink(): WsFramesSinkSpec | null {
-    if (this.status.value !== 'connected' || !this.ws) return null;
-    // Before the first frame resolved them, compute the slots without side effects.
+    if (!this.relayed) return null;
+    // Before the first refresh resolved them, compute the slots without side effects.
     const slots = this.resolved.length > 0 ? this.resolved : this.computeSlots(false);
     return {
       kind: 'ws-frames',
-      url: this.url.value,
+      url: this.socketUrl,
       encoding: 'esp-pixels',
       slots: slots.map(r => ({ start: r.start, count: r.count, layout: { ...r.payload } })),
     };
@@ -154,8 +171,8 @@ export class WsStripConnector extends ConnectorBase {
   }
 
   /** Restores an instance from a stored config. */
-  static fromConfig(id: string, config: Record<string, unknown>): WsStripConnector {
-    const c = new WsStripConnector(id);
+  static fromConfig(id: string, config: Record<string, unknown>, openSinkSocket?: SinkSocketOpener): WsStripConnector {
+    const c = new WsStripConnector(id, openSinkSocket);
     c.applyConfig(config);
     return c;
   }
@@ -163,12 +180,31 @@ export class WsStripConnector extends ConnectorBase {
   // ── Internals ──────────────────────────────────
 
   /**
+   * The socket opened: request the version (through the relay in relayed
+   * mode), then let the host's sink frames flow and keep the slots fresh.
+   */
+  private handleOpen(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    this.clearConnectWatchdog();
+    this.status.value = 'connected';
+    this.autoReconnect.value = true;
+    this.bumpSinkRevision();
+    this.pushLog(`[ws] connected${socket.relayed ? ' (engine worker)' : ''} — requesting version`);
+    this.send(versionRequest());
+    if (!socket.relayed) return;
+    this.resolveSlots(true);
+    socket.setReady(true);
+    this.refreshTimer = setInterval(() => this.resolveSlots(false), LAYOUT_REFRESH_MS);
+  }
+
+  /**
    * Resolves slots to DMX ranges and layout payloads. Pins: a slot without
    * a pin falls back to the device pin only for the first slot; two slots
    * may not share a pin (the firmware can't tell them apart yet).
    */
-  private resolveSlots(): void {
-    this.resolved = this.computeSlots(this.frame <= 1);
+  private resolveSlots(logSkipped = this.frame <= 1): void {
+    this.resolved = this.computeSlots(logSkipped);
     const key = JSON.stringify(this.resolved);
     if (key !== this.sinkSlotsKey) {
       this.sinkSlotsKey = key;
@@ -209,18 +245,18 @@ export class WsStripConnector extends ConnectorBase {
   }
 
   private send(packet: Uint8Array): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.socket?.isOpen) return;
     try {
-      this.ws.send(packet);
+      this.socket.send(packet);
     }
     catch (e) {
       this.pushLog(`[ws] send failed: ${(e as Error).message ?? e}`);
     }
   }
 
-  private handleMessage(ev: MessageEvent): void {
-    if (typeof ev.data !== 'string') return;
-    for (const raw of ev.data.split('\n')) {
+  /** Log lines of the node; picks up `[version] x.y.z` and `pin=N`. */
+  private handleText(text: string): void {
+    for (const raw of text.split('\n')) {
       const line = raw.trimEnd();
       if (!line) continue;
       const v = /^\[version\]\s+([\w.-]+)$/.exec(line);
@@ -252,19 +288,24 @@ export class WsStripConnector extends ConnectorBase {
   }
 
   private teardownSocket(): void {
-    if (!this.ws) return;
+    this.clearRefreshTimer();
+    if (!this.socket) return;
     this.bumpSinkRevision();
     try {
-      this.ws.onopen = this.ws.onmessage = this.ws.onclose = this.ws.onerror = null;
-      this.ws.close();
+      this.socket.close();
     }
     catch { /* already closed */ }
-    this.ws = null;
+    this.socket = null;
   }
 
   private clearTimers(): void {
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     this.clearConnectWatchdog();
+    this.clearRefreshTimer();
+  }
+
+  private clearRefreshTimer(): void {
+    if (this.refreshTimer) { clearInterval(this.refreshTimer); this.refreshTimer = null; }
   }
 
   private clearConnectWatchdog(): void {
