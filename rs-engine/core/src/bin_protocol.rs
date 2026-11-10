@@ -7,11 +7,14 @@
 //   0x16 TYPE_MODIFIERS_BIN  modifier instances (replaces TYPE_FX_BIN)
 //   0x17 TYPE_EFFECTS_BIN    effect motion + texture layers (effect editor)
 //   0x18 TYPE_INTENSITY_BIN  intensity factors (master / group dimmers)
+//   0x19 TYPE_OVERRIDES_BIN  fader overrides (final output, ADR 0005 D1)
+//   0x1A TYPE_HIGHLIGHT_BIN  highlight blink slots (final output, ADR 0005 D1)
 
 use crate::blend::ElementBlend;
 use crate::distribution::{Distribution, Grouping, Mode, Scope};
 use crate::effects::{EffectDef, LayerTiming};
 use crate::engine::{ChannelEntry, EffectEngine, LayoutChannelEntry, LayoutEntry, ModifierInstance};
+use crate::output_layers::HighlightSlot;
 use crate::motion::{Easing, Envelope, Front, MotionKind, Segment};
 use crate::signatures::Signature;
 use crate::texture::{Anchor, Texture, TextureKind, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
@@ -253,6 +256,61 @@ pub fn parse_intensity_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
             n
         }
         None => -1,
+    }
+}
+
+// ── Overrides (0x19) ─────────────────────────────
+
+/// Parses fader overrides: `u32 count; { u32 dmxIndex; u8 value }`.
+/// Replaces the whole list (an empty packet = no overrides). Truncated
+/// payloads and trailing bytes are rejected (-1).
+pub fn parse_overrides_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
+    fn parse(c: &mut Cursor) -> Option<Vec<(usize, u8)>> {
+        let count = c.u32()? as usize;
+        // Guard the allocation against a bogus count (5 bytes per entry).
+        if count > c.data.len() / 5 { return None; }
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            entries.push((c.u32()? as usize, c.u8()?));
+        }
+        Some(entries)
+    }
+    let mut c = Cursor::new(data);
+    match parse(&mut c) {
+        Some(entries) if c.pos == data.len() => {
+            let n = entries.len() as i32;
+            engine.output.set_overrides(entries);
+            n
+        }
+        _ => -1,
+    }
+}
+
+// ── Highlight (0x1A) ─────────────────────────────
+
+/// Parses the highlight: `f32 halfPeriodMs; u32 count; { u32 dmxIndex;
+/// u8 on; u8 off }`. Replaces the whole list (count 0 = no highlight).
+/// Truncated payloads and trailing bytes are rejected (-1).
+pub fn parse_highlight_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
+    fn parse(c: &mut Cursor) -> Option<(f32, Vec<HighlightSlot>)> {
+        let half_period = c.f32()?;
+        let count = c.u32()? as usize;
+        // Guard the allocation against a bogus count (6 bytes per entry).
+        if count > c.data.len() / 6 { return None; }
+        let mut slots = Vec::with_capacity(count);
+        for _ in 0..count {
+            slots.push(HighlightSlot { index: c.u32()? as usize, on: c.u8()?, off: c.u8()? });
+        }
+        Some((half_period, slots))
+    }
+    let mut c = Cursor::new(data);
+    match parse(&mut c) {
+        Some((half_period, slots)) if c.pos == data.len() => {
+            let n = slots.len() as i32;
+            engine.output.set_highlight(half_period as f64, slots);
+            n
+        }
+        _ => -1,
     }
 }
 

@@ -19,6 +19,7 @@ pub mod runtime;
 pub mod room;
 pub mod view;
 pub mod blend;
+pub mod output_layers;
 
 // ── Host ABI ─────────────────────────────────────
 
@@ -35,7 +36,8 @@ pub mod blend;
 /// 7: view faces: effects packet 0x17 v4 and modifiers packet 0x16 v3 carry a view face byte.
 /// 8: per-element view faces: effects packet 0x17 v5 (view byte per motion segment and texture).
 /// 9: element blend modes: effects packet 0x17 v6 (blend byte + timeline row per motion segment and texture).
-pub const ENGINE_ABI_VERSION: u32 = 9;
+/// 10: final output in the engine (ADR 0005 D1): overrides packet 0x19, highlight packet 0x1A, `WasmEngine::set_wall_clock`.
+pub const ENGINE_ABI_VERSION: u32 = 10;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]
