@@ -482,6 +482,34 @@ mod tests {
         assert!(set.entries.iter().all(|e| e.data.len() == UNIVERSE_SIZE));
     }
 
+    /// Link that only keeps the slot (no bridge session).
+    struct SlotLink(Mutex<Option<Arc<FrameSlot>>>);
+
+    impl ArtNetLink for SlotLink {
+        fn start(&self, slot: Arc<FrameSlot>, _emit: Emit) {
+            *self.0.lock().unwrap() = Some(slot);
+        }
+    }
+
+    #[test]
+    fn removing_one_connector_drops_its_routes_and_dropping_the_output_closes_the_session() {
+        // Hand-over native → legacy (ADR 0005 P7): the bridge must stop refreshing a removed connector's routes.
+        let link = SlotLink(Mutex::new(None));
+        let mut out = ArtNetOutput::start(&link, Arc::new(|_| {}));
+        let slot = link.0.lock().unwrap().clone().unwrap();
+        out.set_specs(&[("a".into(), spec(&[(1, "N", 1)], true)), ("b".into(), spec(&[(2, "M", 7)], true))]);
+        let first: serde_json::Value = serde_json::from_str(&slot.take().routes.unwrap()).unwrap();
+        assert_eq!(first.as_array().unwrap().len(), 2);
+
+        out.set_specs(&[("a".into(), spec(&[(1, "N", 1)], true))]);
+        let routes: serde_json::Value = serde_json::from_str(&slot.take().routes.expect("reduced table re-sent")).unwrap();
+        assert_eq!(routes, serde_json::json!([{"route": 1, "nodeId": "N", "portAddress": 1}]));
+        assert_eq!(out.connectors(), ["a".to_string()]);
+
+        drop(out);
+        assert!(slot.is_closed(), "the session task closes the bridge session");
+    }
+
     #[test]
     fn slot_is_latest_wins_and_counts_drops() {
         let slot = FrameSlot::default();

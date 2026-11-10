@@ -115,8 +115,9 @@ export interface SerialEspDmxSinkSpec {
   encoding: 'esp-dmx';
   /**
    * Opaque token of the serial connection the connector opened; changes on
-   * every (re)open. The engine host resolves it to the port's writable side
-   * (web: transferred `WritableStream`, ADR 0005 D5 / O1).
+   * every (re)open. The desktop engine host resolves a `native-serial:`
+   * token to the native port (ADR 0005 P6); the web host runs no serial
+   * sinks (O1), so such connectors stay on the legacy path there.
    */
   portToken: string;
   /** Universe per mapped output, in output order. */

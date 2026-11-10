@@ -303,12 +303,4 @@ export class EffectEngine {
   public setModifiers(list: ModifierInstance[]): void {
     this.modifiers.splice(0, this.modifiers.length, ...list);
   }
-
-  /** Appends a modifier. */
-  public addModifier(m: ModifierInstance): void {
-    this.modifiers.push(m);
-  }
-
-  /** No-op — the host renders on its own clock. */
-  public render(_timeMs: number, _deltaTimeMs: number): void {}
 }

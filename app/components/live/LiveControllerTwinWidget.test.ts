@@ -21,6 +21,16 @@ vi.mock('~/utils/controllers/catalog', async () => {
   const def = { ...f.FAKE_APC, controls, svg: `<svg viewBox="0 0 100 120">${rects}</svg>` };
   return { getControllerDefinition: (key: string) => (key === f.FAKE_APC_KEY ? def : null) };
 });
+/** Counts the widget's coalesced repaint passes (it creates one flush). */
+const repaintRuns = { n: 0 };
+vi.mock('~/utils/live/led-feedback', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('~/utils/live/led-feedback')>();
+  return {
+    ...actual,
+    createCoalescedFlush: <P extends string>(run: (parts: ReadonlySet<P>) => void) =>
+      actual.createCoalescedFlush<P>((parts) => { repaintRuns.n++; run(parts); }),
+  };
+});
 vi.mock('~/utils/live/sections', async (importOriginal) => {
   const actual = await importOriginal<typeof import('~/utils/live/sections')>();
   return { ...actual, resolveSectionSource: vi.fn(actual.resolveSectionSource) };
@@ -113,7 +123,7 @@ beforeEach(() => {
   // The reactive Map's value type unwraps `status`; at runtime it stores the raw driver like the real store.
   controllerStore.drivers.set('inst-1', driver as never);
   resolveSpy.mockClear();
-  (globalThis as any).__pmMidi = undefined;
+  repaintRuns.n = 0;
 });
 
 describe('LiveControllerTwinWidget LED feedback', () => {
@@ -147,13 +157,12 @@ describe('LiveControllerTwinWidget LED feedback', () => {
     const wrapper = await mountTwin();
     driver.sent = [];
     resolveSpy.mockClear();
-    (globalThis as any).__pmMidi = {};
+    repaintRuns.n = 0;
 
     driver.emit({ controlId: 'pad-7-1', type: 'press', value: 1 });
     await flushPromises();
 
-    const w = (globalThis as any).__pmMidi.w;
-    expect(w['w:repaint'].n).toBe(1);
+    expect(repaintRuns.n).toBe(1);
     expect(resolveSpy.mock.calls.length).toBeLessThanOrEqual(liveStore.activePage!.sections!.length);
     // The pressed pad lights up; the preset switch re-colors the variant row (s-var keeps its shared color).
     expect(driver.sent.some(s => s.controlId === 'pad-7-1')).toBe(true);

@@ -106,6 +106,12 @@ export interface ArtNetBackend {
    */
   sendDmx(target: DmxTarget, data: Uint8Array): void;
   /**
+   * Removes the DMX routes of `targets` from this connection, so the bridge
+   * stops refreshing their last data (ADR 0005 hand-over: an output sink
+   * took over these targets). Sends the reduced table right away.
+   */
+  releaseDmx(targets: readonly DmxTarget[]): void;
+  /**
    * Polls `ip` directly (manual add of nodes outside the broadcast domain)
    * until the returned function is called; survives reconnects.
    */

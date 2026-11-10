@@ -19,7 +19,7 @@
 import { computed, effectScope, ref, shallowReactive, shallowRef, watch, type ComputedRef, type EffectScope, type Ref, type ShallowRef } from 'vue';
 import { ConnectorBase, connectors } from '@pixelmapper/extension-api';
 import type { ArtNetSinkRoute, ArtNetSinkSpec } from '@pixelmapper/extension-api';
-import type { ArtNetBackend } from '../bridge/backend';
+import type { ArtNetBackend, DmxTarget } from '../bridge/backend';
 import type { NodeDirectory } from '../bridge/node-directory';
 import type { NodeId, NodeState, PortRef } from '../bridge/protocol-model';
 import { isPortAddress, parsePortKey, portAddressOf, portKey, samePort } from '../bridge/protocol-model';
@@ -78,6 +78,11 @@ export class ArtNetNodeConnector extends ConnectorBase {
   private releaseDiscovery: (() => void) | null = null;
   private offEvents: (() => void)[] = [];
   private injected: NodeConnectorDeps | null;
+  /**
+   * Targets the legacy path (`sendFrame`) queued on the shared backend; the
+   * bridge keeps refreshing their last data until they are released.
+   */
+  private legacyTargets = new Map<string, DmxTarget>();
 
   constructor(id: string, deps?: NodeConnectorDeps) {
     super(id);
@@ -163,6 +168,7 @@ export class ArtNetNodeConnector extends ConnectorBase {
   async disconnect(): Promise<void> {
     this.scope?.stop();
     this.scope = null;
+    this.releaseLegacyTargets();
     this.releasePoll?.();
     this.releasePoll = null;
     this.releaseDiscovery?.();
@@ -251,7 +257,25 @@ export class ArtNetNodeConnector extends ConnectorBase {
     return JSON.stringify([artNetBridgeEndpoint(), this.sinkRoutes()]);
   }
 
-  /** Sends the universe to every output port mapped to it (fire-and-forget). */
+  /**
+   * Hand-over (ADR 0005, API 1.11): once the engine host runs this sink,
+   * the routes the legacy path left on the shared backend's connection are
+   * removed, so the bridge stops refreshing a stale frame next to the
+   * sink's own stream (two sources at the node).
+   */
+  override onSinkRunning(running: boolean): void {
+    super.onSinkRunning(running);
+    if (running) this.releaseLegacyTargets();
+  }
+
+  /** Removes the legacy path's routes from the shared backend (sink took over, connector removed). */
+  private releaseLegacyTargets() {
+    if (this.legacyTargets.size === 0) return;
+    this.deps.backend.releaseDmx([...this.legacyTargets.values()]);
+    this.legacyTargets.clear();
+  }
+
+  /** Legacy path: sends the universe to every output port mapped to it (fire-and-forget). */
   override sendFrame(dmxBuffer: Uint8Array, universe?: number): void {
     if (!universe) return;
     const node = this.node.value;
@@ -266,7 +290,7 @@ export class ArtNetNodeConnector extends ConnectorBase {
       const port = node.ports.find(p => samePort(p.port, ports[i]!));
       // Only ports that output now: a port switched to input carries no output Port-Address (contract §4).
       if (!port || !isOutputPort(port)) continue;
-      this.deps.backend.sendDmx({ nodeId: node.nodeId, portAddress: portAddressOf(port) }, dmxBuffer);
+      this.sendLegacy({ nodeId: node.nodeId, portAddress: portAddressOf(port) }, dmxBuffer);
     }
   }
 
@@ -277,8 +301,15 @@ export class ArtNetNodeConnector extends ConnectorBase {
     const addresses = this.portAddresses.value;
     for (let i = 0; i < this.outputCount; i++) {
       if (mapping[i] !== universe) continue;
-      this.deps.backend.sendDmx({ ip, portAddress: addresses[i] ?? defaultManualPortAddress(universe) }, dmxBuffer);
+      this.sendLegacy({ ip, portAddress: addresses[i] ?? defaultManualPortAddress(universe) }, dmxBuffer);
     }
+  }
+
+  /** Queues one universe on the shared backend and remembers the target (see `onSinkRunning`). */
+  private sendLegacy(target: DmxTarget, dmxBuffer: Uint8Array) {
+    const key = 'nodeId' in target ? `n|${target.nodeId}|${target.portAddress}` : `i|${target.ip}|${target.portAddress}`;
+    if (!this.legacyTargets.has(key)) this.legacyTargets.set(key, target);
+    this.deps.backend.sendDmx(target, dmxBuffer);
   }
 
   // ── Internals ────────────────────────────────

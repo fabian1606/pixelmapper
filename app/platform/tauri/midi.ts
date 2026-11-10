@@ -97,13 +97,7 @@ export function createTauriMidi(): MidiApi {
         let closed = false;
         const channel = new Channel<number[]>();
         channel.onmessage = (data) => {
-          // [DEBUG-midi] temporary: arrival time of note-on presses.
-          const isPress = (data[0]! & 0xf0) === 0x90 && (data[2] ?? 0) > 0;
-          const dbg = ((globalThis as any).__pmMidi ??= {});
-          const t0 = performance.now();
-          if (isPress) Object.assign(dbg, { at: t0, note: data[1], packets: [], frame: null });
           if (!closed) cb(Uint8Array.from(data));
-          if (isPress) dbg.handlerMs = performance.now() - t0;
         };
         const handle = invoke<number>('midi_open_input', { id: port.id, onMessage: channel })
           .catch((e: unknown) => {
@@ -132,26 +126,10 @@ export function createTauriMidi(): MidiApi {
           outputs.set(port.id, out);
         }
         const current = out;
-        // [DEBUG-midi] temporary: send rate, queue depth and queued time per LED message.
-        const sq = ((globalThis as any).__pmMidiOut ??= { sent: 0, pending: 0, maxPending: 0, waitMs: 0, maxWait: 0, ipcMs: 0, sysex: 0 });
-        sq.sent++;
-        if (bytes[0] === 0xf0) sq.sysex++;
-        sq.pending++;
-        sq.maxPending = Math.max(sq.maxPending, sq.pending);
-        const tq = performance.now();
         // Chained so messages reach the device in call order.
         current.queue = current.queue
           .then(() => current.handle)
-          .then((handle) => {
-            const ts = performance.now();
-            return invoke<void>('midi_send', bytes, { headers: { 'x-handle': String(handle) } }).finally(() => {
-              const te = performance.now();
-              sq.pending--;
-              sq.waitMs += te - tq;
-              sq.maxWait = Math.max(sq.maxWait, te - tq);
-              sq.ipcMs += te - ts;
-            });
-          })
+          .then(handle => invoke<void>('midi_send', bytes, { headers: { 'x-handle': String(handle) } }))
           .catch((e: unknown) => {
             // Reopen on the next send (e.g. the device was replugged); log once per connection.
             if (outputs.get(port.id) !== current) return;

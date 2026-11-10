@@ -507,13 +507,10 @@ export const useEngineStore = defineStore('engine', () => {
     return Math.max(1, Math.ceil(engine.dmxBuffer.length / 512));
   });
 
-  // Trigger reactive updates when the buffer grows after WASM render
+  /** Length of the latest preview's DMX (set in `onPreview`; the engine itself is `markRaw`). */
   const bufferLength = ref(512);
-  /** Incremented every render frame — lets fader computeds track individual DMX byte changes. */
+  /** Incremented on every preview — lets fader computeds track individual DMX byte changes. */
   const bufferRevision = ref(0);
-  watch(() => engine.dmxBuffer.length, (len) => {
-    bufferLength.value = len;
-  });
 
   const reactiveTotalUniverses = computed(() => {
     return Math.max(1, Math.ceil(bufferLength.value / 512));
@@ -795,7 +792,7 @@ export const useEngineStore = defineStore('engine', () => {
     return encodeIntensity(buildIntensityEntries(flatFixtures.value, masterLevel.value, groupLevels.value.values()));
   }
 
-  // ── Render loop state ─────────────────────────────────────────────────────
+  // ── Dispatch state ────────────────────────────────────────────────────────
 
   // Extension scope views re-project when the (mostly non-reactive) model changes.
   watch([layoutRevision, channelsRevision, sceneNodes], bumpModelTick);
@@ -908,7 +905,7 @@ export const useEngineStore = defineStore('engine', () => {
 
   /**
    * Start the engine wiring once (idempotent): wait for WASM, then install
-   * watchers, plugin hooks and the render loop. Returns the same promise to
+   * watchers, plugin hooks and the microtask packet dispatch. Returns the same promise to
    * every caller, so `loadProject` can await it before applying a project.
    * MUST NOT touch project state (scene, presets, modifiers, pages, bases,
    * BPM): it may finish after a project was applied.
@@ -934,7 +931,7 @@ export const useEngineStore = defineStore('engine', () => {
     };
     if (engine.failure.value) engine.onFailure(engine.failure.value);
 
-    // Wait for WASM to be fully loaded before setting up watches and render loop
+    // Wait for the engine host before setting up watchers and packet dispatch
     await engine.ready;
 
     const history = useHistory();
@@ -1178,8 +1175,9 @@ export const useEngineStore = defineStore('engine', () => {
   }
 
   /**
-   * Inner flush: rebuild packets and dispatch to the worker engine.
-   * The worker renders and posts frames back via onFrame — no render/sendFrame here.
+   * Inner flush: rebuild packets and dispatch them to the engine host.
+   * The host renders on its own clock; results come back as previews
+   * (`onPreview`) — no render or `sendFrame` here.
    */
   function _doFlush(): void {
     trace('flush.rebuild', rebuildLayoutAndChannels);

@@ -37,6 +37,9 @@ export abstract class ConnectorBase implements Connector {
   /** Bumped when `outputSink()` may return something else (API 1.8, ADR 0005 D2). */
   sinkRevision: Ref<number> = ref(0);
 
+  /** True while the engine host runs this instance's output sink (API 1.11, see `onSinkRunning`). */
+  sinkRunning: Ref<boolean> = ref(false);
+
   constructor(id: string) {
     this.id = id;
   }
@@ -80,12 +83,12 @@ export abstract class ConnectorBase implements Connector {
   abstract disconnect(): Promise<void>;
 
   /**
-   * One universe per active output per frame (outputCount > 0). MUST be
-   * non-blocking (fire-and-forget writes).
+   * Legacy path: one universe per active output per preview (outputCount
+   * > 0), only while no sink runs. MUST be non-blocking (fire-and-forget).
    */
   sendFrame(_dmxBuffer: Uint8Array, _universe?: number): void {}
 
-  /** Every frame while connected, for connectors without DMX outputs. */
+  /** Legacy path: once per preview while connected, for connectors without DMX outputs. */
   onEngineState?(state: ConnectorEngineState): void;
 
   /**
@@ -94,6 +97,15 @@ export abstract class ConnectorBase implements Connector {
    */
   outputSink(): OutputSinkSpec | null {
     return null;
+  }
+
+  /**
+   * The host started / stopped running this instance's sink (see
+   * `Connector.onSinkRunning`). Subclasses that keep legacy output state
+   * override it and call `super.onSinkRunning(running)`.
+   */
+  onSinkRunning(running: boolean): void {
+    this.sinkRunning.value = running;
   }
 
   /** Tells the host to re-read `outputSink()` (call after every change of its inputs). */

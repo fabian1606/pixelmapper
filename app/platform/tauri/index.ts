@@ -1,14 +1,15 @@
 /**
- * Tauri platform (ADR 0003 D4): the web platform plus native overrides.
+ * Tauri platform (ADR 0003 D4): every capability is native — the in-process
+ * Art-Net bridge (`artnetBridge`), `http` and `resources` (ADR 0004 D19),
+ * `midi` and `serial` (step 3; ports are chosen in the in-app
+ * `SerialPortPickerHost`) and the native engine host (`createEngineHost`,
+ * ADR 0005 P5).
  *
- * Every capability not yet ported keeps its web implementation (or `null`
- * where WKWebView lacks it). Ported so far: the in-process Art-Net bridge
- * (`artnetBridge`), `http` and `resources` (ADR 0004 D19), `midi` and
- * `serial` (step 3; ports are chosen in the in-app `SerialPortPickerHost`),
- * and the native engine host (`createEngineHost`, ADR 0005 P5).
+ * Nothing is imported from `../web`: that module re-exports the worker engine
+ * host, and importing it would emit the WASM engine worker chunk into the
+ * desktop bundle although it never starts there.
  */
 import type { Platform } from '@pixelmapper/extension-api';
-import { createWebPlatform } from '../web';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { createTauriArtNetBridge } from './artnet-bridge';
@@ -30,7 +31,6 @@ const TRAFFIC_LIGHT_INSET = 92;
 /** Entry point resolved by the `#platform` alias in Tauri builds. */
 export function createPlatform(): Platform {
   return {
-    ...createWebPlatform(),
     kind: 'tauri',
     artnetBridge: createTauriArtNetBridge(),
     midi: createTauriMidi(),

@@ -8,17 +8,20 @@
  *   `setSinks` (compared by value), so revision bumps that do not change a
  *   spec cost nothing on the host.
  * - **Map events back:** `sink.error` / `sink.stats` from the host become
- *   connector `logs` / `status` / `errorMessage` (`applySinkEvent`) and
- *   reactive per-connector stats for the UI.
- *
+ *   connector `logs` / `status` / `errorMessage` (`applySinkEvent`).
  * - **Legacy split:** `running()` = connectors whose sink the host runs
  *   (`supportsSink`); they get no `sendFrame` / `onEngineState` anymore.
  *   Every other connector stays on the legacy path, fed from previews.
+ * - **Hand-over:** a connector entering or leaving `running()` is told via
+ *   `onSinkRunning(true | false)` (API 1.11), so it can release legacy
+ *   output state that would otherwise keep a second source alive (e.g. the
+ *   Art-Net bridge refreshing the last legacy frame of its routes).
  *
- * P3: the web host runs `artnet` (WebSocket bridge) and `ws-frames` sinks
- * in its worker and emits their events; P5 (desktop) follows.
+ * Which sinks run where: web worker = `artnet` over a WebSocket bridge and
+ * `ws-frames` (`sinks/support.ts`); desktop = `artnet` in-process and
+ * `serial-esp` (`app/platform/tauri/native-sinks.ts`).
  */
-import { shallowReactive, watch, type WatchStopHandle } from 'vue';
+import { watch, type WatchStopHandle } from 'vue';
 import type { Connector, OutputSinkEvent, OutputSinkSpec } from '@pixelmapper/extension-api';
 import type { SinkAssignment } from './engine-host';
 
@@ -156,10 +159,6 @@ export interface OutputRouterOptions {
 export interface OutputRouter {
   /** Maps a sink event from the engine host onto its connector. */
   handleEvent(event: OutputSinkEvent): void;
-  /** Latest sink statistics per connector id (reactive). */
-  readonly stats: ReadonlyMap<string, SinkStats>;
-  /** The sink set last handed to the host. */
-  current(): readonly SinkAssignment[];
   /** Ids of connectors whose sink the host runs (no legacy output for them). */
   running(): ReadonlySet<string>;
   /** Stops watching (the host keeps the last set). */
@@ -170,11 +169,9 @@ export interface OutputRouter {
 export function createOutputRouter(options: OutputRouterOptions): OutputRouter {
   const now = options.now ?? (() => Date.now());
   const states = new Map<string, SinkEventState>();
-  const stats = shallowReactive(new Map<string, SinkStats>());
   /** Connectors whose `outputSink()` threw (logged once per connector). */
   const reportedErrors = new Set<string>();
-  let current: SinkAssignment[] = [];
-  let currentKey = sinkSetKey(current);
+  let currentKey = sinkSetKey([]);
   let running: ReadonlySet<string> = new Set();
   const supports = options.supportsSink ?? (() => false);
 
@@ -189,15 +186,16 @@ export function createOutputRouter(options: OutputRouterOptions): OutputRouter {
     (sinks) => {
       const key = sinkSetKey(sinks);
       if (key === currentKey) return;
-      current = sinks;
       currentKey = key;
+      const prevRunning = running;
       running = new Set(sinks.filter(s => supports(s.spec)).map(s => s.connectorId));
       // Forget bookkeeping of connectors that no longer have a sink.
       const ids = new Set(sinks.map(s => s.connectorId));
       for (const id of [...states.keys()]) {
-        if (!ids.has(id)) { states.delete(id); stats.delete(id); }
+        if (!ids.has(id)) states.delete(id);
       }
       options.setSinks(sinks);
+      notifyHandOver(options.connectors(), prevRunning, running);
     },
     { immediate: true },
   );
@@ -209,11 +207,27 @@ export function createOutputRouter(options: OutputRouterOptions): OutputRouter {
       let state = states.get(event.connectorId);
       if (!state) states.set(event.connectorId, state = createSinkEventState());
       applySinkEvent(connector, event, state, now());
-      if (state.stats) stats.set(event.connectorId, state.stats);
     },
-    stats,
-    current: () => current,
     running: () => running,
     stop: stopWatch,
   };
+}
+
+/**
+ * Tells connectors whose sink started or stopped running (`onSinkRunning`).
+ * Called after `setSinks`, so a connector releasing its legacy output does
+ * so once the host already has its sink. Removed connectors are not told.
+ */
+function notifyHandOver(connectors: readonly Connector[], prev: ReadonlySet<string>, next: ReadonlySet<string>): void {
+  for (const c of connectors) {
+    const was = prev.has(c.id);
+    const is = next.has(c.id);
+    if (was === is) continue;
+    try {
+      c.onSinkRunning?.(is);
+    }
+    catch (err) {
+      console.warn(`[output-router] ${c.meta.type} onSinkRunning() failed:`, err);
+    }
+  }
 }

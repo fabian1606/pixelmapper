@@ -14,9 +14,10 @@
  * - `bufferedAmount` is 0: control messages are small, frame-set
  *   backpressure is handled in the worker.
  *
- * When the host owns no sockets (`sinkSockets.open` → null: native desktop host,
- * tests, older hosts) each attempt falls back to `fallback` (a plain
- * WebSocket), and DMX takes the legacy path through the backend.
+ * When the host owns no sockets (`sinkSockets.open` → null: tests, older
+ * hosts) each attempt falls back to `fallback` (a plain WebSocket), and DMX
+ * takes the legacy path through the backend. The desktop app never uses
+ * this transport (in-process bridge, `in-process-transport.ts`).
  */
 import { sinkSockets, type SinkSocket, type SinkSocketHandlers } from '@pixelmapper/extension-api';
 import type { BridgeTransportFactory } from './bridge-transport';

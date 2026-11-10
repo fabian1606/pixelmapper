@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { EngineFailure } from './engine-abi';
 
+// Every test re-imports the engine module graph after `vi.resetModules()`;
+// under a fully parallel run that import alone has exceeded the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
 /** Stubbed engine workers (the real one needs the WASM build). */
 const workers: FakeWorker[] = [];
 

@@ -14,7 +14,7 @@ import { createKindFixture, getKind } from '~/utils/kinds/kind-host';
 import { useEngineStore } from '~/stores/engine-store';
 import strips from '../neopixel-strip/extension';
 import { EspSerialConnector } from './serial-connector';
-import { EspNowBridgeConnector } from './espnow-bridge-connector';
+import { EspNowBridgeConnector, SINK_LAYOUT_REFRESH_MS } from './espnow-bridge-connector';
 import { LAYOUT_REFRESH_MS, WsStripConnector } from './ws-strip-connector';
 import { fakeSinkSockets } from './testing/fake-sink-sockets';
 
@@ -139,6 +139,41 @@ describe('ESP-NOW bridge sink', () => {
     c.applyConfig({ fixtureId: null });
     expect(c.sinkRevision.value).toBeGreaterThan(rev);
     expect(c.outputSink()).toBeNull();
+    await c.disconnect();
+  });
+});
+
+describe('ESP-NOW bridge re-patch while its sink runs (ADR 0005 P7)', () => {
+  it('re-reads the layout on a timer (no onEngineState) and bumps sinkRevision on a re-patch', async () => {
+    installHost('[boot] bridge\n');
+    const store = useEngineStore();
+    const f = createKindFixture(getKind('neopixel-strip')!.def, { id: 'strip-1', config: { shapeType: 'line', ledCount: 1, ledsPerMeter: 1, groupSize: 1, chipType: 'WS2812B', clockwise: true, points: [] } as Json });
+    f.startAddress = 21;
+    store.sceneNodes.push(f);
+    const c = EspNowBridgeConnector.fromConfig('now-1', { fixtureId: 'strip-1' });
+    await c.connect();
+    vi.useFakeTimers();
+    try {
+      c.onSinkRunning(true);
+      vi.advanceTimersByTime(SINK_LAYOUT_REFRESH_MS);
+      const rev = c.sinkRevision.value;
+
+      // Re-patch without any engine state reaching the connector.
+      (store.sceneNodes.at(-1) as typeof f).startAddress = 101;
+      vi.advanceTimersByTime(SINK_LAYOUT_REFRESH_MS);
+      expect(c.sinkRevision.value).toBeGreaterThan(rev);
+      expect(c.outputSink()?.channels).toEqual({ r: 100, g: 101, b: 102, dimmer: -1 });
+
+      // Unchanged layout: no bump; stopped sink: timer gone.
+      const after = c.sinkRevision.value;
+      vi.advanceTimersByTime(3 * SINK_LAYOUT_REFRESH_MS);
+      expect(c.sinkRevision.value).toBe(after);
+      c.onSinkRunning(false);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    finally {
+      vi.useRealTimers();
+    }
     await c.disconnect();
   });
 });

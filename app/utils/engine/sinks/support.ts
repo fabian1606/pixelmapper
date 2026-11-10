@@ -4,9 +4,8 @@
  * the main thread can import it (`WorkerEngineHost.supportsSink`).
  *
  * - `artnet` over a WebSocket bridge (`pmnet-bridge serve`): yes.
- *   Over the in-process bridge (desktop app): no — the WebView worker has
- *   no access to it; the legacy path keeps serving it until the native
- *   engine host (P5) runs it.
+ *   Over the in-process bridge: no — that is the desktop app, whose native
+ *   engine host runs it (`app/platform/tauri/native-sinks.ts`).
  * - `ws-frames` (ESP strip nodes): yes.
  * - `serial-esp`: no (ADR 0005 O1: a transferred `port.writable` still
  *   writes on the main thread's event loop, so it would gain nothing).
