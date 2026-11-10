@@ -1,5 +1,7 @@
+import { getHostApi } from './host';
+
 /**
- * Output sinks (ADR 0005 D2, API 1.8).
+ * Output sinks (ADR 0005 D2, API 1.8; sink sockets API 1.9).
  *
  * A connector that wants real-time output describes **where** its data goes
  * instead of receiving `sendFrame` calls: `Connector.outputSink()` returns a
@@ -185,3 +187,79 @@ export interface SinkStatsEvent {
 
 /** Status events of running sinks; the host maps them onto the connector's `status` and `logs`. */
 export type OutputSinkEvent = SinkErrorEvent | SinkStatsEvent;
+
+// ── Sink sockets (API 1.9) ──────────────────────────
+
+/**
+ * Callbacks of a sink socket. Called asynchronously, never from `open`.
+ */
+export interface SinkSocketHandlers {
+  /** The socket is open; `send` may be used. */
+  onOpen(): void;
+  /** One message from the peer (text, or binary as bytes). */
+  onMessage(data: string | Uint8Array): void;
+  /**
+   * The socket is gone (also when it never opened, or the engine host
+   * restarted): the WebSocket close code, 1006 when there was none. Not
+   * called after `close()`.
+   */
+  onClose(code: number, reason: string): void;
+}
+
+/**
+ * Control side of a WebSocket that the engine host owns (ADR 0005 D5,
+ * web: the engine worker). The connector keeps its control traffic
+ * (handshake, commands, logs, version requests) and sends it through
+ * here; the host sends the per-frame data of every sink whose URL equals
+ * the socket's URL (`ArtNetSinkSpec.bridge.url`, `WsFramesSinkSpec.url`)
+ * into the same socket, so the peer sees one client and the message order
+ * of both stays the order of one socket.
+ */
+export interface SinkSocket {
+  /** True between `onOpen` and the close. */
+  readonly isOpen: boolean;
+  /** Sends one message (control traffic; bytes are copied). May throw when the socket is gone. */
+  send(data: string | Uint8Array): void;
+  /**
+   * Whether sink frames may flow into this socket now. False after open;
+   * the connector sets it once its handshake is done (e.g. the Art-Net
+   * bridge `hello`). The host resets it when the socket closes.
+   */
+  setReady(ready: boolean): void;
+  /** Closes the socket. Idempotent; no handler runs afterwards. */
+  close(): void;
+}
+
+/** Host service behind `sinkSockets` (API 1.9). */
+export interface SinkSocketApi {
+  /**
+   * Opens a WebSocket to `url` in the engine host. One socket per URL: a
+   * second `open` for the same URL closes the first. Returns null when the
+   * engine host does not own sockets (desktop app, tests, older hosts):
+   * the connector then opens its WebSocket itself and stays on the legacy
+   * output path for that URL.
+   */
+  open(url: string, handlers: SinkSocketHandlers): SinkSocket | null;
+}
+
+/**
+ * Sockets owned by the engine host (API 1.9, ADR 0005 D5). Null-safe
+ * outside the app: `open` returns null without a host or on hosts before
+ * 1.9.
+ *
+ * @example
+ * const socket = sinkSockets.open(url, { onOpen, onMessage, onClose })
+ *   ?? openOwnWebSocket(url); // fallback: legacy path
+ */
+export const sinkSockets: SinkSocketApi = {
+  open(url, handlers) {
+    let host: ReturnType<typeof getHostApi>;
+    try {
+      host = getHostApi();
+    }
+    catch {
+      return null;
+    }
+    return host.sinkSockets?.open(url, handlers) ?? null;
+  },
+};

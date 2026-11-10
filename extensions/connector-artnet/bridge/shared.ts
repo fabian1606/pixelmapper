@@ -4,8 +4,9 @@
  *
  * Both platforms use `WsBridgeBackend`; only its transport differs: the
  * desktop app (whose platform provides `artnetBridge`) talks to the bridge
- * built into the app, the browser to `pmnet-bridge serve` over a WebSocket
- * at the configured URL. Tests can install another backend with
+ * built into the app, the browser to `pmnet-bridge serve` at the configured
+ * URL through the WebSocket the engine worker owns (worker relay, ADR 0005
+ * D5). Tests can install another backend with
  * `installArtNetBackend` without touching connectors or components.
  */
 import { shallowRef } from 'vue';
@@ -15,6 +16,7 @@ import type { ArtNetBackend } from './backend';
 import { NodeDirectory } from './node-directory';
 import { WsBridgeBackend } from './ws-bridge-backend';
 import { createInProcessTransport, IN_PROCESS_BRIDGE_LABEL } from './in-process-transport';
+import { createWorkerRelayTransport } from './worker-relay-transport';
 import { EXTENSION_VERSION } from '../version';
 
 /** Default bridge address (`pmnet-bridge serve`). */
@@ -88,7 +90,10 @@ export function createArtNetBackend(bridge: ArtNetBridgeApi | null = platformArt
   if (bridge) {
     return new WsBridgeBackend({ url: () => IN_PROCESS_BRIDGE_LABEL, clientVersion: EXTENSION_VERSION, transport: createInProcessTransport(bridge) });
   }
-  return new WsBridgeBackend({ url: getBridgeUrl, clientVersion: EXTENSION_VERSION, unsupportedReason: bridgeUnsupportedReason });
+  // Browser: the engine worker owns the socket and sends the DMX (ADR 0005
+  // D5); the backend's control traffic is relayed into it. Without a host
+  // that owns sockets this falls back to a plain WebSocket.
+  return new WsBridgeBackend({ url: getBridgeUrl, clientVersion: EXTENSION_VERSION, unsupportedReason: bridgeUnsupportedReason, transport: createWorkerRelayTransport() });
 }
 
 /**

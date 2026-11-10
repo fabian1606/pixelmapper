@@ -1,8 +1,7 @@
 /**
- * Web engine host (ADR 0005 D4): the two output paths of the worker — every
- * rendered frame to legacy connectors, previews acknowledged after their
- * consumers ran — and sinks forwarded to the worker and replayed after a
- * respawn.
+ * Web engine host (ADR 0005 D4, P3): previews acknowledged after their
+ * consumers ran, sink events and heartbeats, sinks forwarded to the worker
+ * and replayed after a respawn, sink-socket relays closed on a respawn.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OutputSinkSpec } from '@pixelmapper/extension-api';
@@ -42,13 +41,34 @@ async function createHost() {
 }
 
 describe('WorkerEngineHost output paths', () => {
-  it('passes every legacy frame through without an ack', async () => {
+  it('forwards sink events and treats any worker message as a heartbeat', async () => {
     const host = await createHost();
-    const frames: number[] = [];
-    host.onLegacyFrame(f => frames.push(f.elapsedMs));
-    for (let i = 0; i < 3; i++) workers[0]!.emit({ type: 'frame', dmx: new Uint8Array(512), elapsedMs: i * 16 });
-    expect(frames).toEqual([0, 16, 32]);
-    expect(workers[0]!.sent('preview-ack')).toHaveLength(0);
+    const events: string[] = [];
+    host.onEvent(e => events.push(e.type));
+    workers[0]!.emit({ type: 'heartbeat' });
+    workers[0]!.emit({ type: 'sink.stats', connectorId: 'c1', fps: 44, drops: 0, lastSendAt: 1 });
+    workers[0]!.emit({ type: 'sink.error', connectorId: 'c1', message: 'x', fatal: false, at: 1 });
+    expect(events).toEqual(['sink.stats', 'sink.error']);
+  });
+
+  it('runs artnet (websocket bridge) and ws-frames sinks, not serial or the in-process bridge', async () => {
+    const host = await createHost();
+    expect(host.supportsSink({ kind: 'artnet', bridge: { transport: 'websocket', url: 'ws://b' }, routes: [], sync: true })).toBe(true);
+    expect(host.supportsSink({ kind: 'artnet', bridge: { transport: 'in-process' }, routes: [], sync: true })).toBe(false);
+    expect(host.supportsSink({ kind: 'ws-frames', url: 'ws://n', encoding: 'esp-pixels', slots: [] })).toBe(true);
+    expect(host.supportsSink(SPEC)).toBe(false);
+  });
+
+  it('reports open sink sockets closed on a respawn', async () => {
+    const host = await createHost();
+    const closes: number[] = [];
+    const socket = host.openSinkSocket('ws://b', { onOpen() {}, onMessage() {}, onClose: code => closes.push(code) });
+    expect(socket).not.toBeNull();
+    expect(workers[0]!.sent('socket.open')).toHaveLength(1);
+    host.respawn();
+    await Promise.resolve();
+    expect(closes).toEqual([1006]);
+    expect(socket!.isOpen).toBe(false);
   });
 
   it('acks a preview after its consumers ran, also when one throws', async () => {
