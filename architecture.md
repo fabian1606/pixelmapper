@@ -77,7 +77,7 @@ pixelmapper/
 ├── rs-engine/
 │   ├── core/                      # Engine, binary protocol, signatures, phase/beat clock, ModifierRuntime (wasm-pack → core/pkg)
 │   └── canvas/                    # 2D renderer: generic kind primitives + handles (WASM only, wasm-pack → canvas/pkg)
-├── src-tauri/                     # Desktop app (Tauri 2): native commands (built-in Art-Net bridge artnet.rs, midi.rs, net.rs HTTP/resources, menu, files, mcp), config, icons — ADR 0003
+├── src-tauri/                     # Desktop app (Tauri 2): native commands (built-in Art-Net bridge artnet.rs, midi.rs, serial.rs, net.rs HTTP/resources, menu, files, mcp), config, icons — ADR 0003
 ├── scripts/                       # build-plugins, build-extensions, check-extensions, check-zero-extensions, generate-ai-docs, build-wasm, start-pmnet-bridge
 ├── supabase/migrations/           # Database schema (005 content plugins, 006 extensions)
 └── pio*/                          # ESP32 firmware (out of scope; must implement frames 0x21/0x22)
