@@ -161,6 +161,62 @@ describe('ArtNetNodeConnector — DMX out', () => {
   });
 });
 
+describe('ArtNetNodeConnector — output sink (ADR 0005 D2)', () => {
+  it('describes the same routes sendFrame uses, through the bridge, and bumps sinkRevision on change', async () => {
+    const { backend, deps } = await setup();
+    backend.emit({ type: 'node', node: makeNode() });
+    const c = create({ ...ArtNetNodeConnector.configForNode(makeNode()), outputMapping: [2, 2, 0, 7] }, deps);
+    expect(c.outputSink()).toBeNull();
+    const before = c.sinkRevision.value;
+    await c.connect();
+    expect(c.sinkRevision.value).toBeGreaterThan(before);
+    expect(c.outputSink()).toEqual({
+      kind: 'artnet',
+      bridge: { transport: 'websocket', url: 'ws://127.0.0.1:7777' },
+      routes: [
+        { universe: 2, target: { nodeId: '7FF0:8A1B2C3D', portAddress: 1 } },
+        { universe: 2, target: { nodeId: '7FF0:8A1B2C3D', portAddress: 2 } },
+        { universe: 7, target: { nodeId: '7FF0:8A1B2C3D', portAddress: 4 } },
+      ],
+      sync: true,
+    });
+
+    // A port switched to input carries no output (like sendFrame).
+    let rev = c.sinkRevision.value;
+    backend.emit({ type: 'node', node: makeNode({ ports: [1, 2, 3, 4].map(b => makePort(b, b, b === 4 ? { direction: 'input' } : {})) }) });
+    await nextTick();
+    await nextTick();
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()?.routes.map(r => r.target)).toEqual([
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 1 },
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 2 },
+    ]);
+
+    // Node offline: the sink stays (the bridge holds the route), with no routes.
+    rev = c.sinkRevision.value;
+    backend.emit({ type: 'nodeGone', nodeId: '7FF0:8A1B2C3D', lastSeen: 0 });
+    await nextTick();
+    await nextTick();
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()?.routes).toEqual([]);
+
+    rev = c.sinkRevision.value;
+    await c.disconnect();
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()).toBeNull();
+  });
+
+  it('routes a manual target by IP and Port-Address', async () => {
+    const { deps } = await setup();
+    const c = create({ ...ArtNetNodeConnector.configForIp('10.0.0.60'), ...ArtNetNodeConnector.manualOutputsPatch([{ universe: 1, portAddress: 0 }, { universe: 3, portAddress: 17 }]) }, deps);
+    await c.connect();
+    expect(c.outputSink()?.routes).toEqual([
+      { universe: 1, target: { ip: '10.0.0.60', portAddress: 0 } },
+      { universe: 3, target: { ip: '10.0.0.60', portAddress: 17 } },
+    ]);
+  });
+});
+
 describe('ArtNetNodeConnector — manual target', () => {
   it('sends unicast to the IP by the configured Port-Address while the device does not answer ArtPoll', async () => {
     const { backend, deps } = await setup();

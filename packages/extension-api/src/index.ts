@@ -19,6 +19,7 @@ export * from './replaceables';
 export * from './live';
 export * from './kinds';
 export * from './connectors';
+export * from './output-sinks';
 export { ConnectorBase } from './connector-base';
 export { ControllerDriverBase } from './controller-base';
 export * from './commands';
