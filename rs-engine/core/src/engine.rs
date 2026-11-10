@@ -9,7 +9,9 @@
 //      signature (scalar channels / rgb heads / pan-tilt heads), compute
 //      phase and seeds, run the plugin through `ModifierRuntime`, blend,
 //   5. intensity: scale channels by their factor (master / group dimmers),
-//   6. write the DMX buffer with per-channel range remapping.
+//   6. write the DMX buffer with per-channel range remapping,
+//   7. output layers: fader overrides, then the highlight blink
+//      (output_layers.rs, ADR 0005 D1) — `dmx_buffer` is the final output.
 // Modifiers themselves live in content plugins; the core only orchestrates.
 // Effects and instances compute on the projection of the heads onto their
 // view face (view faces plan, Phase 5): `views` caches the projected
@@ -19,6 +21,7 @@ use crate::beat_clock::BeatClock;
 use crate::speed_layer::SpeedLayer;
 use crate::distribution::Distribution;
 use crate::effects::{render_effects, EffectDef, EffectsFrame};
+use crate::output_layers::OutputLayers;
 use crate::phase::{phase_speed, speed_phase};
 use crate::room::Room;
 use crate::runtime::{ctx, sample, FrameCtx, ModifierRuntime, NullRuntime, PluginRef, Sample};
@@ -322,6 +325,12 @@ pub struct EffectEngine {
     /// Intensity factors (dmx index, 0..1) from master / group dimmers,
     /// applied after the modifiers. Channels not listed stay at full.
     intensity: Vec<(usize, f32)>,
+    /// Fader overrides + highlight written onto `dmx_buffer` after the remap
+    /// (packets 0x19 / 0x1A; ADR 0005 D1).
+    pub output: OutputLayers,
+    /// Host wall clock (ms since the Unix epoch) of the next frame; drives
+    /// the highlight blink phase (`set_wall_clock`).
+    wall_ms: f64,
 }
 
 impl Default for EffectEngine {
@@ -361,6 +370,8 @@ impl EffectEngine {
             target_head: Vec::new(),
             perms: std::collections::HashMap::new(),
             intensity: Vec::new(),
+            output: OutputLayers::default(),
+            wall_ms: 0.0,
         }
     }
 
@@ -425,6 +436,8 @@ impl EffectEngine {
             0x16 => crate::bin_protocol::parse_modifiers_bin(self, data),
             0x17 => crate::bin_protocol::parse_effects_bin(self, data),
             0x18 => crate::bin_protocol::parse_intensity_bin(self, data),
+            0x19 => crate::bin_protocol::parse_overrides_bin(self, data),
+            0x1A => crate::bin_protocol::parse_highlight_bin(self, data),
             _ => -1,
         }
     }
@@ -486,6 +499,13 @@ impl EffectEngine {
     /// underneath and every output (DMX, preview) shows the dimmed level.
     pub fn set_intensity(&mut self, entries: Vec<(usize, f32)>) {
         self.intensity = entries.into_iter().map(|(i, f)| (i, f.clamp(0.0, 1.0))).collect();
+    }
+
+    /// Sets the host wall clock (ms since the Unix epoch) used by the next
+    /// `render` for the highlight blink phase (see output_layers.rs). Hosts
+    /// call it before every render; f64 keeps millisecond precision.
+    pub fn set_wall_clock(&mut self, wall_ms: f64) {
+        self.wall_ms = wall_ms;
     }
 
     /// Updates chaser configs of channels.
@@ -778,6 +798,9 @@ impl EffectEngine {
             if t.dmx_index >= self.dmx_buffer.len() { continue; }
             self.dmx_buffer[t.dmx_index] = remap_range(self.render_buffer[t.dmx_index], t.range_min, t.range_max) as u8;
         }
+
+        // 6. Output layers (fader overrides, highlight): the final output.
+        self.output.apply(&mut self.dmx_buffer, self.wall_ms);
     }
 
     /// Runs one modifier instance and blends its output.

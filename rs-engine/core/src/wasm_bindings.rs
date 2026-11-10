@@ -81,8 +81,16 @@ impl WasmEngine {
         self.engine.render(time_ms, delta_time_ms);
     }
 
+    /// Sets the wall clock (ms since the Unix epoch, `Date.now()`) for the
+    /// next render: drives the highlight blink phase (output_layers.rs).
+    #[wasm_bindgen]
+    pub fn set_wall_clock(&mut self, wall_ms: f64) {
+        self.engine.set_wall_clock(wall_ms);
+    }
+
     /// Dispatches a binary packet payload (0x14 layout, 0x15 channels,
-    /// 0x16 modifiers, 0x17 effects, 0x18 intensity). Returns the item count, or -1 on error.
+    /// 0x16 modifiers, 0x17 effects, 0x18 intensity, 0x19 overrides,
+    /// 0x1A highlight). Returns the item count, or -1 on error.
     #[wasm_bindgen]
     pub fn dispatch(&mut self, packet_type: u8, data: &[u8]) -> i32 {
         self.engine.dispatch_bin(packet_type, data)
@@ -114,7 +122,8 @@ impl WasmEngine {
         out
     }
 
-    /// Zero-copy view of the DMX buffer (re-fetch after any dispatch).
+    /// Zero-copy view of the final DMX buffer (output layers applied;
+    /// re-fetch after any dispatch).
     #[wasm_bindgen]
     pub fn get_dmx_view(&self) -> js_sys::Uint8Array {
         // SAFETY: valid until the buffer is resized by a later dispatch.

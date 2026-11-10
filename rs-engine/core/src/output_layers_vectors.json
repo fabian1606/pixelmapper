@@ -1,0 +1,61 @@
+{
+  "_comment": "Golden vectors for the output layers (ADR 0005 D1): fader overrides, then the highlight blink, written onto a rendered DMX buffer. Shared by output_layers_tests.rs (cargo test) and app/utils/engine/output-layers.test.ts (vitest: old main-thread JS path and WASM engine). halfPeriodMs null = the default 250 ms.",
+  "cases": [
+    {
+      "name": "no layers: frame unchanged",
+      "dmx": [10, 20, 30, 40, 50, 60, 70, 80],
+      "overrides": [],
+      "highlight": { "halfPeriodMs": 250, "slots": [] },
+      "wallMs": 0,
+      "expected": [10, 20, 30, 40, 50, 60, 70, 80]
+    },
+    {
+      "name": "overrides replace rendered bytes, out-of-range index ignored",
+      "dmx": [10, 20, 30, 40, 50, 60, 70, 80],
+      "overrides": [[0, 255], [3, 0], [7, 128], [8, 99], [4000, 1]],
+      "highlight": { "halfPeriodMs": 250, "slots": [] },
+      "wallMs": 0,
+      "expected": [255, 20, 30, 0, 50, 60, 70, 128]
+    },
+    {
+      "name": "highlight on phase (wall clock, Date.now scale)",
+      "dmx": [10, 20, 30, 40, 50, 60, 70, 80],
+      "overrides": [],
+      "highlight": { "halfPeriodMs": 250, "slots": [[1, 255, 0], [2, 255, 0], [3, 5, 5]] },
+      "wallMs": 1762790400125,
+      "expected": [10, 255, 255, 5, 50, 60, 70, 80]
+    },
+    {
+      "name": "highlight off phase keeps shutter open",
+      "dmx": [10, 20, 30, 40, 50, 60, 70, 80],
+      "overrides": [],
+      "highlight": { "halfPeriodMs": 250, "slots": [[1, 255, 0], [2, 255, 0], [3, 5, 5]] },
+      "wallMs": 1762790400375,
+      "expected": [10, 0, 0, 5, 50, 60, 70, 80]
+    },
+    {
+      "name": "highlight sits on top of overrides",
+      "dmx": [10, 20, 30, 40, 50, 60, 70, 80],
+      "overrides": [[1, 77], [5, 66]],
+      "highlight": { "halfPeriodMs": 250, "slots": [[1, 255, 0], [9, 255, 0]] },
+      "wallMs": 499,
+      "expected": [10, 0, 30, 40, 50, 66, 70, 80]
+    },
+    {
+      "name": "half-period boundary is on",
+      "dmx": [0, 0, 0, 0],
+      "overrides": [],
+      "highlight": { "halfPeriodMs": 250, "slots": [[0, 200, 1]] },
+      "wallMs": 500,
+      "expected": [200, 0, 0, 0]
+    },
+    {
+      "name": "invalid half period falls back to 250 ms",
+      "dmx": [0, 0, 0, 0],
+      "overrides": [],
+      "highlight": { "halfPeriodMs": 0, "slots": [[0, 200, 1]] },
+      "wallMs": 250,
+      "expected": [1, 0, 0, 0]
+    }
+  ]
+}

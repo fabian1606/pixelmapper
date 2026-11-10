@@ -32,12 +32,14 @@ The ESP32 strips the header via a state-machine parser (`processByte` in `main.c
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v3 since ABI 7) |
 | `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v6 since ABI 9) |
 | `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
+| `TYPE_OVERRIDES_BIN` | `0x19` | Fader overrides on the final output (ABI 10, ADR 0005 D1) |
+| `TYPE_HIGHLIGHT_BIN` | `0x1A` | Highlight blink slots on the final output (ABI 10, ADR 0005 D1) |
 
 Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives plugin modules (`plugin-load`) and, next to each modifiers packet, the plugin table (index → content hash); these are worker messages, not framed packets.
 
 ## Send Policy
 
-Packets are sent **only on change**, tracked via revision counters in `engine-store.ts`:
+Packets are sent **only on change**, tracked via revision counters (and input identities for 0x18–0x1A) in `engine-store.ts`. Since ADR 0005 P1 a change is dispatched in a microtask of the same task (coalesced, one dispatch per packet type per task), not on the next animation frame (see [engine.md](engine.md#engine-storets--packets-and-dispatch)):
 
 - On first connect: all packets sent immediately
 - Subsequent frames: only the packet whose revision changed is sent
@@ -125,6 +127,30 @@ Channels with identical `chaserConfig` objects (all encoded fields, v2 fields in
 ### TYPE_INTENSITY_BIN (0x18)
 
 `u32 count; { u32 dmxIndex; f32 factor (0..1) }` — replaces the whole list; channels not listed stay at full (an empty list = no dimming). Built by `utils/engine/intensity.ts` (factor = master × covering group levels; DIMMER channels, or COLOR channels of fixtures without one). The engine multiplies the working values after the modifiers, before the range remap, so the DMX output and the 2D canvas preview both show it.
+
+### TYPE_OVERRIDES_BIN (0x19)
+
+```
+[count: u32 LE]
+for each override:
+  [dmx_index: u32 LE]      // 0-based absolute buffer index
+  [value: u8]              // raw DMX value (the encoder rounds + clamps to 0–255)
+```
+
+Replaces the whole list; count 0 = no overrides. Built by `encodeOverrides(overrideMap)` (`utils/engine/overrides.ts`). The engine writes each value onto `dmx_buffer` after the range remap (patched or not; indexes beyond the buffer are ignored), so the DMX output and the canvas show it. Truncated payloads and trailing bytes are rejected (-1). 5 bytes per entry.
+
+### TYPE_HIGHLIGHT_BIN (0x1A)
+
+```
+[half_period_ms: f32 LE]   // blink half period (encoder: HIGHLIGHT_HALF_PERIOD_MS = 250; ≤ 0 / NaN → 250)
+[count: u32 LE]
+for each slot:
+  [dmx_index: u32 LE]      // 0-based absolute buffer index
+  [on: u8]                 // value in the lit half (white / open)
+  [off: u8]                // value in the dark half (0; shutter and color wheel keep their open value)
+```
+
+Replaces the whole list; count 0 = no highlight. Built by `encodeHighlight(buildHighlightSlots(fixtures))` (`utils/engine/highlight-overlay.ts`). Applied after the overrides (on top of everything): `on` while `floor(wall_ms / half_period_ms) % 2 == 0`, with `wall_ms` the worker's `Date.now()` passed by `WasmEngine.set_wall_clock` before each render. Truncated payloads and trailing bytes are rejected (-1). 8 + 6 bytes per slot.
 
 ### TYPE_MODIFIERS_BIN (0x16)
 ```

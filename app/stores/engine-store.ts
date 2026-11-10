@@ -8,7 +8,7 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { useHistory, setPersistenceHooks, lastSeenSequenceNumber, clearHistory } from '~/components/engine/composables/use-history';
 import { useConnectionsStore } from '~/stores/connections-store';
 import {
-  TYPE_LAYOUT_BIN, TYPE_CHAN_BIN, TYPE_INTENSITY_BIN,
+  TYPE_LAYOUT_BIN, TYPE_CHAN_BIN, TYPE_INTENSITY_BIN, TYPE_OVERRIDES_BIN, TYPE_HIGHLIGHT_BIN,
   buildLayoutBin, buildChannelsBin, buildModifiersBin, buildEffectsBin,
 } from '~/utils/connectors/binary-encoder';
 import type { Effect } from '~/utils/effects/types';
@@ -34,7 +34,9 @@ import { useLiveModeStore } from '~/stores/live-mode-store';
 import { useControllerStore } from '~/stores/controller-store';
 import { SetModifiersCommand } from '~/components/engine/commands/set-modifiers-command';
 import { cloneModifiers } from '~/utils/engine/modifiers';
-import { applyHighlight, buildHighlightSlots, type HighlightSlot } from '~/utils/engine/highlight-overlay';
+import { buildHighlightSlots, encodeHighlight } from '~/utils/engine/highlight-overlay';
+import { encodeOverrides } from '~/utils/engine/overrides';
+import { createFlushThrottle, createMicrotaskCoalescer } from '~/utils/engine/dispatch-scheduling';
 import { buildIntensityEntries, encodeIntensity, type GroupLevel } from '~/utils/engine/intensity';
 import { getManifest, loadWasm, resolve as resolvePlugin, resolveErrors } from '~/utils/plugins/plugin-store';
 import { BUILTIN_PLUGINS } from '~/utils/plugins/builtin-index';
@@ -360,7 +362,7 @@ export const useEngineStore = defineStore('engine', () => {
    * the effects packet.
    */
   const effects = shallowRef<Effect[]>([]);
-  /** Bumped whenever the effects packet changes (render loop dispatch). */
+  /** Bumped whenever the effects packet changes (dispatched in a microtask, see *Packet dispatch*). */
   const effectLayersRevision = ref(0);
   /** Editor drag preview (one effect swapped in the packet only; no history, not saved). */
   let effectPreview: Effect | null = null;
@@ -541,7 +543,7 @@ export const useEngineStore = defineStore('engine', () => {
     return p ? modifiers.value.map(m => (m.id === p.id ? p : m)) : modifiers.value;
   }
 
-  /** Rebuilds the modifiers packet (the render loop dispatches it). */
+  /** Rebuilds the modifiers packet (dispatched in a microtask of this task). */
   function rebuildModifiersPacket(): void {
     ({ packet: modifiersPacket, plugins: modifierPlugins } = trace('packet.modifiers', () =>
       buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest)));
@@ -554,7 +556,7 @@ export const useEngineStore = defineStore('engine', () => {
     return p ? effects.value.map(e => (e.id === p.id ? p : e)) : effects.value;
   }
 
-  /** Rebuilds the effects packet (the render loop dispatches it). */
+  /** Rebuilds the effects packet (dispatched in a microtask of this task). */
   function rebuildEffectsPacket(): void {
     effectsPacket = trace('packet.effects', () => buildEffectsBin(engineEffects(), flatFixtures.value, sidebarPatternGroups(sceneNodes.value)));
     effectLayersRevision.value++;
@@ -571,8 +573,10 @@ export const useEngineStore = defineStore('engine', () => {
 
   /**
    * Priority 1 (highest): Manual channel overrides from the Simple Desk.
-   * Key = 0-based buffer index, value = 0–255.
-   * Future layers (programmer, background) will be inserted below this.
+   * Key = 0-based buffer index, value = 0–255. Applied by the engine onto its
+   * final output (packet 0x19, ADR 0005 D1); every write replaces the Map,
+   * which schedules the dispatch. Future layers (programmer, background)
+   * will be inserted below this.
    */
   const overrideMap = shallowRef(new Map<number, number>());
 
@@ -581,9 +585,13 @@ export const useEngineStore = defineStore('engine', () => {
     return overrideMap.value ?? new Map();
   }
 
-  /** Mixed output buffer (all layers combined). Read by faders + connectors. */
+  /**
+   * Latest final output frame exactly as the engine produced it (overrides
+   * and highlight included, ADR 0005 D1). Read-only preview for faders,
+   * connectors and the 3D view: the main thread never modifies it.
+   */
   let outputBuffer = new Uint8Array(0);
-  /** Accessor for the current mixed output buffer (not reactive — use bufferRevision). */
+  /** Accessor for the latest output frame (not reactive — use bufferRevision). */
   function getOutputBuffer(): Uint8Array { return outputBuffer; }
 
   /**
@@ -723,13 +731,17 @@ export const useEngineStore = defineStore('engine', () => {
 
   // ── Highlight layer ───────────────────────────────────────────────────────
 
-  /** Fixtures currently blinking white (identify on the rig); not persisted. */
+  /**
+   * Fixtures currently blinking white (identify on the rig); not persisted.
+   * The engine blinks them on top of its output (packet 0x1A, ADR 0005 D1);
+   * the slots are rebuilt on dispatch when the set or the patch changes.
+   */
   const highlightedFixtureIds = shallowRef(new Set<string | number>());
-  /** Buffer slots of the highlighted fixtures; rebuilt when the patch changes. */
-  let highlightSlots: HighlightSlot[] = [];
-  watch([highlightedFixtureIds, layoutRevision], ([ids]) => {
-    highlightSlots = ids.size === 0 ? [] : buildHighlightSlots(flatFixtures.value.filter(f => ids.has(f.id)));
-  });
+
+  /** The 0x1A payload for the highlighted fixtures in the current patch. */
+  function buildHighlightPayload(ids: ReadonlySet<string | number>): Uint8Array {
+    return encodeHighlight(ids.size === 0 ? [] : buildHighlightSlots(flatFixtures.value.filter(f => ids.has(f.id))));
+  }
 
   /** True when every one of `fixtures` is highlighted. */
   function isHighlighted(fixtures: Fixture[]): boolean {
@@ -754,9 +766,8 @@ export const useEngineStore = defineStore('engine', () => {
   const masterLevel = ref(1);
   /** Group dimmer faders by target key (`group:<id>` / `fixture:<id>`); not persisted. */
   const groupLevels = shallowRef(new Map<string, GroupLevel>());
-  /** Bumped when the intensity packet must be rebuilt (levels or patch changed). */
-  const intensityRevision = ref(0);
-  watch([masterLevel, groupLevels, layoutRevision], () => { intensityRevision.value++; });
+  // The intensity packet is re-sent when the levels or the patch change
+  // (compared on dispatch, see *Packet dispatch*).
 
   function setMasterLevel(level: number) {
     masterLevel.value = Math.min(1, Math.max(0, level));
@@ -799,12 +810,19 @@ export const useEngineStore = defineStore('engine', () => {
   let initialized = false;
   /** Engine wiring started by `initEngine` (null until the first call). */
   let initPromise: Promise<void> | null = null;
-  let animFrameId: number;
   let lastDispatchedLayout   = -1;
   let lastDispatchedChannels = -1;
   let lastDispatchedEffects  = -1;
   let lastDispatchedEffectLayers = -1;
-  let lastDispatchedIntensity = -1;
+  /** (master level, group levels Map, layout revision) of the last intensity packet. */
+  let lastIntensityInputs: readonly unknown[] = [];
+  /** Override Map of the last overrides packet (null = never sent). */
+  let lastOverrides: ReadonlyMap<number, number> | null = null;
+  /** Highlight set and layout revision of the last highlight packet (null = never sent). */
+  let lastHighlightIds: ReadonlySet<string | number> | null = null;
+  let lastHighlightLayout = -1;
+  /** True once the engine is ready: from then on changes are dispatched. */
+  let dispatchReady = false;
   /** Cheap fingerprint of layout-relevant fixture data — used to skip buildLayoutBin
    *  when only channel values changed (the common case during preset/flash transitions).
    *  `null` = no layout packet built yet: an empty project's fingerprint is
@@ -1040,26 +1058,17 @@ export const useEngineStore = defineStore('engine', () => {
     // Group indexes change with the layout.
     watch(layoutRevision, () => liveHub.refreshSignatureRequests());
 
-    // Frame-receive handler: called by the worker engine on every rendered frame.
-    // Runs off the main-thread render loop — Vue cascade can't block it.
+    // Frame-receive handler: called for every frame the engine worker posts.
+    // `onmessage` runs on the main thread, so a busy main thread delays it
+    // (ADR 0005 §1); it is a pure consumer: the frame is final (overrides and
+    // highlight are applied in the engine, D1) and is never modified here.
     engine.onFrame = (dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => {
       bufferLength.value = dmx.length;
       bufferRevision.value++;
       currentElapsed.value = elapsedMs;
-
-      const overrides = getOverrideMap();
-      if (overrides.size === 0) {
-        // dmx comes from a transferred ArrayBuffer — safe to use directly
-        outputBuffer = new Uint8Array(dmx.buffer as ArrayBuffer, dmx.byteOffset, dmx.byteLength);
-      } else {
-        if (outputBuffer.length !== dmx.length) outputBuffer = new Uint8Array(dmx.length);
-        outputBuffer.set(dmx);
-        for (const [idx, val] of overrides) {
-          if (idx < outputBuffer.length) outputBuffer[idx] = val;
-        }
-      }
-      // Highlight sits on top of everything so effects can't mask it.
-      if (highlightSlots.length > 0) applyHighlight(outputBuffer, highlightSlots, Date.now());
+      // dmx comes from a transferred ArrayBuffer — owned by us, safe to keep
+      // (a view on it, typed as ArrayBuffer-backed; no copy, no change).
+      outputBuffer = new Uint8Array(dmx.buffer as ArrayBuffer, dmx.byteOffset, dmx.byteLength);
 
       connectionsStore.sendFrame(outputBuffer);
       // Extension live values (no-op without subscribers).
@@ -1072,24 +1081,78 @@ export const useEngineStore = defineStore('engine', () => {
       });
     };
 
-    // Lightweight rAF loop: only dispatches changed packets to the worker.
-    // The worker renders independently — this loop exists solely so that
-    // markChannelsDirty() drag updates reach the worker within one frame.
-    const renderLoop = () => {
-      const lr = layoutRevision.value;
-      const cr = channelsRevision.value;
-      const er = effectsRevision.value;
-      const ir = intensityRevision.value;
-      if (lr !== lastDispatchedLayout)   { engine.dispatch(TYPE_LAYOUT_BIN,  layoutPacket.subarray(5));  lastDispatchedLayout   = lr; }
-      if (cr !== lastDispatchedChannels) { engine.dispatch(TYPE_CHAN_BIN,     channelsPacket.subarray(5)); lastDispatchedChannels = cr; }
-      if (er !== lastDispatchedEffects)  { engine.syncModifiers(modifiersPacket.subarray(5), modifierPlugins); lastDispatchedEffects = er; }
-      const xr = effectLayersRevision.value;
-      if (xr !== lastDispatchedEffectLayers) { engine.syncEffects(effectsPacket); lastDispatchedEffectLayers = xr; }
-      if (ir !== lastDispatchedIntensity) { engine.dispatch(TYPE_INTENSITY_BIN, buildIntensityPayload()); lastDispatchedIntensity = ir; }
-      animFrameId = requestAnimationFrame(renderLoop);
-    };
+    // Packet dispatch without rAF (ADR 0005 D8): every change of a packet's
+    // inputs schedules one coalesced dispatch in a microtask of the same task.
+    // Sync watchers see each ref write immediately, wherever it comes from
+    // (store actions, watchers, live ops, timers, MIDI handlers).
+    watch(
+      [layoutRevision, channelsRevision, effectsRevision, effectLayersRevision, masterLevel, groupLevels, overrideMap, highlightedFixtureIds],
+      packetDispatch.schedule,
+      { flush: 'sync' },
+    );
+    dispatchReady = true;
+    packetDispatch.schedule();
+  }
 
-    animFrameId = requestAnimationFrame(renderLoop);
+  // ── Packet dispatch (ADR 0005 D8) ─────────────────────────────────────────
+
+  /**
+   * Sends every packet whose inputs changed since it was last sent. Runs in
+   * a microtask (`packetDispatch`), so all changes of one task go out
+   * together, once per packet type, without waiting for a frame.
+   */
+  function dispatchChanged(): void {
+    if (!dispatchReady) return;
+    const lr = layoutRevision.value;
+    const cr = channelsRevision.value;
+    const er = effectsRevision.value;
+    const xr = effectLayersRevision.value;
+    if (lr !== lastDispatchedLayout)   { engine.dispatch(TYPE_LAYOUT_BIN,  layoutPacket.subarray(5));  lastDispatchedLayout   = lr; }
+    if (cr !== lastDispatchedChannels) { engine.dispatch(TYPE_CHAN_BIN,     channelsPacket.subarray(5)); lastDispatchedChannels = cr; }
+    if (er !== lastDispatchedEffects)  { engine.syncModifiers(modifiersPacket.subarray(5), modifierPlugins); lastDispatchedEffects = er; }
+    if (xr !== lastDispatchedEffectLayers) { engine.syncEffects(effectsPacket); lastDispatchedEffectLayers = xr; }
+
+    // Intensity: levels or patch (fixture → channel slots) changed.
+    const intensityInputs = [masterLevel.value, groupLevels.value, lr];
+    if (intensityInputs.some((v, i) => v !== lastIntensityInputs[i])) {
+      engine.dispatch(TYPE_INTENSITY_BIN, buildIntensityPayload());
+      lastIntensityInputs = intensityInputs;
+    }
+
+    // Fader overrides: every write replaces the Map.
+    const overrides = getOverrideMap();
+    if (overrides !== lastOverrides) {
+      engine.dispatch(TYPE_OVERRIDES_BIN, encodeOverrides(overrides));
+      lastOverrides = overrides;
+    }
+
+    // Highlight: the set changed, or the patch moved highlighted fixtures.
+    const ids = highlightedFixtureIds.value;
+    if (ids !== lastHighlightIds || (ids.size > 0 && lr !== lastHighlightLayout)) {
+      engine.dispatch(TYPE_HIGHLIGHT_BIN, buildHighlightPayload(ids));
+      lastHighlightIds = ids;
+      lastHighlightLayout = lr;
+    }
+  }
+
+  /** One coalesced `dispatchChanged` per task (microtask). */
+  const packetDispatch = createMicrotaskCoalescer(dispatchChanged);
+
+  /**
+   * Forgets what the engine has (after `engine.reset()`, which starts a
+   * blank engine): the next dispatch re-sends every packet. Does not
+   * schedule one itself — the caller's flush rebuilds the packets first, so
+   * the fresh engine never sees the previous project's packets.
+   */
+  function invalidateDispatched(): void {
+    lastDispatchedLayout = -1;
+    lastDispatchedChannels = -1;
+    lastDispatchedEffects = -1;
+    lastDispatchedEffectLayers = -1;
+    lastIntensityInputs = [];
+    lastOverrides = null;
+    lastHighlightIds = null;
+    lastHighlightLayout = -1;
   }
 
   /**
@@ -1112,28 +1175,16 @@ export const useEngineStore = defineStore('engine', () => {
     });
   }
 
-  // Leading + trailing throttle: first call in a frame runs immediately (low
-  // latency), subsequent calls within the same rAF window are coalesced into
-  // one trailing flush so the last state is always sent without spam-flooding
-  // the main thread.
-  let _flushScheduled = false;
-  let _flushPending   = false;
+  // Leading + trailing throttle: the first call runs immediately (low
+  // latency), later calls within one frame window (16 ms) are coalesced into
+  // one trailing flush so the last state is always sent without flooding the
+  // main thread. Timer-based, not rAF (ADR 0005 D8): rAF stops in a hidden
+  // window, which used to stall every flush after the first one.
+  const throttledFlush = createFlushThrottle(_doFlush);
 
   function flushEngineOutput(): void {
     if (!initialized) return;
-    if (_flushScheduled) {
-      _flushPending = true;
-      return;
-    }
-    _flushScheduled = true;
-    _doFlush();
-    requestAnimationFrame(() => {
-      _flushScheduled = false;
-      if (_flushPending) {
-        _flushPending = false;
-        flushEngineOutput();
-      }
-    });
+    throttledFlush();
   }
 
   const triggerCanvasSync = () => {
@@ -1142,10 +1193,9 @@ export const useEngineStore = defineStore('engine', () => {
 
   /**
    * Lightweight alternative to triggerCanvasSync for use during continuous
-   * drags (e.g. color wheel). Rebuilds the channels binary packet and bumps
-   * the revision so the rAF render loop picks it up on the next frame — without
-   * doing an immediate WASM dispatch, render, or notifyEngineState call.
-   * This avoids doubling hardware/network messages at 60fps during drag.
+   * drags (e.g. color wheel). Rebuilds only the channels binary packet and
+   * bumps its revision; the coalesced microtask dispatch sends it at the end
+   * of the current task (once, however often this is called in the task).
    */
   function markChannelsDirty(): void {
     if (!initialized) return;
@@ -1226,6 +1276,9 @@ export const useEngineStore = defineStore('engine', () => {
     // Reset the worker engine so no stale state from a previous project leaks
     // into the first frames, then dispatch fresh packets.
     engine.reset();
+    // The fresh engine has no packets: re-send all of them (incl. intensity,
+    // overrides and highlight, which the flush does not rebuild).
+    invalidateDispatched();
     flushEngineOutput();
   }
 

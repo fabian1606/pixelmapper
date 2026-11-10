@@ -28,6 +28,10 @@ export const TYPE_MODIFIERS_BIN = 0x16;
 export const TYPE_EFFECTS_BIN   = 0x17;
 /** Intensity factors of master / group dimmers (see utils/engine/intensity.ts). */
 export const TYPE_INTENSITY_BIN = 0x18;
+/** Fader overrides, written onto the final output (ABI 10; see utils/engine/overrides.ts). */
+export const TYPE_OVERRIDES_BIN = 0x19;
+/** Highlight blink slots, on top of everything (ABI 10; see utils/engine/highlight-overlay.ts). */
+export const TYPE_HIGHLIGHT_BIN = 0x1a;
 
 const MAGIC0 = 0xaa, MAGIC1 = 0x55;
 

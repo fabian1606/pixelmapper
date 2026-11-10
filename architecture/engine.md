@@ -20,9 +20,11 @@ engine-store.ts                              WasmEngine (rs-engine-core)
   buildEffectsBin ──syncEffects/dispatch──►    dispatch_bin(0x17)
   buildModifiersBin ──modifiers-sync──────►    WorkerPluginBridge.setTable + dispatch_bin(0x16)
   plugin-store loadWasm ──plugin-load─────►    WorkerPluginBridge.load (PluginInstance per instance)
-                                               setInterval(16 ms): render → canvas.draw
+  overrides / highlight / intensity ──────►    dispatch_bin(0x19 / 0x1A / 0x18)
+                                               setInterval(16 ms): set_wall_clock → render
+                                                 (final output incl. overrides + highlight) → canvas.draw
   onFrame(dmx, elapsed, signatures, beatTime) ◄─frame─  DMX copy, beat time (+ signature tuples)
-  → connectors, live hub, UI
+  → connectors, live hub, UI (pure consumer: the frame is never modified)
   Watchdog: no frame for 1 s → respawn worker, replay packets/plugins,
             suspend non-built-in plugins (toast)
 ```
@@ -53,6 +55,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 | `speed_layer.rs` | Global speed multiplier on top of the base beat: effective beat `E` and speed time `T`; changes switch on the next common beat (see *Tempo layers*) |
 | `runtime.rs` | `ModifierRuntime` trait, `FrameCtx` / `Sample` (16 f32 each), `NullRuntime` |
 | `runtime_js.rs` + `js/plugin-bridge.js` | Browser runtime: calls `globalThis.__pmPluginBridge` (the worker's `WorkerPluginBridge`) |
+| `output_layers.rs` | Output layers after the remap (ADR 0005 D1): fader overrides (0x19) and the highlight blink (0x1A) on the host wall clock; golden vectors `output_layers_vectors.json` shared with vitest |
 | `wasm_bindings.rs` | `WasmEngine` for the worker |
 
 ### Render pipeline (`EffectEngine::render`)
@@ -80,6 +83,10 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
       - rgb heads write through their color system (RGBW white = min(r, g, b), CMY inverted); pan/tilt write 16-bit pairs when a fine channel exists.
 4. **Intensity** — `render_buffer` values multiplied by the master / group dimmer factors (`set_intensity`, packet 0x18; unlisted channels stay at full). Programmed values and modifier state are untouched; signature readback sees the dimmed values.
 5. **DMX** — `render_buffer` remapped to each channel's `[rangeMin, rangeMax]` into `dmx_buffer`.
+6. **Output layers** (ADR 0005 D1, ABI 10; `output_layers.rs`) — written onto `dmx_buffer` after the remap, so `get_dmx_view()` is the final output and the host never modifies frames:
+   - *fader overrides* (packet 0x19): each `(dmx index, value)` replaces the byte (also on unpatched channels; indexes beyond the buffer are ignored);
+   - *highlight* (packet 0x1A): on top of everything, each slot gets its `on` value while `floor(wall_ms / halfPeriod) % 2 == 0`, else its `off` value (2 Hz at the default 250 ms). `wall_ms` is the host's wall clock (`Date.now()`, f64) set with `set_wall_clock` before each render — the same phase as the former `highlightPhaseOn(Date.now())` on the main thread. The engine clock (`time_ms`, f32 since the project's clock epoch) is not used on purpose: an epoch restored from an old snapshot is days in the past and f32 then loses the millisecond precision the 250 ms halves need.
+   The worker draws the canvas from the same view, so the 2D editor now shows overrides and the highlight blink as well (before P1 it showed the engine output without them). Signature readback (`read_signatures`) reads `render_buffer` and is unaffected, as before.
 
 ### Signature readback (live values)
 
@@ -92,6 +99,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 ```rust
 pub fn dispatch(&mut self, packet_type: u8, data: &[u8]) -> i32   // count or -1
 pub fn render(&mut self, time_ms: f32, delta_time_ms: f32)
+pub fn set_wall_clock(&mut self, wall_ms: f64)                     // ABI 10: Date.now() for the highlight blink (before render)
 pub fn set_bpm_at(&mut self, bpm: f32, at_ms: f32)                 // base tempo change on the beat clock
 pub fn align_beat(&mut self, tap_ms: f32, now_ms: f32)             // tap alignment: nudge the base beat grid onto a tap
 pub fn request_speed(&mut self, speed: f32, now_ms: f32)           // speed multiplier, switches on the next common beat
@@ -103,7 +111,7 @@ pub fn reset_clock(&mut self, bpm: f32)                            // new clock 
 pub fn retry_disabled(&mut self)                                   // after plugin loads
 pub fn read_signatures(&self, requests: &[u32]) -> Vec<f32>
 pub fn read_head_signatures(&self, requests: &[u32]) -> Vec<f32>
-pub fn get_dmx_view(&self) -> js_sys::Uint8Array                   // zero-copy
+pub fn get_dmx_view(&self) -> js_sys::Uint8Array                   // zero-copy, final output (output layers applied)
 pub fn engine_abi_version() -> u32                                  // free function: host handshake
 ```
 
@@ -213,8 +221,15 @@ The store builds binary packets when the model changes and dispatches only chang
 | effects | effects (0x17) via `buildEffectsBin(effects, flatFixtures)` → `engine.syncEffects(packet)` (framed packet; cached and replayed on respawn) |
 | global bases | channels |
 | `modifiers` (deep) | modifiers (0x16) + plugin table; ensures the referenced plugins are loaded into the worker |
+| master / group levels, layout | intensity (0x18), compared on dispatch |
+| `overrideMap` (replaced on every write) | overrides (0x19, `utils/engine/overrides.ts`) |
+| `highlightedFixtureIds`, layout | highlight (0x1A, `buildHighlightSlots` → `encodeHighlight`) |
 
-A light rAF loop forwards changed packets to the worker (`subarray(5)` strips the framing header); `flushEngineOutput()` forces an immediate rebuild + dispatch during drags. The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Frames come back via `engine.onFrame` and fan out to connectors (`sendFrame`), the live hub and UI.
+**Dispatch without rAF (ADR 0005 D8, P1).** A `flush: 'sync'` watcher on every packet input (the revision refs, levels, `overrideMap`, `highlightedFixtureIds`) schedules `dispatchChanged()` through `createMicrotaskCoalescer` (`utils/engine/dispatch-scheduling.ts`): all changes of one task go to the worker together in a microtask at the end of that same task, once per packet type, whatever wrote the ref (store action, watcher, live op, MIDI handler, timer). `subarray(5)` strips the framing header. Before P1 a `requestAnimationFrame` loop did this, which stopped in a hidden window and waited behind long tasks. `flushEngineOutput()` keeps its semantics — rebuild + immediate dispatch, leading + trailing throttle over one 16 ms window — but the trailing flush is a `setTimeout` (`createFlushThrottle`), and a call after the window has passed runs at once even when the timer is late; the old rAF-based throttle stalled every flush after the first one while the window was hidden. After `engine.reset()` (project load) `invalidateDispatched()` makes the next dispatch re-send every packet, including intensity, overrides and highlight.
+
+**Pure consumer.** `engine.onFrame` (main thread: `onmessage`, so a busy thread delays it) keeps the received frame as `outputBuffer` without modifying it and fans it out to connectors (`sendFrame`), the live hub and `notifyEngineState`. Overrides and the highlight are no longer applied there (D1).
+
+**Long-task monitor (dev only).** `plugins/long-task-monitor.client.ts` → `utils/long-task-monitor.ts` logs main-thread tasks over 50 ms as `[perf] long task N ms (…)`, with the `trace()` measures (`utils/perf.ts`: packet builds, flushes) that overlap the task as a hint at the cause. It uses `PerformanceObserver` `longtask` where available (Chromium); WebKit / WKWebView has no `longtask`, so there a 20 ms `setTimeout` probe reports how late it fired (skipped while the document is hidden, where timers are throttled anyway). The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Frames come back via `engine.onFrame` and fan out unchanged to connectors (`sendFrame`), the live hub and UI.
 
 ## Modifier instances (TS model)
 

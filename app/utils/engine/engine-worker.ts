@@ -56,6 +56,8 @@ function renderFrame(engine: WasmEngine) {
   lastTime = now;
   // Tempo changes are recorded on the beat clock at the current clock time.
   engine.set_bpm_at(bpm, elapsed);
+  // Wall clock for the output layers (highlight blink phase, ADR 0005 D1).
+  engine.set_wall_clock(now);
   engine.render(elapsed, delta);
   const view = engine.get_dmx_view();
   // Tempo layers of this frame (main thread extrapolates from them):
@@ -72,7 +74,8 @@ function renderFrame(engine: WasmEngine) {
     try { canvas.draw(view, elapsed); } catch (e) { console.error('[worker] canvas.draw failed:', e); }
   }
 
-  // Still send the DMX buffer to main for hardware connectors and UI faders.
+  // Final output (overrides + highlight applied in the engine) to main for
+  // connectors and UI previews; the main thread never modifies it.
   const dmx = new Uint8Array(view.length);
   dmx.set(view);
   if (signatureRequests.length > 0) {
