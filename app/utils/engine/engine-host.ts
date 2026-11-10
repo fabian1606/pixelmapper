@@ -2,8 +2,8 @@
  * `EngineHost` — the platform capability `engine` (ADR 0005 D4, ADR 0003 D7).
  *
  * One contract, two hosts: the web host runs `rs-engine-core` as WASM in a
- * Web Worker (`WorkerEngineHost`), the desktop host (P5) will run it
- * natively in `src-tauri`. Host code gets the host from `#platform`
+ * Web Worker (`WorkerEngineHost`), the desktop host runs it natively in
+ * `src-tauri` (`TauriEngineHost`, P5). Host code gets the host from `#platform`
  * (`createEngineHost()`); feature code talks to the `EffectEngine` facade
  * and never branches on the target.
  *
