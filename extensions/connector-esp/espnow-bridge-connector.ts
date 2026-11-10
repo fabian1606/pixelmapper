@@ -11,8 +11,13 @@ import { colorCommand, versionRequest } from './protocol';
 
 /** Heartbeat so a freshly booted bridge re-syncs on a static look. */
 const HEARTBEAT_MS = 1000;
-/** Frames between re-reading the fixture's channel layout. */
+/** Frames between re-reading the fixture's channel layout (legacy path). */
 const LAYOUT_REFRESH_FRAMES = 30;
+/**
+ * Interval of re-reading the layout while the engine host runs the sink
+ * (no `onEngineState` then); like the strip node's `LAYOUT_REFRESH_MS`.
+ */
+export const SINK_LAYOUT_REFRESH_MS = 500;
 
 export class EspNowBridgeConnector extends SerialPortConnector {
   readonly meta = { type: 'espnow-bridge', label: 'ESP-NOW USB bridge', icon: 'radio-tower' };
@@ -30,6 +35,8 @@ export class EspNowBridgeConnector extends SerialPortConnector {
   private layout: { r: number; g: number; b: number; dim: number } | null = null;
   /** Layout last reported through `outputSink` (a change bumps `sinkRevision`). */
   private sinkLayoutKey = '';
+  /** Re-reads the layout while the sink runs (see `onSinkRunning`). */
+  private sinkRefreshTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(id: string, baudRate = 115200) {
     super(id, baudRate);
@@ -80,6 +87,21 @@ export class EspNowBridgeConnector extends SerialPortConnector {
     return { kind: 'serial-esp', encoding: 'esp-color', portToken: this.portToken, channels, heartbeatMs: HEARTBEAT_MS };
   }
 
+  /**
+   * While the engine host runs the sink, `onEngineState` (which re-reads
+   * the layout on the legacy path) is not called, so a timer detects a
+   * re-patched fixture and bumps `sinkRevision` (ADR 0005 P7).
+   */
+  override onSinkRunning(running: boolean): void {
+    super.onSinkRunning(running);
+    if (this.sinkRefreshTimer) clearInterval(this.sinkRefreshTimer);
+    this.sinkRefreshTimer = null;
+    if (!running) return;
+    this.sinkRefreshTimer = setInterval(() => {
+      if (this.status.value === 'connected') this.readLayout();
+    }, SINK_LAYOUT_REFRESH_MS);
+  }
+
   override getConfig(): Record<string, unknown> {
     return { ...super.getConfig(), baudRate: this.baudRate, fixtureId: this.fixtureId.value };
   }
@@ -102,8 +124,8 @@ export class EspNowBridgeConnector extends SerialPortConnector {
   }
 
   /**
-   * Re-reads the color channels (periodically from `onEngineState`); a
-   * changed layout (fixture re-patched) bumps `sinkRevision`.
+   * Re-reads the color channels (periodically from `onEngineState`, or the
+   * sink timer); a changed layout (fixture re-patched) bumps `sinkRevision`.
    */
   private readLayout(): void {
     this.layout = this.resolveLayout();
