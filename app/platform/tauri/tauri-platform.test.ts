@@ -1,5 +1,6 @@
 /**
- * Tauri platform (ADR 0003): web platform plus the built-in Art-Net bridge (details in artnet-bridge.test.ts).
+ * Tauri platform (ADR 0003): web platform plus the built-in Art-Net bridge and native serial
+ * (details in artnet-bridge.test.ts, serial.test.ts).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,5 +19,9 @@ describe('Tauri platform', () => {
     const p = createPlatform();
     expect(p.kind).toBe('tauri');
     expect(p.artnetBridge).not.toBeNull();
+  });
+
+  it('provides native serial (WKWebView has no Web Serial)', () => {
+    expect(createPlatform().serial).not.toBeNull();
   });
 });

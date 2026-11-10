@@ -28,9 +28,12 @@ pmnet-bridge = { git = "https://github.com/fabian1606/pixelmapper-hardware", rev
 tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
 # Native MIDI for the platform `MidiApi` (midi.rs); WKWebView has no Web MIDI.
 midir = "0.10"
+# Native serial ports for the platform `SerialApi` (serial.rs); WKWebView has no Web Serial.
+serialport = "4"
+# JSON notices on the serial channel (already a dependency of tauri).
+serde_json = "1"
 # Native engine host (ADR 0005 P5, `src/engine/`): the same engine as the web worker, with the wasmtime plugin runtime.
 rs-engine-core = { path = "../rs-engine/core", default-features = false, features = ["native-runtime"] }
-serde_json = "1"
 
 # App Nap opt-out while output sinks run (`src/engine/activity.rs`, ADR 0005 D6).
 [target.'cfg(target_os = "macos")'.dependencies]

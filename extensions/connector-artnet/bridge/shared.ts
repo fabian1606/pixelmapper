@@ -10,7 +10,7 @@
  */
 import { shallowRef } from 'vue';
 import { getPlatform } from '@pixelmapper/extension-api';
-import type { ArtNetBridgeApi } from '@pixelmapper/extension-api';
+import type { ArtNetBridgeApi, ArtNetBridgeEndpoint } from '@pixelmapper/extension-api';
 import type { ArtNetBackend } from './backend';
 import { NodeDirectory } from './node-directory';
 import { WsBridgeBackend } from './ws-bridge-backend';
@@ -32,6 +32,12 @@ const URL_KEY = 'pm:artnet:bridge-url';
 let backend: ArtNetBackend | null = null;
 let directory: NodeDirectory | null = null;
 
+/**
+ * Bumped when the bridge URL setting changes (localStorage is not
+ * reactive); output sinks read it so their bridge endpoint follows.
+ */
+const bridgeUrlRevision = shallowRef(0);
+
 /** The bridge URL from the device setting, else the default. */
 export function getBridgeUrl(): string {
   try {
@@ -51,6 +57,7 @@ export function setBridgeUrl(url: string): void {
   catch (err) {
     console.warn('[artnet] cannot store the bridge URL:', err);
   }
+  bridgeUrlRevision.value++;
   // The built-in bridge has no URL; only a WebSocket backend reconnects.
   if (backend instanceof WsBridgeBackend && !usesBuiltInBridge()) backend.setUrl(getBridgeUrl);
 }
@@ -82,6 +89,16 @@ export function createArtNetBackend(bridge: ArtNetBridgeApi | null = platformArt
     return new WsBridgeBackend({ url: () => IN_PROCESS_BRIDGE_LABEL, clientVersion: EXTENSION_VERSION, transport: createInProcessTransport(bridge) });
   }
   return new WsBridgeBackend({ url: getBridgeUrl, clientVersion: EXTENSION_VERSION, unsupportedReason: bridgeUnsupportedReason });
+}
+
+/**
+ * Where an output sink reaches the bridge (ADR 0005 D2): the bridge built
+ * into the desktop app, else `pmnet-bridge serve` at the configured URL.
+ * Reactive on the URL setting (read inside a `watch`/`computed`).
+ */
+export function artNetBridgeEndpoint(): ArtNetBridgeEndpoint {
+  void bridgeUrlRevision.value;
+  return usesBuiltInBridge() ? { transport: 'in-process' } : { transport: 'websocket', url: getBridgeUrl() };
 }
 
 /** True for Safari (not Chromium/Firefox on iOS or macOS). */

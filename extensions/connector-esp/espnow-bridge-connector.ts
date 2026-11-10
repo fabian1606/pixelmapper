@@ -5,7 +5,7 @@
  * (deduplicated, with a 1 s heartbeat).
  */
 import { ref } from 'vue';
-import { getFixture, type ConnectorEngineState, type FixtureId } from '@pixelmapper/extension-api';
+import { getFixture, type ConnectorEngineState, type EspColorChannels, type FixtureId, type SerialEspColorSinkSpec } from '@pixelmapper/extension-api';
 import { SerialPortConnector } from './serial-base';
 import { colorCommand, versionRequest } from './protocol';
 
@@ -28,6 +28,8 @@ export class EspNowBridgeConnector extends SerialPortConnector {
   private frame = 0;
   /** Absolute DMX indices of R, G, B, dimmer (−1 = missing). */
   private layout: { r: number; g: number; b: number; dim: number } | null = null;
+  /** Layout last reported through `outputSink` (a change bumps `sinkRevision`). */
+  private sinkLayoutKey = '';
 
   constructor(id: string, baudRate = 115200) {
     super(id, baudRate);
@@ -65,6 +67,19 @@ export class EspNowBridgeConnector extends SerialPortConnector {
     }
   }
 
+  /**
+   * Output sink (ADR 0005 D2): the fixture's color channels as color
+   * commands with the same dedup + heartbeat as `onEngineState`. Null while
+   * not connected or without a fixture.
+   */
+  override outputSink(): SerialEspColorSinkSpec | null {
+    if (this.status.value !== 'connected' || this.fixtureId.value == null || !this.portToken) return null;
+    const l = this.resolveLayout();
+    if (!l) return null;
+    const channels: EspColorChannels = { r: l.r, g: l.g, b: l.b, dimmer: l.dim };
+    return { kind: 'serial-esp', encoding: 'esp-color', portToken: this.portToken, channels, heartbeatMs: HEARTBEAT_MS };
+  }
+
   override getConfig(): Record<string, unknown> {
     return { ...super.getConfig(), baudRate: this.baudRate, fixtureId: this.fixtureId.value };
   }
@@ -75,6 +90,7 @@ export class EspNowBridgeConnector extends SerialPortConnector {
     if ('fixtureId' in config) {
       this.fixtureId.value = (config.fixtureId as FixtureId | null) ?? null;
       this.resetCaches();
+      this.bumpSinkRevision();
     }
   }
 
@@ -85,15 +101,28 @@ export class EspNowBridgeConnector extends SerialPortConnector {
     return c;
   }
 
-  /** Resolves the absolute DMX indices of the color channels. */
+  /**
+   * Re-reads the color channels (periodically from `onEngineState`); a
+   * changed layout (fixture re-patched) bumps `sinkRevision`.
+   */
   private readLayout(): void {
+    this.layout = this.resolveLayout();
+    const key = JSON.stringify(this.layout);
+    if (key !== this.sinkLayoutKey) {
+      this.sinkLayoutKey = key;
+      this.bumpSinkRevision();
+    }
+  }
+
+  /** Absolute DMX indices of the fixture's color channels, or null without a fixture. */
+  private resolveLayout(): { r: number; g: number; b: number; dim: number } | null {
     const f = this.fixtureId.value != null ? getFixture(this.fixtureId.value) : undefined;
-    if (!f) { this.layout = null; return; }
+    if (!f) return null;
     const idx = (type: string) => {
       const ch = f.channels.find(c => c.type === type && !c.isFine);
       return ch ? ch.dmxAddress - 1 : -1;
     };
-    this.layout = { r: idx('RED'), g: idx('GREEN'), b: idx('BLUE'), dim: idx('DIMMER') };
+    return { r: idx('RED'), g: idx('GREEN'), b: idx('BLUE'), dim: idx('DIMMER') };
   }
 
   private resetCaches(): void {

@@ -18,11 +18,12 @@
  */
 import { computed, effectScope, ref, shallowReactive, shallowRef, watch, type ComputedRef, type EffectScope, type Ref, type ShallowRef } from 'vue';
 import { ConnectorBase, connectors } from '@pixelmapper/extension-api';
+import type { ArtNetSinkRoute, ArtNetSinkSpec } from '@pixelmapper/extension-api';
 import type { ArtNetBackend } from '../bridge/backend';
 import type { NodeDirectory } from '../bridge/node-directory';
 import type { NodeId, NodeState, PortRef } from '../bridge/protocol-model';
 import { isPortAddress, parsePortKey, portAddressOf, portKey, samePort } from '../bridge/protocol-model';
-import { getArtNetBackend, getNodeDirectory, retainArtNetDiscovery } from '../bridge/shared';
+import { artNetBridgeEndpoint, getArtNetBackend, getNodeDirectory, retainArtNetDiscovery } from '../bridge/shared';
 import { nodeConnectorStatus } from './node-status';
 import { adoptManualOutputs, defaultManualPortAddress, isOutputPort, outputPortsOf, reconcileOutputs, sameOutputs } from './output-ports';
 
@@ -149,7 +150,10 @@ export class ArtNetNodeConnector extends ConnectorBase {
         this.releasePoll?.();
         this.releasePoll = manual && ip ? backend.addPollTarget(ip) : null;
       }, { immediate: true });
+      // Output sink inputs (ADR 0005 D2): routes and bridge endpoint.
+      watch(() => this.sinkKey(), () => this.bumpSinkRevision());
     });
+    this.bumpSinkRevision();
     this.offEvents.push(backend.on('diag', (e) => {
       if (e.nodeId && e.nodeId === this.nodeId.value) this.pushLog(`[diag ${e.priority}] ${e.text}`);
     }));
@@ -166,6 +170,7 @@ export class ArtNetNodeConnector extends ConnectorBase {
     for (const off of this.offEvents) off();
     this.offEvents = [];
     activeNodeConnectors.delete(this);
+    this.bumpSinkRevision();
     this.autoReconnect.value = false;
     this.status.value = 'disconnected';
     this.errorMessage.value = null;
@@ -202,6 +207,49 @@ export class ArtNetNodeConnector extends ConnectorBase {
   }
 
   // ── DMX out (M5.4) ───────────────────────────
+
+  /**
+   * Output sink (ADR 0005 D2): the same routes `sendFrame` sends to — every
+   * output port of the node mapped to a universe, or the manual target's
+   * Port-Addresses at `ip` — through the shared bridge. Null while the
+   * connector is not connected (removed or not started).
+   */
+  override outputSink(): ArtNetSinkSpec | null {
+    if (!this.scope) return null;
+    return { kind: 'artnet', bridge: artNetBridgeEndpoint(), routes: this.sinkRoutes(), sync: true };
+  }
+
+  /** Routes of the current outputs (same selection as `sendFrame`). */
+  private sinkRoutes(): ArtNetSinkRoute[] {
+    const routes: ArtNetSinkRoute[] = [];
+    const mapping = this.outputMapping.value;
+    const node = this.node.value;
+    if (!node) {
+      if (!this.isManualTarget.value) return routes;
+      const ip = this.ip.value!;
+      const addresses = this.portAddresses.value;
+      for (let i = 0; i < this.outputCount; i++) {
+        const universe = mapping[i];
+        if (!universe) continue;
+        routes.push({ universe, target: { ip, portAddress: addresses[i] ?? defaultManualPortAddress(universe) } });
+      }
+      return routes;
+    }
+    const ports = this.ports.value;
+    for (let i = 0; i < ports.length; i++) {
+      const universe = mapping[i];
+      if (!universe) continue;
+      const port = node.ports.find(p => samePort(p.port, ports[i]!));
+      if (!port || !isOutputPort(port)) continue;
+      routes.push({ universe, target: { nodeId: node.nodeId, portAddress: portAddressOf(port) } });
+    }
+    return routes;
+  }
+
+  /** Comparable form of the sink's inputs (reactive); a change bumps `sinkRevision`. */
+  private sinkKey(): string {
+    return JSON.stringify([artNetBridgeEndpoint(), this.sinkRoutes()]);
+  }
 
   /** Sends the universe to every output port mapped to it (fire-and-forget). */
   override sendFrame(dmxBuffer: Uint8Array, universe?: number): void {

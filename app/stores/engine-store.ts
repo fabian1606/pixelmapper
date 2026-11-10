@@ -38,6 +38,8 @@ import { buildHighlightSlots, encodeHighlight } from '~/utils/engine/highlight-o
 import { encodeOverrides } from '~/utils/engine/overrides';
 import { createFlushThrottle, createMicrotaskCoalescer } from '~/utils/engine/dispatch-scheduling';
 import { buildIntensityEntries, encodeIntensity, type GroupLevel } from '~/utils/engine/intensity';
+import { createOutputRouter, type OutputRouter } from '~/utils/engine/output-router';
+import type { Connector } from '@pixelmapper/extension-api';
 import { getManifest, loadWasm, resolve as resolvePlugin, resolveErrors } from '~/utils/plugins/plugin-store';
 import { BUILTIN_PLUGINS } from '~/utils/plugins/builtin-index';
 import { registerCommand } from '~/components/engine/commands/serializable-command';
@@ -75,7 +77,7 @@ import { resolveUnauthorized } from '~/utils/auth/session-recovery';
 import { endSession } from '~/utils/account/sign-out';
 import { registerOpenProjectCloser } from '~/utils/account/session-teardown';
 import { dropForeignCopyForOpen } from '~/utils/account/foreign-cache';
-import { getAccountPolicy } from '#platform';
+import { createEngineHost, getAccountPolicy } from '#platform';
 import type { GlobalFunctionType, GlobalFunctionConfig, StrobeConfig, BlindConfig } from '~/utils/live/types';
 import { parseHexColor } from '~/utils/engine/color-math';
 import { trace } from '~/utils/perf';
@@ -341,7 +343,10 @@ export const useEngineStore = defineStore('engine', () => {
     if (opts.flush !== false) flushEngineOutput();
   }
 
-  const engine = markRaw(new EffectEngine());
+  // Engine host of this platform (ADR 0005 D4: web = worker, desktop = native in P5).
+  const engine = markRaw(new EffectEngine(createEngineHost()));
+  /** Connector output sinks → engine host (ADR 0005 D2); started in `initEngine`. */
+  let outputRouter: OutputRouter | null = null;
 
   // Base BPM (what tap-tempo writes) and speed multiplier (set by speed buttons).
   // Effective globalBpm = baseBpm * speedMultiplier. multiplier === 0 = freeze.
@@ -1058,28 +1063,48 @@ export const useEngineStore = defineStore('engine', () => {
     // Group indexes change with the layout.
     watch(layoutRevision, () => liveHub.refreshSignatureRequests());
 
-    // Frame-receive handler: called for every frame the engine worker posts.
-    // `onmessage` runs on the main thread, so a busy main thread delays it
-    // (ADR 0005 §1); it is a pure consumer: the frame is final (overrides and
-    // highlight are applied in the engine, D1) and is never modified here.
-    engine.onFrame = (dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => {
+    // Engine output reaches the main thread on two paths (ADR 0005 D3). Both
+    // are pure consumers: frames are final (overrides and highlight are
+    // applied in the engine, D1) and never modified here. `onmessage` runs
+    // on the main thread, so a busy main thread delays both.
+
+    // 1) Legacy frame path: EVERY rendered frame to connectors without an
+    //    output sink (`sendFrame`, `onEngineState`). Full rate in P2 so the
+    //    output does not regress; from P3 on, sink connectors are fed by the
+    //    engine host and legacy connectors read previews.
+    engine.onLegacyFrame = (dmx: Uint8Array, elapsedMs: number) => {
+      connectionsStore.sendFrame(dmx);
+      connectionsStore.notifyEngineState({
+        bpm: engine.globalBpm.value,
+        elapsedMs,
+        beatTime: engine.beatTimeAt(),
+        dmxBuffer: dmx,
+      });
+    };
+
+    // 2) Preview path: the latest frame, at most once per display frame
+    //    (dropped, not queued, while the main thread is busy). Every UI
+    //    reader uses it: faders / address grid (`bufferRevision` +
+    //    `getOutputBuffer`), live hub, live bus, agent screenshots.
+    engine.onPreview = (dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => {
       bufferLength.value = dmx.length;
       bufferRevision.value++;
       currentElapsed.value = elapsedMs;
       // dmx comes from a transferred ArrayBuffer — owned by us, safe to keep
       // (a view on it, typed as ArrayBuffer-backed; no copy, no change).
       outputBuffer = new Uint8Array(dmx.buffer as ArrayBuffer, dmx.byteOffset, dmx.byteLength);
-
-      connectionsStore.sendFrame(outputBuffer);
       // Extension live values (no-op without subscribers).
       liveHub.ingest(outputBuffer, elapsedMs, Date.now(), signatures);
-      connectionsStore.notifyEngineState({
-        bpm: engine.globalBpm.value,
-        elapsedMs,
-        beatTime: engine.beatTimeAt(),
-        dmxBuffer: outputBuffer,
-      });
     };
+
+    // Connector output sinks → engine host; sink status back onto connectors.
+    outputRouter?.stop();
+    outputRouter = createOutputRouter({
+      // shallowReactive list: the instances are not unwrapped at runtime.
+      connectors: () => connectionsStore.connectors as unknown as readonly Connector[],
+      setSinks: sinks => engine.setSinks(sinks),
+    });
+    engine.onSinkEvent = event => outputRouter?.handleEvent(event);
 
     // Packet dispatch without rAF (ADR 0005 D8): every change of a packet's
     // inputs schedules one coalesced dispatch in a microtask of the same task.

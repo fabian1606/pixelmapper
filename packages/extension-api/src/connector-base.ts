@@ -7,6 +7,7 @@
  */
 import { reactive, ref, shallowRef, type Ref, type ShallowRef } from 'vue';
 import type { Connector, ConnectorEngineState, ConnectorStatus, LogLine } from './connectors';
+import type { OutputSinkSpec } from './output-sinks';
 
 /** Maximum log lines kept per connector. */
 const MAX_LOG_LINES = 500;
@@ -33,6 +34,9 @@ export abstract class ConnectorBase implements Connector {
   /** `outputMapping[i]` = universe of output `i` (0 = unassigned). */
   outputMapping: ShallowRef<number[]> = shallowRef<number[]>([]);
 
+  /** Bumped when `outputSink()` may return something else (API 1.8, ADR 0005 D2). */
+  sinkRevision: Ref<number> = ref(0);
+
   constructor(id: string) {
     this.id = id;
   }
@@ -55,6 +59,7 @@ export abstract class ConnectorBase implements Connector {
     const prev = this.outputMapping.value;
     this.outputCount = count;
     this.outputMapping.value = Array.from({ length: count }, (_, i) => prev[i] ?? i + 1);
+    this.bumpSinkRevision();
   }
 
   /** Sets the universe of one output (0 = unassigned). */
@@ -63,6 +68,7 @@ export abstract class ConnectorBase implements Connector {
     const mapping = [...this.outputMapping.value];
     mapping[outputIndex] = universe;
     this.outputMapping.value = mapping;
+    this.bumpSinkRevision();
   }
 
   /** Universes currently output (non-zero mappings). */
@@ -81,6 +87,19 @@ export abstract class ConnectorBase implements Connector {
 
   /** Every frame while connected, for connectors without DMX outputs. */
   onEngineState?(state: ConnectorEngineState): void;
+
+  /**
+   * Real-time output of this instance (see `Connector.outputSink`); the
+   * default `null` keeps the legacy `sendFrame` / `onEngineState` path.
+   */
+  outputSink(): OutputSinkSpec | null {
+    return null;
+  }
+
+  /** Tells the host to re-read `outputSink()` (call after every change of its inputs). */
+  protected bumpSinkRevision(): void {
+    this.sinkRevision.value++;
+  }
 
   /** True when the host may connect this instance on startup without a user gesture. */
   canAutoConnect(): boolean {
@@ -105,5 +124,6 @@ export abstract class ConnectorBase implements Connector {
     if (typeof config.label === 'string') this.label.value = config.label;
     if (typeof config.outputCount === 'number') this.setOutputCount(config.outputCount);
     if (Array.isArray(config.outputMapping)) this.outputMapping.value = (config.outputMapping as number[]).slice(0, this.outputCount);
+    this.bumpSinkRevision();
   }
 }

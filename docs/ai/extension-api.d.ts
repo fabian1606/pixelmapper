@@ -301,6 +301,7 @@ declare module '@pixelmapper/extension-api' {
    */
 
 
+
   export abstract class ConnectorBase implements Connector {
       readonly id: string;
       abstract readonly meta: {
@@ -322,6 +323,8 @@ declare module '@pixelmapper/extension-api' {
       outputCount: number;
       /** `outputMapping[i]` = universe of output `i` (0 = unassigned). */
       outputMapping: ShallowRef<number[]>;
+      /** Bumped when `outputSink()` may return something else (API 1.8, ADR 0005 D2). */
+      sinkRevision: Ref<number>;
       constructor(id: string);
       /** Appends a log line (bounded). */
       protected pushLog(text: string): void;
@@ -342,6 +345,13 @@ declare module '@pixelmapper/extension-api' {
       sendFrame(_dmxBuffer: Uint8Array, _universe?: number): void;
       /** Every frame while connected, for connectors without DMX outputs. */
       onEngineState?(state: ConnectorEngineState): void;
+      /**
+       * Real-time output of this instance (see `Connector.outputSink`); the
+       * default `null` keeps the legacy `sendFrame` / `onEngineState` path.
+       */
+      outputSink(): OutputSinkSpec | null;
+      /** Tells the host to re-read `outputSink()` (call after every change of its inputs). */
+      protected bumpSinkRevision(): void;
       /** True when the host may connect this instance on startup without a user gesture. */
       canAutoConnect(): boolean;
       /** True when the user never connects/disconnects this instance (see `Connector.alwaysConnected`). */
@@ -364,6 +374,7 @@ declare module '@pixelmapper/extension-api' {
    * Extensions manage the user's connector instances through `connectors`
    * (API 1.4).
    */
+
 
   /** Connection state of a connector. */
   export type ConnectorStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -411,10 +422,27 @@ declare module '@pixelmapper/extension-api' {
       outputMapping: Ref<number[]>;
       connect(): Promise<void>;
       disconnect(): Promise<void>;
-      /** Called once per frame per active output; MUST be non-blocking. */
+      /**
+       * Called once per frame per active output; MUST be non-blocking. Legacy
+       * path for connectors without an output sink (ADR 0005 D2): not
+       * real-time, it runs on the UI thread.
+       */
       sendFrame(dmxBuffer: Uint8Array, universe?: number): void;
       /** Called every frame while connected (connectors without DMX outputs). */
       onEngineState?(state: ConnectorEngineState): void;
+      /**
+       * Real-time output of this instance (ADR 0005 D2, API 1.8), or `null` =
+       * legacy path (`sendFrame` / `onEngineState`). The host re-reads it when
+       * `sinkRevision` changes and hands it to the engine host, which sends
+       * every frame without the UI thread. Return `null` while there is nothing
+       * to send to (not connected, flashing). Optional; absent = `null`.
+       */
+      outputSink?(): OutputSinkSpec | null;
+      /**
+       * Bumped whenever the result of `outputSink()` may have changed
+       * (connection opened/closed, mapping, targets). Optional (API 1.8).
+       */
+      sinkRevision?: Ref<number>;
       /** True when the host may connect on startup without a user gesture. */
       canAutoConnect(): boolean;
       /**
@@ -555,6 +583,15 @@ declare module '@pixelmapper/extension-api' {
       svgId?: string;
       /** Default live mapping suggested when a twin is added (core `LiveMapping` shape). */
       defaultMapping?: Record<string, unknown>;
+      /**
+       * What the control sends in hardware, as a live input binding (e.g.
+       * `{ source: 'midi', address: { type: 'note', channel: 1, number: 3 } }`).
+       * Shown read-only in the twin's sidebar.
+       */
+      input?: {
+          source: string;
+          address: unknown;
+      };
   }
   /** A hardware controller contributed by an extension. */
   export interface ControllerDefinition {
@@ -564,7 +601,10 @@ declare module '@pixelmapper/extension-api' {
       description: string;
       vendor?: string;
       model?: string;
-      /** Auto-detection by MIDI port (optional). */
+      /**
+       * Auto-detection by MIDI port (optional). Matching ports belong to this
+       * controller: free MIDI learn / triggers on canvas buttons ignore them.
+       */
       matches?(port: MidiPortInfo): boolean;
       /** Create a driver instance. */
       createDriver(id: string): ControllerDriver;
@@ -1151,7 +1191,7 @@ declare module '@pixelmapper/extension-api' {
 
 
   /** Semver of this API package. Extensions declare a compatible range in `apiVersion`. */
-  export const API_VERSION = "1.7.0";
+  export const API_VERSION = "1.8.0";
   /** Everything an extension can contribute. All lists are optional. */
   export interface ExtensionContributions {
       slots?: SlotContribution[];
@@ -1315,6 +1355,175 @@ declare module '@pixelmapper/extension-api' {
   export type Json = string | number | boolean | null | Json[] | {
       [key: string]: Json;
   };
+
+  // ── packages/extension-api/src/output-sinks.ts ──────────────────
+  /**
+   * Output sinks (ADR 0005 D2, API 1.8).
+   *
+   * A connector that wants real-time output describes **where** its data goes
+   * instead of receiving `sendFrame` calls: `Connector.outputSink()` returns a
+   * serializable `OutputSinkSpec`, the host hands all specs to the engine host,
+   * and the engine host encodes and sends every frame without JavaScript on
+   * the UI thread (web: the engine worker, desktop: the native engine).
+   *
+   * Control traffic (discovery, RDM, configuration, firmware updates, logs,
+   * status) stays in the connector. The specs only describe the per-frame data
+   * path. Every field is plain JSON (structured-clone and IPC safe).
+   *
+   * Common rules for all specs:
+   * - Universes are Pixelmapper universes (1-based, 512 slots each). Universes
+   *   beyond the rendered frame are skipped, like on the legacy path.
+   * - DMX indices are absolute and 0-based (address − 1 in the flat frame).
+   * - A spec is re-read when the connector's `sinkRevision` changes; return
+   *   `null` while there is nothing to send to (not connected, flashing, …).
+   */
+  /**
+   * Destination of one Art-Net universe, as in the bridge contract's DMX
+   * routes (`artnet-bridge-ws-protocol.md` §6): a port of a discovered node
+   * (unicast to the node's current IP) or a fixed IP (manual targets).
+   */
+  export type ArtNetSinkTarget = {
+      nodeId: string;
+      portAddress: number;
+  } | {
+      ip: string;
+      portAddress: number;
+  };
+  /**
+   * How the engine host reaches the Art-Net bridge. The bridge builds the
+   * ArtDmx / ArtSync packets and limits the rate per node (RefreshRate,
+   * keepalive); the sink only sends frame sets.
+   */
+  export type ArtNetBridgeEndpoint = 
+  /** `pmnet-bridge serve` over WebSocket (browser). */
+  {
+      transport: 'websocket';
+      url: string;
+  }
+  /** The bridge built into the desktop app (`Platform.artnetBridge`). */
+   | {
+      transport: 'in-process';
+  };
+  /** One routed universe of an Art-Net sink. */
+  export interface ArtNetSinkRoute {
+      /** Pixelmapper universe whose 512 slots are sent. */
+      universe: number;
+      /** Where they go. */
+      target: ArtNetSinkTarget;
+  }
+  /**
+   * Art-Net through the bridge: every frame becomes one frame set (bridge
+   * contract §7) with one entry per route, followed by ArtSync when `sync`.
+   * Sinks of several connectors with the same `bridge` share one connection
+   * and one frame set.
+   */
+  export interface ArtNetSinkSpec {
+      kind: 'artnet';
+      bridge: ArtNetBridgeEndpoint;
+      /** Routes in output order; a universe may appear several times (several ports). */
+      routes: ArtNetSinkRoute[];
+      /** Ask the bridge to send ArtSync after each frame set (frame-set flag bit 0). */
+      sync: boolean;
+  }
+  /** Strip layout of one slot (`TYPE_STRIP_SLOTS`, `extensions/connector-esp/protocol.ts`). */
+  export interface EspStripLayout {
+      /** GPIO pin of the data line. */
+      pin: number;
+      /** Chip type name, e.g. `WS2812B`. */
+      chipType: string;
+      ledCount: number;
+      groupSize: number;
+      ledsPerMeter: number;
+  }
+  /** One strip slot of a `ws-frames` sink: a contiguous DMX range sent as pixel bytes. */
+  export interface EspStripSlot {
+      /** First absolute DMX index (0-based) of the strip's channels. */
+      start: number;
+      /** Number of channels (R,G,B(,W) per logical pixel). */
+      count: number;
+      /** Layout sent with `TYPE_STRIP_SLOTS` whenever the slot list changes. */
+      layout: EspStripLayout;
+  }
+  /**
+   * ESP32 strip node over WebSocket (`encoding: 'esp-pixels'`): the slot
+   * layout (`TYPE_STRIP_SLOTS`) when the slot list changes or the socket
+   * (re)opens, then per frame one `TYPE_PIXEL_FRAME` per slot (slot index =
+   * array index).
+   */
+  export interface WsFramesSinkSpec {
+      kind: 'ws-frames';
+      /** WebSocket URL of the node. */
+      url: string;
+      encoding: 'esp-pixels';
+      slots: EspStripSlot[];
+  }
+  /**
+   * USB serial DMX node (`encoding: 'esp-dmx'`): `TYPE_UNIVERSE_MAP` of
+   * `universes` when it changes or the port (re)opens, then per frame one
+   * `TYPE_DMX_FRAME` per entry of `universes`.
+   */
+  export interface SerialEspDmxSinkSpec {
+      kind: 'serial-esp';
+      encoding: 'esp-dmx';
+      /**
+       * Opaque token of the serial connection the connector opened; changes on
+       * every (re)open. The engine host resolves it to the port's writable side
+       * (web: transferred `WritableStream`, ADR 0005 D5 / O1).
+       */
+      portToken: string;
+      /** Universe per mapped output, in output order. */
+      universes: number[];
+  }
+  /** Absolute DMX indices (0-based, −1 = channel missing) of a color fixture. */
+  export interface EspColorChannels {
+      r: number;
+      g: number;
+      b: number;
+      /** Dimmer; a missing dimmer sends full brightness (255). */
+      dimmer: number;
+  }
+  /**
+   * ESP-NOW USB bridge (`encoding: 'esp-color'`): one fixture's color as
+   * `TYPE_COLOR_CMD` (r, g, b, dimmer) when it changes, and at least every
+   * `heartbeatMs` so a freshly booted bridge follows a static look.
+   */
+  export interface SerialEspColorSinkSpec {
+      kind: 'serial-esp';
+      encoding: 'esp-color';
+      /** See `SerialEspDmxSinkSpec.portToken`. */
+      portToken: string;
+      channels: EspColorChannels;
+      heartbeatMs: number;
+  }
+  /** Serializable description of a real-time output; executed by the engine host. */
+  export type OutputSinkSpec = ArtNetSinkSpec | WsFramesSinkSpec | SerialEspDmxSinkSpec | SerialEspColorSinkSpec;
+  /** Kinds of output sinks. */
+  export type OutputSinkKind = OutputSinkSpec['kind'];
+  /**
+   * A sink could not send (socket closed, port gone, bridge refused a route).
+   * `fatal` = the sink stopped and needs a new spec; else it keeps retrying.
+   */
+  export interface SinkErrorEvent {
+      type: 'sink.error';
+      connectorId: string;
+      message: string;
+      fatal: boolean;
+      /** `Date.now()` of the error. */
+      at: number;
+  }
+  /** Periodic sink statistics (about once per second while a sink runs). */
+  export interface SinkStatsEvent {
+      type: 'sink.stats';
+      connectorId: string;
+      /** Frames sent per second over the last interval. */
+      fps: number;
+      /** Frames dropped (backpressure, not connected) since the previous stats event. */
+      drops: number;
+      /** `Date.now()` of the last successful send; 0 = nothing sent yet. */
+      lastSendAt: number;
+  }
+  /** Status events of running sinks; the host maps them onto the connector's `status` and `logs`. */
+  export type OutputSinkEvent = SinkErrorEvent | SinkStatsEvent;
 
   // ── packages/extension-api/src/params.ts ────────────────────────
   /**

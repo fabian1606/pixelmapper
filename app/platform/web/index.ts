@@ -41,6 +41,12 @@ export function getAccountPolicy(): AccountPolicy {
   return WEB_ACCOUNT_POLICY;
 }
 
+/**
+ * Engine host (ADR 0005 D4): the WASM engine in a Web Worker. Host-only
+ * capability like `getAppShell` — extensions never drive the engine.
+ */
+export { createWebEngineHost as createEngineHost } from './engine';
+
 /** No menu bar; project files via download / file input. */
 export { createWebAppShell as getAppShell } from './app-shell';
 

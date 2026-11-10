@@ -77,7 +77,7 @@ pixelmapper/
 ├── rs-engine/
 │   ├── core/                      # Engine, binary protocol, signatures, phase/beat clock, ModifierRuntime (wasm-pack → core/pkg)
 │   └── canvas/                    # 2D renderer: generic kind primitives + handles (WASM only, wasm-pack → canvas/pkg)
-├── src-tauri/                     # Desktop app (Tauri 2): native commands (built-in Art-Net bridge artnet.rs, midi.rs, net.rs HTTP/resources, menu, files, mcp), config, icons — ADR 0003
+├── src-tauri/                     # Desktop app (Tauri 2): native commands (built-in Art-Net bridge artnet.rs, midi.rs, serial.rs, net.rs HTTP/resources, menu, files, mcp), config, icons — ADR 0003
 ├── scripts/                       # build-plugins, build-extensions, check-extensions, check-zero-extensions, generate-ai-docs, build-wasm, start-pmnet-bridge
 ├── supabase/migrations/           # Database schema (005 content plugins, 006 extensions)
 └── pio*/                          # ESP32 firmware (out of scope; must implement frames 0x21/0x22)
@@ -116,7 +116,7 @@ pixelmapper/
   - [Effect acceptance scenarios](evals/effects/README.md) — target effects 0–6 with prompts, expected controls and `observe` expectations (manual runs)
 - **Decisions:** [ADR 0003 — Platform Layer: Web First, Native Where It Pays Off](architecture/adr/0003-native-platform-layer.md) (Tauri 2, `#platform`, `getPlatform()`, migration steps)
 - **Decisions:** [ADR 0004 — Offline-First Projects](architecture/adr/0004-offline-first.md) (local-first store, outbox, rebase + 3-way merge, optional account on desktop); package notes in [architecture/offline/](architecture/offline/) (`wp-p0`, `wp-merge`, `wp-store`, `wp-server`, `wp-tauri`, `wp-records`, `wp-sync`, `wp-account`)
-- **Decisions:** [ADR 0005 — Real-Time Output Off the Main Thread, Native Engine](architecture/adr/0005-realtime-output-and-native-engine.md) (proposed: output sinks in the engine host — worker on the web, native thread in Tauri; phases P0–P7)
+- **Decisions:** [ADR 0005 — Real-Time Output Off the Main Thread, Native Engine](architecture/adr/0005-realtime-output-and-native-engine.md) (proposed: output sinks in the engine host — worker on the web, native thread in Tauri; phases P0–P7). P1 and P2 are implemented: the engine applies overrides/highlight; `EngineHost` (`createEngineHost()` from `#platform`, web host = worker) behind the `EffectEngine` facade; the UI reads coalesced previews while legacy connectors still get every frame; connectors declare `outputSink()` (API 1.8), collected by the `OutputRouter` ([engine.md](architecture/engine.md#engine-host-adr-0005-d4))
 - [Engine & Render Loop](architecture/engine.md) *(describes the pre-migration effect pipeline until plan P3.17)*
 - [Binary Protocol](architecture/binary-protocol.md)
 - **Work plan:** [Effect editor implementation plan](architecture/effect-editor-implementation-plan.md) — Steps · Motion · Texture layers, timeline overlay, chaser v2 and effects packet 0x17 (draft)
