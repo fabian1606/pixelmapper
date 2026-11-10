@@ -1,0 +1,155 @@
+/**
+ * Output sinks of the ESP connectors (ADR 0005 D2): each spec describes
+ * exactly what the legacy path sends — serial DMX nodes (universe map + DMX
+ * frames), the ESP-NOW bridge (one fixture's color) and WebSocket strip
+ * nodes (strip slots + pixel frames) — and `sinkRevision` follows changes.
+ */
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import type { Json, Platform, SerialApi, SerialPortHandle } from '@pixelmapper/extension-api';
+import { installSharedGlobals } from '~/utils/extensions/shared-globals';
+import { registerExtension, resetRegistry } from '~/utils/extensions/registry';
+import { createKindFixture, getKind } from '~/utils/kinds/kind-host';
+import { useEngineStore } from '~/stores/engine-store';
+import strips from '../neopixel-strip/extension';
+import { EspSerialConnector } from './serial-connector';
+import { EspNowBridgeConnector } from './espnow-bridge-connector';
+import { WsStripConnector } from './ws-strip-connector';
+
+/** WebSocket that opens in the next task. */
+class FakeWebSocket {
+  static OPEN = 1;
+  readyState = 1;
+  binaryType = '';
+  onopen = null; onmessage = null; onclose = null; onerror = null;
+  private handlers: Record<string, (ev?: unknown) => void> = {};
+  constructor(public url: string) { setTimeout(() => this.handlers.open?.(), 0); }
+  addEventListener(type: string, cb: (ev?: unknown) => void) { this.handlers[type] = cb; }
+  send() {}
+  close() {}
+}
+
+/** Serial port that boots right away and accepts every write. */
+function fakeSerial(boot: string): SerialApi {
+  return {
+    requestPort: async (): Promise<SerialPortHandle> => ({
+      open: async (_opts, ev) => {
+        setTimeout(() => ev.onData(new TextEncoder().encode(boot)), 0);
+        return { write: async () => {}, close: async () => {} };
+      },
+    }),
+  };
+}
+
+/** Lets pending tasks run. */
+const flush = () => new Promise(r => setTimeout(r, 5));
+
+beforeAll(() => {
+  vi.stubGlobal('Worker', class { postMessage() {} terminate() {} onmessage = null; onerror = null; });
+  vi.stubGlobal('WebSocket', FakeWebSocket);
+  // Firmware release checks fail fast (offline).
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+});
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  resetRegistry();
+});
+
+/** Host with a serial port answering `boot`. */
+function installHost(boot: string) {
+  const platform: Platform = { kind: 'web', serial: fakeSerial(boot), midi: null, artnetBridge: null };
+  installSharedGlobals({ platform });
+  registerExtension(strips);
+}
+
+describe('ESP serial DMX node sink', () => {
+  it('describes universe map + DMX frames of the open port, null while closed or flashing', async () => {
+    installHost('[boot] ok\n');
+    const c = EspSerialConnector.fromConfig('esp-1', { outputCount: 3, outputMapping: [2, 0, 5] });
+    expect(c.outputSink()).toBeNull();
+
+    const rev = c.sinkRevision.value;
+    await c.connect();
+    expect(c.status.value).toBe('connected');
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    const spec = c.outputSink();
+    expect(spec).toEqual({ kind: 'serial-esp', encoding: 'esp-dmx', portToken: 'esp-1#1', universes: [2, 5] });
+
+    // Mapping changes bump the revision.
+    const r2 = c.sinkRevision.value;
+    c.setOutputUniverse(1, 3);
+    expect(c.sinkRevision.value).toBeGreaterThan(r2);
+    expect(c.outputSink()).toMatchObject({ universes: [2, 3, 5] });
+
+    // OTA owns the port while flashing.
+    c.isFlashing.value = true;
+    expect(c.outputSink()).toBeNull();
+    c.isFlashing.value = false;
+
+    // A reopen gets a new port token.
+    await c.disconnect();
+    expect(c.outputSink()).toBeNull();
+    await c.connect();
+    expect(c.outputSink()).toMatchObject({ portToken: 'esp-1#2' });
+    await c.disconnect();
+  });
+});
+
+describe('ESP-NOW bridge sink', () => {
+  it('describes the fixture color channels with the heartbeat', async () => {
+    installHost('[boot] bridge\n');
+    const store = useEngineStore();
+    const f = createKindFixture(getKind('neopixel-strip')!.def, { id: 'strip-1', config: { shapeType: 'line', ledCount: 1, ledsPerMeter: 1, groupSize: 1, chipType: 'WS2812B', clockwise: true, points: [] } as Json });
+    f.startAddress = 21;
+    store.sceneNodes.push(f);
+
+    const c = EspNowBridgeConnector.fromConfig('now-1', { fixtureId: 'strip-1' });
+    await c.connect();
+    expect(c.status.value).toBe('connected');
+    // A one-pixel RGB strip at address 21: R/G/B at indices 20–22, no dimmer.
+    expect(c.outputSink()).toEqual({ kind: 'serial-esp', encoding: 'esp-color', portToken: 'now-1#1', channels: { r: 20, g: 21, b: 22, dimmer: -1 }, heartbeatMs: 1000 });
+
+    // A cleared fixture → no sink, and the revision told the host.
+    const rev = c.sinkRevision.value;
+    c.applyConfig({ fixtureId: null });
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()).toBeNull();
+    await c.disconnect();
+  });
+});
+
+describe('WebSocket strip node sink', () => {
+  it('describes the strip slots as pixel frames to the node URL', async () => {
+    installHost('');
+    const store = useEngineStore();
+    const f = createKindFixture(getKind('neopixel-strip')!.def, { id: 'strip-1', config: { shapeType: 'line', ledCount: 4, ledsPerMeter: 4, groupSize: 1, chipType: 'WS2812B', clockwise: true, points: [] } as Json });
+    f.startAddress = 11;
+    store.sceneNodes.push(f);
+
+    const c = WsStripConnector.fromConfig('ws-1', { url: 'ws://node/ws', fixtureSlots: [{ fixtureId: 'strip-1', pin: 7 }] });
+    expect(c.outputSink()).toBeNull();
+    const rev = c.sinkRevision.value;
+    await c.connect();
+    await flush();
+    expect(c.status.value).toBe('connected');
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()).toEqual({
+      kind: 'ws-frames',
+      url: 'ws://node/ws',
+      encoding: 'esp-pixels',
+      slots: [{ start: 10, count: 12, layout: { pin: 7, chipType: 'WS2812B', ledCount: 4, groupSize: 1, ledsPerMeter: 4 } }],
+    });
+
+    // The periodic slot refresh notices a re-patched strip.
+    c.onEngineState({ bpm: 120, elapsedMs: 0, beatTime: 0, dmxBuffer: new Uint8Array(512) });
+    const r2 = c.sinkRevision.value;
+    f.startAddress = 101;
+    for (let i = 0; i < 30; i++) c.onEngineState({ bpm: 120, elapsedMs: i * 16, beatTime: 0, dmxBuffer: new Uint8Array(512) });
+    expect(c.sinkRevision.value).toBeGreaterThan(r2);
+    expect(c.outputSink()?.slots[0]?.start).toBe(100);
+
+    await c.disconnect();
+    expect(c.outputSink()).toBeNull();
+  });
+});

@@ -6,7 +6,7 @@
  * channels are contiguous R,G,B(,W) per logical pixel).
  */
 import { ref } from 'vue';
-import { ConnectorBase, getFixture, type ConnectorEngineState, type ConnectorStatus, type FixtureId } from '@pixelmapper/extension-api';
+import { ConnectorBase, getFixture, type ConnectorEngineState, type ConnectorStatus, type FixtureId, type WsFramesSinkSpec } from '@pixelmapper/extension-api';
 import { pixelFrame, stripSlots, versionRequest, type StripSlotPayload } from './protocol';
 import { stripOf } from './strip-view';
 
@@ -45,6 +45,8 @@ export class WsStripConnector extends ConnectorBase {
   private frame = 0;
   private resolved: ResolvedSlot[] = [];
   private sentSlots = '';
+  /** Slot list last reported through `outputSink` (a change bumps `sinkRevision`). */
+  private sinkSlotsKey = '';
 
   constructor(id: string) {
     super(id);
@@ -75,6 +77,7 @@ export class WsStripConnector extends ConnectorBase {
       this.clearConnectWatchdog();
       this.status.value = 'connected';
       this.autoReconnect.value = true;
+      this.bumpSinkRevision();
       this.pushLog('[ws] connected — requesting version');
       this.send(versionRequest());
     });
@@ -110,6 +113,22 @@ export class WsStripConnector extends ConnectorBase {
     this.resolved.forEach((r, i) => {
       this.send(pixelFrame(i, state.dmxBuffer.subarray(r.start, r.start + r.count)));
     });
+  }
+
+  /**
+   * Output sink (ADR 0005 D2): the resolved strip slots as pixel frames to
+   * the node's URL, like `onEngineState`. Null while not connected.
+   */
+  override outputSink(): WsFramesSinkSpec | null {
+    if (this.status.value !== 'connected' || !this.ws) return null;
+    // Before the first frame resolved them, compute the slots without side effects.
+    const slots = this.resolved.length > 0 ? this.resolved : this.computeSlots(false);
+    return {
+      kind: 'ws-frames',
+      url: this.url.value,
+      encoding: 'esp-pixels',
+      slots: slots.map(r => ({ start: r.start, count: r.count, layout: { ...r.payload } })),
+    };
   }
 
   /** Total logical pixels over all slots (RAM guide for the node). */
@@ -149,30 +168,43 @@ export class WsStripConnector extends ConnectorBase {
    * may not share a pin (the firmware can't tell them apart yet).
    */
   private resolveSlots(): void {
+    this.resolved = this.computeSlots(this.frame <= 1);
+    const key = JSON.stringify(this.resolved);
+    if (key !== this.sinkSlotsKey) {
+      this.sinkSlotsKey = key;
+      this.bumpSinkRevision();
+    }
+  }
+
+  /** The slots as DMX ranges + layouts (no side effects except optional skip logs). */
+  private computeSlots(logSkipped: boolean): ResolvedSlot[] {
     const seen = new Set<number>();
-    this.resolved = [];
+    const resolved: ResolvedSlot[] = [];
     this.fixtureSlots.value.forEach((slot, index) => {
       const f = slot.fixtureId ? getFixture(slot.fixtureId) : undefined;
       const strip = stripOf(f);
       if (!f || !strip) return;
       const pin = slot.pin ?? (index === 0 ? this.devicePin.value : null);
       if (pin == null || seen.has(pin)) {
-        if (this.frame <= 1) this.pushLog(`[sync] strip ${index + 1} skipped — ${pin == null ? 'no GPIO pin' : `GPIO ${pin} already used`}`);
+        if (logSkipped) this.pushLog(`[sync] strip ${index + 1} skipped — ${pin == null ? 'no GPIO pin' : `GPIO ${pin} already used`}`);
         return;
       }
       seen.add(pin);
-      this.resolved.push({
+      resolved.push({
         start: f.startAddress - 1,
         count: f.channels.length,
         payload: { pin, chipType: strip.chipType, ledCount: strip.ledCount, groupSize: strip.groupSize, ledsPerMeter: strip.ledsPerMeter },
       });
     });
+    return resolved;
   }
 
   private resetCaches(): void {
     this.frame = 0;
     this.resolved = [];
     this.sentSlots = '';
+    this.sinkSlotsKey = '';
+    this.bumpSinkRevision();
     this.firmwareVersion.value = null;
   }
 
@@ -221,6 +253,7 @@ export class WsStripConnector extends ConnectorBase {
 
   private teardownSocket(): void {
     if (!this.ws) return;
+    this.bumpSinkRevision();
     try {
       this.ws.onopen = this.ws.onmessage = this.ws.onclose = this.ws.onerror = null;
       this.ws.close();

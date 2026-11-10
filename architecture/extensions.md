@@ -306,3 +306,22 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 ## Connector set and user key (API 1.4)
 
 `connectors` (`packages/extension-api/src/connectors.ts`, host: `app/utils/extensions/connector-api.ts`) is a facade over the connections store: `list(type?)` (the store's reactive array, filtered), `add(connector)` (persisted; `alwaysConnected` instances connect at once), `remove(id)`, `persist(id)` (writes the current `getConfig()` of every instance; for connectors that learned config without their card being open). `getUserKey()` returns the signed-in user's id (set by `app/plugins/02.connectors.client.ts` together with loading that user's connectors) or `'local'`, reactively. `ConnectorDefinition.ownsOutputMapping` hides the generic Outputs section of `ConnectorCard.vue` for types whose settings component maps outputs itself.
+
+## Output sinks (API 1.8)
+
+`Connector.outputSink?(): OutputSinkSpec | null` and `Connector.sinkRevision?: Ref<number>` (both optional; `ConnectorBase` provides `sinkRevision`, a `null` default and `bumpSinkRevision()`) let a connector describe its real-time output for the engine host (ADR 0005 D2). The types live in `packages/extension-api/src/output-sinks.ts`: `OutputSinkSpec` (`artnet`, `ws-frames` / `esp-pixels`, `serial-esp` / `esp-dmx` and `esp-color`) and the status events `sink.error` (`SinkErrorEvent`) / `sink.stats` (`SinkStatsEvent`, union `OutputSinkEvent`), which the host maps onto the connector's `status` and `logs`. Details: [connectors.md](connectors.md#output-sinks-adr-0005-d2). Connectors that extend `ConnectorBase` and call `bumpSinkRevision()` need a host with API ≥ 1.8 (`connector-artnet` 2.2.0 and `connector-esp` 1.2.0 declare `^1.8.0`).
+
+## API versions
+
+`API_VERSION` (`packages/extension-api/src/manifest.ts`) is the semver of the API package; extensions declare a compatible range in `apiVersion`. Additive changes (new optional fields, new exports) are a minor bump; removals are also minor while there are no third-party extensions (ADR 0003 Status, API 1.6.0). The sections above are tagged with the version that introduced them.
+
+| Version | Change |
+|---|---|
+| 1.1 | Platform contract, `getPlatform()` (ADR 0003 step 1) |
+| 1.2 | `Connector.alwaysConnected()` |
+| 1.3 | Fixture patching (async `addFixtures`, `setFixtureMode`, patch observation) |
+| 1.4 | Connector set (`connectors`), `getUserKey()`, `ownsOutputMapping`, `saveCustomFixtureDefinition` |
+| 1.5 | `Platform.artnetBridge` (in-process Art-Net bridge, desktop) |
+| 1.6 | `Platform.udp` removed |
+| 1.7 | `Platform.http`, `Platform.resources`; `saveCustomFixtureDefinition` async |
+| 1.8 | Output sinks: `OutputSinkSpec`, `Connector.outputSink()`, `Connector.sinkRevision`, `ConnectorBase.bumpSinkRevision()`, `sink.error` / `sink.stats` events (ADR 0005 D2) |

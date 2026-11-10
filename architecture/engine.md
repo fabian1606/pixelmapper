@@ -21,21 +21,51 @@ engine-store.ts                              WasmEngine (rs-engine-core)
   buildModifiersBin ──modifiers-sync──────►    WorkerPluginBridge.setTable + dispatch_bin(0x16)
   plugin-store loadWasm ──plugin-load─────►    WorkerPluginBridge.load (PluginInstance per instance)
   overrides / highlight / intensity ──────►    dispatch_bin(0x19 / 0x1A / 0x18)
+  OutputRouter ──sinks────────────────────►    stored (P2); P3 runs them here
                                                setInterval(16 ms): set_wall_clock → render
                                                  (final output incl. overrides + highlight) → canvas.draw
-  onFrame(dmx, elapsed, signatures, beatTime) ◄─frame─  DMX copy, beat time (+ signature tuples)
-  → connectors, live hub, UI (pure consumer: the frame is never modified)
-  Watchdog: no frame for 1 s → respawn worker, replay packets/plugins,
+  onLegacyFrame(dmx, elapsed)     ◄─frame───   EVERY frame (legacy connectors, until P3)
+  → sendFrame / notifyEngineState
+  onPreview(dmx, elapsed, sigs)   ◄─preview─   latest frame + clock + signature tuples,
+  → faders, live hub, agent           │        only after the previous preview was acked,
+    screenshots (outputBuffer)        │        ≤ ~60 Hz (PreviewThrottle)
+                                  ──preview-ack─►
+  Watchdog: no frame for 1 s → respawn worker, replay packets/plugins/sinks,
             suspend non-built-in plugins (toast)
 ```
 
-`EffectEngine` (`app/utils/engine/engine.ts`) owns the worker: it caches every packet, plugin module and canvas message so a respawned worker is replayed to the same state, and bumps `generation` so `FixtureCanvas` re-transfers a fresh `OffscreenCanvas`.
+### Engine host (ADR 0005 D4)
+
+The engine is a platform capability. `EngineHost` (`app/utils/engine/engine-host.ts`) is the contract: packets (`dispatch`, `syncModifiers`, `syncEffects`, `reset`), plugins (`loadPlugin`, `unloadPlugin`, `hasPlugin`, `resumePlugins`, `isTrustedPlugin`), clock (`setBpm`, `setSpeed`, `setEpoch`, `alignBeat`), outputs (`setSinks`, `requestSignatures`, `onPreview`, `onLegacyFrame`, `onEvent`) and the editor canvas (`canvas.init` / `post` / `capture`). Events are `plugin-error` / `plugin-log`, `engine.failed` (`EngineFailure`), `engine.respawned` (suspended plugin hashes) and the sink events `sink.error` / `sink.stats`.
+
+- **Web host:** `WorkerEngineHost` (`app/utils/engine/worker-engine-host.ts`) owns the worker. It caches every packet, plugin module, the sink set, the signature request and canvas messages so a respawned worker is replayed to the same state, and reports the respawn as `engine.respawned`.
+- **Selection:** host code calls `createEngineHost()` from `#platform` (`app/platform/web/engine.ts`; the Tauri platform re-exports the web host until P5 adds the native one). Only the engine store creates the host. It is a host-only export like `getAppShell()`, not a field of the extension-visible `Platform`: extensions never drive the engine.
+- **`EffectEngine`** (`app/utils/engine/engine.ts`) is the facade the app uses, independent of the host: the modifier list and selection, the latest preview (`dmxBuffer`, `lastFrameAt`), tempo layers extrapolated from it (`clockAt`, `beatTimeAt`), `failure` / `generation` / `suspendedPlugins` refs (`generation` bumps on `engine.respawned`, so `FixtureCanvas` re-transfers a fresh `OffscreenCanvas`) and the canvas helpers. Feature code never sees the host or branches on the target.
+
+### Previews and legacy frames (ADR 0005 D3)
+
+The worker posts two kinds of output messages, and the code keeps the two paths separate:
+
+| Path | Message | Rate | Consumers |
+|---|---|---|---|
+| **Legacy frames** | `frame` `{ dmx, elapsedMs }` | every rendered frame | `connectionsStore.sendFrame` and `notifyEngineState` (connectors without an output sink) |
+| **Previews** | `preview` `{ dmx, elapsedMs, clock, signatures? }` | at most one per display frame, latest wins | `outputBuffer` / `bufferRevision` (faders, address grid, universe inspector, 3D viewport), `liveHub.ingest` (extension live values), `engine.dmxBuffer` / `lastFrameAt` (agent screenshots, serial store), clock extrapolation |
+
+**Pacing (`PreviewThrottle`, `app/utils/engine/preview-throttle.ts`).** A preview goes out only when the main thread acknowledged the previous one (`preview-ack`, posted by `WorkerEngineHost` after the preview's consumers ran) and at least `PREVIEW_MIN_INTERVAL_MS` (10 ms: a cap above the 16 ms engine tick that tolerates timer jitter; the ack keeps the real rate at what the main thread consumes, i.e. at most the display rate) after the last one. A frame skipped while waiting for the ack is kept and posted as soon as the ack arrives (newest wins), so a slow ack costs one round trip, not a tick. While the main thread is busy no ack arrives, so the worker skips previews instead of queuing them, and posts the then-latest frame once the main thread is free. A preview without an ack for `PREVIEW_STALE_AFTER_MS` (1 s) counts as lost, so a missing ack cannot stop previews for good. The ack was chosen over a main-thread `requestAnimationFrame` because rAF stops in hidden windows, while agent screenshots, live collaboration and extensions read previews there too; message events are not throttled like timers. Signature tuples travel with previews only, so live values update at preview rate.
+
+**Legacy path in P2.** Connectors still get every frame (`frame` messages), so output does not regress while sinks are only collected. `notifyEngineState` stays on this path because `ws-strip` and the ESP-NOW bridge send their output from `onEngineState`. From P3 on, sink connectors are fed inside the worker and the legacy path reads previews (D2: legacy connectors are not real-time); P7 removes the `frame` message.
+
+### Output sinks (ADR 0005 D2)
+
+`OutputRouter` (`app/utils/engine/output-router.ts`, started by `initEngine`) watches the connector set, each connector's `sinkRevision` and the reactive state its `outputSink()` reads, builds `{ connectorId, spec }[]` (`collectSinks`; a throwing `outputSink()` counts as no sink and is logged once) and calls `engine.setSinks` only when the set changed by value. Specs are plain JSON (`OutputSinkSpec` in `packages/extension-api/src/output-sinks.ts`, see [connectors.md](connectors.md#output-sinks-adr-0005-d2)). In P2 the worker only stores them (and gets them replayed after a respawn); no sink runs and no sink event arrives yet.
+
+Sink events map back onto the connector (`applySinkEvent`): a fatal `sink.error` appends `[sink] stopped: …` to `logs` and sets `status = 'error'` + `errorMessage`; a non-fatal one only logs (the same message at most once per 5 s); `sink.stats` updates the reactive `router.stats` per connector (fps, drops, total drops, last send), and the first send after a fatal sink error clears it again (`status = 'connected'`). A status the connector set itself (e.g. Art-Net node offline) is never touched.
 
 ### Build location and handshake
 
 The WASM packages are built by `bun run build:wasm` (`scripts/build-wasm.ts`) into `rs-engine/core/pkg` and `rs-engine/canvas/pkg` and imported as `rs-engine-core` / `rs-engine-canvas` through an alias (`scripts/engine-packages.ts`, used by `nuxt.config.ts` and `vitest.config.ts`). They are **not** in `node_modules` and not in `package.json`: `bun install` deleted the builds there (black output after every install), and bare resolution in a worktree nested in the main checkout (`.claude/worktrees/*`) fell back to the parent's stale build. `dev`, `dev:nuxt` (and so `dev:tauri`), `build` and `generate` run `ensure:wasm` (`--if-stale`: rebuild when the output is missing or older than the crate sources). The Vite plugin `scripts/vite-project-guard.ts` refuses any module loaded from a `node_modules` outside the checkout.
 
-On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`): `engine_abi_version()` must equal the host's `ENGINE_ABI_VERSION` (Rust: `rs-engine/core/src/lib.rs`; bump both on incompatible changes to the bindings or packet formats) and all `WasmEngine`/`WasmCanvas` methods the host calls must exist. Failures are posted as `engine-error` (`EngineFailure`: `load`, `abi` fatal; `render`, `dispatch` (packet returned -1) non-fatal, each reported once); a worker that fails to load at all surfaces through `worker.onerror`. `EffectEngine.failure` holds the fatal cause, the store shows a toast (`initEngine`), and live observations return `engine-unavailable` instead of measuring the all-zero buffer.
+On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`): `engine_abi_version()` must equal the host's `ENGINE_ABI_VERSION` (Rust: `rs-engine/core/src/lib.rs`; bump both on incompatible changes to the bindings or packet formats) and all `WasmEngine`/`WasmCanvas` methods the host calls must exist. Failures are posted as `engine-error` (`EngineFailure`: `load`, `abi` fatal; `render`, `dispatch` (packet returned -1) non-fatal, each reported once); a worker that fails to load at all surfaces through `worker.onerror`. `EffectEngine.failure` holds the fatal cause (the host reports failures as `engine.failed` events), the store shows a toast (`initEngine`), and live observations return `engine-unavailable` instead of measuring the all-zero buffer.
 
 ## rs-engine-core
 
@@ -260,9 +290,9 @@ The store builds binary packets when the model changes and dispatches only chang
 
 **Dispatch without rAF (ADR 0005 D8, P1).** A `flush: 'sync'` watcher on every packet input (the revision refs, levels, `overrideMap`, `highlightedFixtureIds`) schedules `dispatchChanged()` through `createMicrotaskCoalescer` (`utils/engine/dispatch-scheduling.ts`): all changes of one task go to the worker together in a microtask at the end of that same task, once per packet type, whatever wrote the ref (store action, watcher, live op, MIDI handler, timer). `subarray(5)` strips the framing header. Before P1 a `requestAnimationFrame` loop did this, which stopped in a hidden window and waited behind long tasks. `flushEngineOutput()` keeps its semantics — rebuild + immediate dispatch, leading + trailing throttle over one 16 ms window — but the trailing flush is a `setTimeout` (`createFlushThrottle`), and a call after the window has passed runs at once even when the timer is late; the old rAF-based throttle stalled every flush after the first one while the window was hidden. After `engine.reset()` (project load) `invalidateDispatched()` makes the next dispatch re-send every packet, including intensity, overrides and highlight.
 
-**Pure consumer.** `engine.onFrame` (main thread: `onmessage`, so a busy thread delays it) keeps the received frame as `outputBuffer` without modifying it and fans it out to connectors (`sendFrame`), the live hub and `notifyEngineState`. Overrides and the highlight are no longer applied there (D1).
+**Pure consumers.** `engine.onLegacyFrame` (every frame → `sendFrame`, `notifyEngineState`) and `engine.onPreview` (latest frame → `outputBuffer`, `bufferRevision`, live hub) run on the main thread (`onmessage`, so a busy thread delays them) and never modify the frame. Overrides and the highlight are applied in the engine (D1). See *Previews and legacy frames*.
 
-**Long-task monitor (dev only).** `plugins/long-task-monitor.client.ts` → `utils/long-task-monitor.ts` logs main-thread tasks over 50 ms as `[perf] long task N ms (…)`, with the `trace()` measures (`utils/perf.ts`: packet builds, flushes) that overlap the task as a hint at the cause. It uses `PerformanceObserver` `longtask` where available (Chromium); WebKit / WKWebView has no `longtask`, so there a 20 ms `setTimeout` probe reports how late it fired (skipped while the document is hidden, where timers are throttled anyway). The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Frames come back via `engine.onFrame` and fan out unchanged to connectors (`sendFrame`), the live hub and UI.
+**Long-task monitor (dev only).** `plugins/long-task-monitor.client.ts` → `utils/long-task-monitor.ts` logs main-thread tasks over 50 ms as `[perf] long task N ms (…)`, with the `trace()` measures (`utils/perf.ts`: packet builds, flushes) that overlap the task as a hint at the cause. It uses `PerformanceObserver` `longtask` where available (Chromium); WebKit / WKWebView has no `longtask`, so there a 20 ms `setTimeout` probe reports how late it fired (skipped while the document is hidden, where timers are throttled anyway). The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Frames come back on the two paths above (legacy frames → connectors, previews → live hub and UI), unchanged.
 
 ## Modifier instances (TS model)
 

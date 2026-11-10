@@ -6,6 +6,8 @@ import { WasmCanvas } from 'rs-engine-canvas';
 import canvasWasmUrl from 'rs-engine-canvas/rs_engine_canvas_bg.wasm?url';
 import { WorkerPluginBridge } from '~/utils/plugins/worker-bridge';
 import { checkEngineModules, ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
+import { PreviewThrottle } from './preview-throttle';
+import type { SinkAssignment } from './engine-host';
 
 // Modifier plugins run through this bridge (rs-engine-core's JS runtime).
 const bridge = new WorkerPluginBridge(event => (self as unknown as Worker).postMessage(event));
@@ -25,6 +27,14 @@ let signatureRequests: Uint32Array = new Uint32Array(0);
 let signatureGeneration = 0;
 /** Non-fatal failures already reported (each message once). */
 const reportedFailures = new Set<string>();
+/** Preview pacing (ADR 0005 D3): ack-driven, capped at ~60 Hz. */
+const previews = new PreviewThrottle();
+/**
+ * Output sinks of the connectors (ADR 0005 D2). P2: collected only — the
+ * frames still reach connectors through the legacy frame path; P3 runs
+ * them here.
+ */
+let sinks: SinkAssignment[] = [];
 
 /** Reports a failure to the main thread (fatal ones also stop the engine). */
 function reportFailure(failure: EngineFailure): void {
@@ -74,26 +84,72 @@ function renderFrame(engine: WasmEngine) {
     try { canvas.draw(view, elapsed); } catch (e) { console.error('[worker] canvas.draw failed:', e); }
   }
 
-  // Final output (overrides + highlight applied in the engine) to main for
-  // connectors and UI previews; the main thread never modifies it.
-  const dmx = new Uint8Array(view.length);
-  dmx.set(view);
-  if (signatureRequests.length > 0) {
-    // Requested signature tuples (3 f32 each) travel with the frame.
-    const values = engine.read_signatures(signatureRequests);
-    (self as unknown as Worker).postMessage(
-      { type: 'frame', dmx, elapsedMs: elapsed, clock, signatures: { generation: signatureGeneration, values } },
-      [dmx.buffer, values.buffer],
-    );
+  // Final output (overrides + highlight applied in the engine); the main
+  // thread never modifies it. Two paths (ADR 0005 D3):
+  postLegacyFrame(view, elapsed);
+  if (previews.due(now)) {
+    postPreview(buildPreview(engine, view, elapsed, clock));
+    previews.posted(now);
+    pendingPreview = null;
   }
-  else {
-    (self as unknown as Worker).postMessage({ type: 'frame', dmx, elapsedMs: elapsed, clock }, [dmx.buffer]);
+  else if (previews.awaitingAck) {
+    // Latest wins: keep this frame and post it as soon as the ack arrives,
+    // instead of waiting for the next tick.
+    pendingPreview = buildPreview(engine, view, elapsed, clock);
   }
 
   try {
     performance.mark('worker.tick.end');
     performance.measure('worker.tick', 'worker.tick.start', 'worker.tick.end');
   } catch {}
+}
+
+/**
+ * Legacy frame path: EVERY rendered frame, for connectors without an output
+ * sink (`sendFrame` / `onEngineState` on the main thread). Kept at full rate
+ * in P2 so output does not regress; from P3 on, sink connectors are served
+ * here in the worker and legacy connectors read previews instead.
+ */
+function postLegacyFrame(view: Uint8Array, elapsed: number) {
+  const dmx = view.slice();
+  (self as unknown as Worker).postMessage({ type: 'frame', dmx, elapsedMs: elapsed }, [dmx.buffer]);
+}
+
+/** A preview message ready to post, with its transferables. */
+interface PreviewMessage {
+  message: Record<string, unknown>;
+  transfer: Transferable[];
+}
+
+/**
+ * Newest frame skipped while the previous preview waited for its ack; it is
+ * posted when the ack arrives (latest wins, older ones are dropped).
+ */
+let pendingPreview: PreviewMessage | null = null;
+
+/**
+ * Preview path (D3): the final frame with its clock and signature tuples
+ * (copied now, so it stays valid after later renders).
+ */
+function buildPreview(engine: WasmEngine, view: Uint8Array, elapsed: number, clock: Record<string, number>): PreviewMessage {
+  const dmx = view.slice();
+  if (signatureRequests.length > 0) {
+    // Requested signature tuples (3 f32 each) travel with the preview.
+    const values = engine.read_signatures(signatureRequests);
+    return {
+      message: { type: 'preview', dmx, elapsedMs: elapsed, clock, signatures: { generation: signatureGeneration, values } },
+      transfer: [dmx.buffer, values.buffer],
+    };
+  }
+  return { message: { type: 'preview', dmx, elapsedMs: elapsed, clock }, transfer: [dmx.buffer] };
+}
+
+/**
+ * Posts a preview — at most once per display frame and only after the main
+ * thread acknowledged the previous one (`PreviewThrottle`).
+ */
+function postPreview(preview: PreviewMessage) {
+  (self as unknown as Worker).postMessage(preview.message, preview.transfer);
 }
 
 /**
@@ -176,6 +232,8 @@ function handleMessage(e: MessageEvent) {
     // live-value signature requests
     requests?: Uint32Array;
     generation?: number;
+    // output sinks
+    sinks?: SinkAssignment[];
     // canvas messages
     offscreen?: OffscreenCanvas;
     json?: string;
@@ -245,6 +303,22 @@ function handleMessage(e: MessageEvent) {
         }
       }
       break;
+    case 'preview-ack':
+      // The main thread consumed the last preview; the next one may go out.
+      previews.ack();
+      if (pendingPreview) {
+        const now = Date.now();
+        if (previews.due(now)) {
+          postPreview(pendingPreview);
+          previews.posted(now);
+          pendingPreview = null;
+        }
+      }
+      break;
+    case 'sinks':
+      // P2: collected only (see `sinks`); P3 opens/updates the sinks here.
+      sinks = m.sinks ?? [];
+      break;
     case 'signatures-request':
       signatureRequests = m.requests ?? new Uint32Array(0);
       signatureGeneration = m.generation ?? 0;
@@ -254,6 +328,8 @@ function handleMessage(e: MessageEvent) {
       engine = new WasmEngine();
       engine.reset_clock(bpm);
       lastTime = Date.now();
+      previews.reset();
+      pendingPreview = null;
       renderHandle = setInterval(tick, 16);
       break;
     case 'canvas.init':
