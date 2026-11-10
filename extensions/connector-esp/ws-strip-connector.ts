@@ -7,7 +7,7 @@
  *
  * Output paths (ADR 0005 D5, `node-socket.ts`):
  * - **relayed** (web app): the engine worker owns the node's WebSocket
- *   (`sinkSockets`, API 1.9). The connector sends the version request
+ *   (`sinkSockets`, API 1.10). The connector sends the version request
  *   through it, marks it ready and describes its slots as a `ws-frames`
  *   sink (`outputSink`); the worker sends layout + pixel frames.
  * - **direct** (desktop app, no host): the connector's own WebSocket and

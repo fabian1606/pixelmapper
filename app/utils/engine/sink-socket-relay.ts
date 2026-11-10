@@ -1,5 +1,5 @@
 /**
- * Main-thread side of the sink socket relays (ADR 0005 D5, API 1.9
+ * Main-thread side of the sink socket relays (ADR 0005 D5, API 1.10
  * `sinkSockets`): a connector's `SinkSocket` backed by one end of a
  * `MessageChannel`; the other end goes to the engine worker, which owns the
  * actual WebSocket (`sinks/relay-socket.ts`).

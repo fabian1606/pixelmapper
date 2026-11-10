@@ -1,6 +1,6 @@
 /**
  * `BridgeTransport` through a socket owned by the engine host (ADR 0005
- * D5, extension API 1.9 `sinkSockets`): in the browser the engine worker
+ * D5, extension API 1.10 `sinkSockets`): in the browser the engine worker
  * holds the WebSocket to `pmnet-bridge serve` and sends the DMX frame sets
  * itself, every rendered frame, without the UI thread. This transport
  * relays the backend's control traffic (handshake, commands, events) over

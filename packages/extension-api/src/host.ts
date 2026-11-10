@@ -67,7 +67,7 @@ export interface HostApi {
   /** Key of the current user for per-user storage (API 1.4, `user.ts`). */
   getUserKey(): string;
   /**
-   * WebSockets owned by the engine host (API 1.9, `output-sinks.ts`);
+   * WebSockets owned by the engine host (API 1.10, `output-sinks.ts`);
    * absent on hosts that do not run sinks in a worker.
    */
   sinkSockets?: SinkSocketApi;

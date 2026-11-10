@@ -230,6 +230,7 @@ rt.sync_plugins(&[PluginBlob { hash: "sha256:…".into(), wasm }]);
 engine.dispatch_bin(0x16, &modifiers_payload);
 // finer-grained, like the worker messages:
 rt.load(hash, &wasm)?; rt.unload(hash); rt.set_table(&hashes); rt.set_suspended(&hashes);
+rt.compile(hash, &wasm)?;                          // like load, but without holding the runtime lock (other thread)
 engine.retry_disabled();                           // after late loads / un-suspending
 ```
 
@@ -240,6 +241,62 @@ bun run build:wasm && bun run build:plugins   # inputs
 bun run gen:parity                            # rewrites tests/fixtures/parity/
 cd rs-engine && cargo test --features native-runtime
 ```
+
+## Native engine host (desktop, ADR 0005 P5)
+
+In the desktop app the engine runs natively in `src-tauri/src/engine/` instead of the WASM worker: `rs-engine-core` (feature `native-runtime`) on a dedicated thread, with real-time sinks fed from that thread. No JavaScript is in the frame path. *Status:* the Rust side is done, including the native serial ESP sink (P6); the TypeScript glue (`app/platform/tauri/engine.ts`, an `EngineHost` over the commands below) is P5b.
+
+| Module | Role |
+|---|---|
+| `core.rs` | `EngineCore`: the worker's message handling + `renderFrame` (`set_bpm_at` → `set_wall_clock` → `render(elapsed, delta)` → final DMX, tempo layers, signatures). No thread, takes the wall clock as an argument. Keeps the replay cache (packets in first-dispatch order, modifiers packet + table, tempo, speed) for `rebuild`. |
+| `runner.rs` | The engine thread: drain commands (≤ 4 ms per frame, a state command directly followed by one of the same kind is skipped), render in `catch_unwind`, `SinkSet::submit`, maybe a preview, `sink.stats` every second, App Nap activity while sinks run. |
+| `timer.rs` | `FRAME_PERIOD` = 16 ms (as the worker's `setInterval(16)`), absolute deadlines, sleep until 1.5 ms before, then spin; a deadline missed by more than a period restarts the grid (`overruns`). `TimingStats` → `engine_timing`. |
+| `activity.rs` | `NSProcessInfo beginActivityWithOptions:(UserInitiated \| LatencyCritical)` while ≥ 1 sink runs, ended when the last one goes; engine thread at user-interactive QoS plus the Mach time-constraint policy (period 16 ms, 5 ms computation; the kernel demotes the thread if a frame takes longer). |
+| `preview.rs`, `ui.rs` | Binary previews + flow control; a delivery thread moves previews/events from a bounded queue to the Tauri `Channel` (the engine thread never touches the webview). Events raised without a subscriber are kept (64) until the next `engine_subscribe`. |
+| `sinks/` | `SinkSet` parses each `OutputSinkSpec` on its own. Native kinds (`NATIVE_SINK_KINDS`, TS mirror `app/platform/tauri/native-sinks.ts` → `isNativeSinkSpec`): `artnet` over `in-process` (P5), `serial-esp` with `esp-dmx` and `esp-color` on native port tokens (P6). Every other spec (`ws-frames`, `artnet` over WebSocket) → fatal `sink.error`; the TS host keeps those connectors on the legacy path. |
+| `command.rs`, `ipc.rs` | Tauri commands: decode, queue, return (never wait for the engine). The thread starts on the first command. |
+
+**Clock.** Wall clock = `Date.now()` equivalent (whole ms, injectable `WallClock` for tests); elapsed = now − epoch, delta = now − previous frame, exactly as the worker. Scheduling uses `Instant`.
+
+**Commands.** Raw IPC bodies carry bytes, headers the parameters (like `midi_send`):
+
+| Command | Arguments |
+|---|---|
+| `engine_subscribe` | `onMessage: Channel` → `{ abiVersion, framePeriodMs, previewMinIntervalMs, previewMaxInFlight }` |
+| `engine_unsubscribe`, `engine_reset` | – |
+| `engine_preview_ack` | `{ seq }` (cumulative) |
+| `engine_dispatch` | body = packet payload (header stripped); header `x-packet-type` (`23` or `0x17`) |
+| `engine_sync_modifiers` | body = 0x16 payload; header `x-plugins` = JSON array of plugin hashes (table order) |
+| `engine_sync_effects` | body = 0x17 payload |
+| `engine_load_plugin` | body = wasm; header `x-plugin-hash`. Compiled on a blocking worker, then queued (no frame stall) |
+| `engine_unload_plugin` / `engine_suspend_plugins` | `{ hash }` / `{ hashes }` (empty = resume all) |
+| `engine_set_bpm` / `engine_set_speed` / `engine_set_epoch` / `engine_align_beat` | `{ bpm }` / `{ speed }` / `{ epoch }` / `{ tapMs }` |
+| `engine_request_signatures` | body = u32 LE (group, signature id) pairs; header `x-generation` |
+| `engine_set_sinks` | `{ sinks: [{ connectorId, spec: OutputSinkSpec }] }` |
+| `engine_timing` | → `{ frames, samples, p50Ms, p99Ms, maxMs, minMs, overruns }` or null |
+
+**Channel messages.** Events are JSON objects shaped like the web host's `EngineEvent` (`plugin-error` with `instance` −1 for compile failures, `plugin-log`, `engine.failed`, `engine.respawned`, `sink.error`, `sink.stats`). Previews are `ArrayBuffer`s, little endian:
+
+```
+ 0 u8 kind = 1 | 1 u8 version = 1 | 2 u16 flags (bit 0: signatures present)
+ 4 u32 seq            8 f64 elapsedMs        16 f64 wallMs (Date.now() of the frame)
+24 f32 beatTime      28 f32 baseBeat         32 f32 speedTimeMs     36 f32 speed
+40 u32 signature generation   44 u32 n = signature f32 count   48 u32 m = DMX length   52 u32 0
+56 f32 × n signature values (NaN = unavailable)   56 + 4n: u8 × m final DMX
+```
+
+**Preview pacing (D3).** At most one preview per 10 ms (below the 16 ms tick, so jitter never skips a frame) and at most 2 unacked; while 2 are in flight newer frames are dropped, not queued. The UI acks the newest preview it handled; an unacked preview is written off after 1 s. Two credits instead of the web's one cover the IPC round trip of the ack. The legacy full-rate path (`onLegacyFrame`) is fed from previews on desktop (one per engine frame while the UI keeps up).
+
+**Panics** (engine bugs; plugins trap inside wasmtime) → `engine.failed` (non-fatal, once per message), engine rebuilt from the replay cache → `engine.respawned { suspended: [] }`. After 3 failed frames in a row rendering pauses until the next engine command.
+
+**Art-Net sink.** Reproduces the TS path (`ArtNetNodeConnector.sendFrame` → `WsBridgeBackend` → `DmxRouter` → `encodeFrameSet`): every route `{ universe, target: { nodeId | ip, portAddress } }` gets a stable route id per distinct target (over all connectors; a target listed twice carries its last universe), the table goes to the bridge as `dmxRoutes` before the next frame set whenever it changes or a session is new, and every frame becomes one frame set with each route's 512 slots (universes past the frame skipped) and the spec's ArtSync flag. One client session on the in-process bridge core (`ArtNetBridge::bridge()`, shared with `artnet.rs`) serves all Art-Net sinks; the bridge's `DmxRouter` limits each route to the node's RefreshRate and refreshes idle routes every second. The engine thread writes the frame set into a latest-wins slot that a Tokio task drains (an unconsumed, replaced frame counts as a drop). `sink.stats.fps` = frame sets handed to the bridge (≈ 62.5), before the bridge's per-node limit. Removing the last Art-Net spec closes the session, so no orphaned refresh keeps a second source alive at the node.
+
+**Serial ESP sink (P6).** `sinks/serial_esp.rs` + `esp_protocol.rs` + `serial_port_writer.rs`. `esp_protocol.rs` is a byte-exact port of `protocol.ts` and of the connectors' legacy per-frame logic: `esp-dmx` sends one `TYPE_DMX_FRAME` per spec universe (in order, duplicates twice, universes past the rendered frame skipped), preceded by `TYPE_UNIVERSE_MAP` of all spec universes whenever that list differs from the one last written to this port, and only in a frame that sends at least one universe (as `EspSerialConnector.sendFrame`); `esp-color` sends `TYPE_COLOR_CMD` of the fixture's R/G/B/dimmer (missing channel 0, missing dimmer 255) on change or after `heartbeatMs` (as `EspNowBridgeConnector.onEngineState`, on a monotonic clock instead of the engine's elapsed time). Golden vectors: `sinks/esp_vectors.json`, generated from `protocol.ts` and the real connectors by `extensions/connector-esp/sink-vectors.test.ts` (`PM_WRITE_ESP_VECTORS=1` to regenerate), replayed by `cargo test`.
+- *Port token.* `portToken` = `native-serial:<handle>` on desktop: the Tauri serial API sets `SerialConnection.portToken` (API 1.9) from the handle `serial_open` returned and `SerialPortConnector` uses it instead of its own `<id>#<n>`. `SerialPorts::writer_by_token` resolves it; handles are never reused, so a reopen yields a new token and a stale one never resolves. An unresolvable token (closed, unplugged, a web token) is a fatal `sink.error`.
+- *Writer thread.* The engine thread only encodes and puts the frame into a one-entry slot per connector (latest wins, a replaced job is a drop); a dedicated thread per port writes it with `SerialWriter::write_all`, under the port's writer lock, so frames never interleave with the connector's own writes (version requests, OTA). The universe-map state lives in that thread, so a dropped frame never loses a pending map. `Closed` (port closed or unplugged) → one fatal `sink.error`, the thread ends and the sink stops counting as active (App Nap, stats); other write errors (timeouts) → one non-fatal `sink.error` per streak, counted as drops. A spec update with the same token keeps the thread; a removed spec (connector closed, `outputSink()` null while flashing) drops it: the pending job is discarded and nothing is written after the write in progress (the firmware ignores DMX frames during OTA anyway). The thread is not joined, so removal never waits for a blocked write.
+- *Not native: `ws-frames`.* The strip node firmware (`pio-ws`) pushes the binary data of *all* WebSocket clients into one shared byte ring with one parser and resets it when any client disconnects; a native data client next to the connector's own socket (version requests, logs) could interleave partial packets or cut a frame. The connector keeps its socket and the legacy path on desktop; doing it natively needs either the node to accept a dedicated data client or the connector to hand its socket to the engine.
+
+**Measurements** (debug build, M-series Mac, load average 4–20 from parallel builds): frame interval p50 16.000 ms, p99 16.000–16.002 ms, max 16.003 ms over 250 frames (time-constraint policy; without it p99 was 18–21 ms under the same load). Art-Net end to end against `pmnet sim` (`tests/artnet_e2e.rs`, real `PixelmapperNetBackend` over UDP): the node receives 42–42.3 ArtDmx/s idle and 42.0–42.3/s while two threads flood ~17 000 commands/s into the command layer (the bridge's 44 Hz limit on Tokio's ms timer); engine frame interval max 16.00 ms during the flood. Parity: all 840 fixture frames match the WASM engine through `EngineCore`, and through the running thread. Serial end to end over a pty (`tests/serial_e2e.rs`: the slave registered in `SerialPorts` like a connector's port, the master decoding packets as the ESP): 62.6 DMX frames/s idle and 62.3/s while two threads flood ~17 000 engine commands/s and a third writes a version request to the same port every millisecond; 0 bytes outside well-formed packets, every connector write arrives intact, the universe map once, `sink.stats` fps 62.5 with 0 drops; writing stops within one stats window after the spec is removed, closing the port gives one fatal `sink.error`; `esp-color` sends the first color plus one heartbeat per `heartbeatMs` on a static frame.
 
 ## ABI v1 … v1.3
 

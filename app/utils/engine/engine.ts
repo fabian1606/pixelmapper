@@ -225,7 +225,7 @@ export class EffectEngine {
     return this.host.supportsSink?.(spec) ?? false;
   }
 
-  /** Opens a host-owned socket for a connector (`sinkSockets`, API 1.9); null when the host owns none. */
+  /** Opens a host-owned socket for a connector (`sinkSockets`, API 1.10); null when the host owns none. */
   public openSinkSocket(url: string, handlers: SinkSocketHandlers): SinkSocket | null {
     return this.host.openSinkSocket?.(url, handlers) ?? null;
   }

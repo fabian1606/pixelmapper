@@ -1,7 +1,7 @@
 import { getHostApi } from './host';
 
 /**
- * Output sinks (ADR 0005 D2, API 1.8; sink sockets API 1.9).
+ * Output sinks (ADR 0005 D2, API 1.8; sink sockets API 1.10).
  *
  * A connector that wants real-time output describes **where** its data goes
  * instead of receiving `sendFrame` calls: `Connector.outputSink()` returns a
@@ -188,7 +188,7 @@ export interface SinkStatsEvent {
 /** Status events of running sinks; the host maps them onto the connector's `status` and `logs`. */
 export type OutputSinkEvent = SinkErrorEvent | SinkStatsEvent;
 
-// ── Sink sockets (API 1.9) ──────────────────────────
+// ── Sink sockets (API 1.10) ──────────────────────────
 
 /**
  * Callbacks of a sink socket. Called asynchronously, never from `open`.
@@ -230,7 +230,7 @@ export interface SinkSocket {
   close(): void;
 }
 
-/** Host service behind `sinkSockets` (API 1.9). */
+/** Host service behind `sinkSockets` (API 1.10). */
 export interface SinkSocketApi {
   /**
    * Opens a WebSocket to `url` in the engine host. One socket per URL: a
@@ -243,9 +243,9 @@ export interface SinkSocketApi {
 }
 
 /**
- * Sockets owned by the engine host (API 1.9, ADR 0005 D5). Null-safe
+ * Sockets owned by the engine host (API 1.10, ADR 0005 D5). Null-safe
  * outside the app: `open` returns null without a host or on hosts before
- * 1.9.
+ * 1.10.
  *
  * @example
  * const socket = sinkSockets.open(url, { onOpen, onMessage, onClose })

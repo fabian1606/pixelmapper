@@ -323,7 +323,7 @@ function handleMessage(e: MessageEvent) {
       sinkRuntime.setSinks(m.sinks ?? []);
       break;
     case 'socket.open':
-      // A connector's relay to a worker-owned WebSocket (API 1.9 `sinkSockets`).
+      // A connector's relay to a worker-owned WebSocket (API 1.10 `sinkSockets`).
       if (m.url && m.port) sinkRuntime.openSocket(m.url, m.port);
       break;
     case 'signatures-request':

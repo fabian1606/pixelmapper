@@ -1,5 +1,5 @@
 /**
- * Fake host-owned sockets (`sinkSockets`, API 1.9) for the strip node
+ * Fake host-owned sockets (`sinkSockets`, API 1.10) for the strip node
  * tests: an opener that records every socket and lets the test play the
  * engine host's side (open, node messages, close). Not used at runtime.
  */

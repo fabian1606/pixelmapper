@@ -142,7 +142,7 @@ export interface EngineHost {
   supportsSink?(spec: OutputSinkSpec): boolean;
   /**
    * Opens a WebSocket owned by the host for a connector's control traffic
-   * (`sinkSockets`, API 1.9); sinks with the same URL send into it.
+   * (`sinkSockets`, API 1.10); sinks with the same URL send into it.
    * Optional; absent or null = the host owns no sockets.
    */
   openSinkSocket?(url: string, handlers: SinkSocketHandlers): SinkSocket | null;

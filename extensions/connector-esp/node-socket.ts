@@ -3,7 +3,7 @@
  * modes behind the same surface (ADR 0005 D5):
  *
  * - **relayed**: the engine host owns the WebSocket (`sinkSockets.open`,
- *   API 1.9; web: the engine worker). The connector only sends control
+ *   API 1.10; web: the engine worker). The connector only sends control
  *   packets (version request) through it and marks it ready; the host
  *   sends the pixel frames of the connector's `ws-frames` sink itself.
  * - **direct**: the host owns no sockets (`sinkSockets.open` → null:

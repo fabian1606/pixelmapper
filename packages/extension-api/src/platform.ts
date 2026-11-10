@@ -32,6 +32,13 @@ export interface SerialEvents {
 
 /** An open serial connection. */
 export interface SerialConnection {
+  /**
+   * Token under which the engine host can write to this connection without
+   * JavaScript (`SerialEsp*SinkSpec.portToken`, ADR 0005 P6, API 1.9). Set by
+   * the desktop app (`native-serial:<handle>`, unique per open); absent on
+   * the web, where connectors fall back to their own token.
+   */
+  readonly portToken?: string;
   /** Writes bytes; rejects when the port is gone. */
   write(data: Uint8Array): Promise<void>;
   /** Closes the port. Idempotent. */
