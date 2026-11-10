@@ -14,6 +14,7 @@ mod mcp;
 mod menu;
 mod midi;
 mod net;
+mod serial;
 
 /// Builds and runs the Tauri app.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -24,6 +25,7 @@ pub fn run() {
         .manage(artnet::ArtNetBridge::default())
         .manage(lifecycle::QuitGuard::default())
         .manage(midi::MidiConnections::default())
+        .manage(serial::SerialPorts::default())
         // Native menu bar (clicks forwarded as `app-menu` events) and the
         // main-thread MIDI client that receives hot-plug notifications.
         .setup(|app| {
@@ -31,9 +33,17 @@ pub fn run() {
             Ok(menu::setup(app.handle())?)
         })
         // A reloaded page leaves its Art-Net sessions behind; close them.
-        .on_page_load(artnet::ArtNetBridge::on_page_load)
+        .on_page_load(|webview, payload| {
+            artnet::ArtNetBridge::on_page_load(webview, payload);
+            // Same for its serial ports.
+            serial::on_page_load(webview, payload);
+        })
         // Closing the window lets the frontend flush pending writes first.
-        .on_window_event(lifecycle::on_window_event)
+        // A destroyed window releases its serial ports.
+        .on_window_event(|window, event| {
+            lifecycle::on_window_event(window, event);
+            serial::on_window_event(window, event);
+        })
         .invoke_handler(tauri::generate_handler![
             artnet::artnet_connect,
             artnet::artnet_send_text,
@@ -44,6 +54,10 @@ pub fn run() {
             midi::midi_open_output,
             midi::midi_send,
             midi::midi_close,
+            serial::serial_list,
+            serial::serial_open,
+            serial::serial_write,
+            serial::serial_close,
             menu::menu_set_recent,
             menu::menu_set_project_open,
             files::save_project_file,
@@ -56,5 +70,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the Pixelmapper desktop app")
         // Quitting (⌘Q, menu Quit) also waits for the frontend flush.
-        .run(|app, event| lifecycle::on_run_event(app, &event));
+        // App exit also closes every serial port.
+        .run(|app, event| {
+            lifecycle::on_run_event(app, &event);
+            serial::on_run_event(app, &event);
+        });
 }

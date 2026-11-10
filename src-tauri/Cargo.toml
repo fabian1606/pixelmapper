@@ -28,6 +28,10 @@ pmnet-bridge = { git = "https://github.com/fabian1606/pixelmapper-hardware", rev
 tokio = { version = "1", features = ["sync"] }
 # Native MIDI for the platform `MidiApi` (midi.rs); WKWebView has no Web MIDI.
 midir = "0.10"
+# Native serial ports for the platform `SerialApi` (serial.rs); WKWebView has no Web Serial.
+serialport = "4"
+# JSON notices on the serial channel (already a dependency of tauri).
+serde_json = "1"
 
 [dev-dependencies]
 # Node simulator (`pmnet sim`) for the built-in bridge's test against the real backend; same rev as pmnet-bridge.
