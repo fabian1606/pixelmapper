@@ -4,7 +4,7 @@
  * Every capability not yet ported keeps its web implementation (or `null`
  * where WKWebView lacks it). Ported so far: the in-process Art-Net bridge
  * (`artnetBridge`), `http` and `resources` (ADR 0004 D19), `midi` (step 3).
- * Next: `serial` (step 3).
+ * Next: `serial` (step 3), the native engine host (ADR 0005 P5).
  */
 import type { Platform } from '@pixelmapper/extension-api';
 import { createWebPlatform } from '../web';
@@ -77,6 +77,12 @@ function watchFullscreen(callback: (fullscreen: boolean) => void): () => void {
 export function getAccountPolicy(): AccountPolicy {
   return DESKTOP_ACCOUNT_POLICY;
 }
+
+/**
+ * Engine host (ADR 0005 D4): still the web worker host; P5 replaces it with
+ * the native engine in `src-tauri` behind the same `EngineHost` contract.
+ */
+export { createWebEngineHost as createEngineHost } from '../web/engine';
 
 /** Native menu bar and file dialogs. */
 export { createTauriAppShell as getAppShell } from './app-shell';

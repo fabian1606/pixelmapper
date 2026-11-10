@@ -1,0 +1,92 @@
+/**
+ * Web engine host (ADR 0005 D4): the two output paths of the worker — every
+ * rendered frame to legacy connectors, previews acknowledged after their
+ * consumers ran — and sinks forwarded to the worker and replayed after a
+ * respawn.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { OutputSinkSpec } from '@pixelmapper/extension-api';
+
+/** Stubbed engine workers (the real one needs the WASM build). */
+const workers: FakeWorker[] = [];
+
+class FakeWorker {
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  onerror: ((e: ErrorEvent) => void) | null = null;
+  posted: Array<Record<string, unknown>> = [];
+  constructor() { workers.push(this); }
+  postMessage(m: Record<string, unknown>) { this.posted.push(m); }
+  terminate() {}
+  /** Delivers a worker message to the host. */
+  emit(data: unknown) { this.onmessage?.({ data } as MessageEvent); }
+  /** Messages of one type sent to the worker. */
+  sent(type: string) { return this.posted.filter(m => m.type === type); }
+}
+
+const CLOCK = { beatTime: 1, baseBeat: 1, speedTimeMs: 500, speed: 1 };
+const SPEC: OutputSinkSpec = { kind: 'serial-esp', encoding: 'esp-dmx', portToken: 'c1#1', universes: [1] };
+
+beforeEach(() => {
+  vi.resetModules();
+  workers.length = 0;
+  vi.stubGlobal('Worker', FakeWorker);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+async function createHost() {
+  const { WorkerEngineHost } = await import('./worker-engine-host');
+  return new WorkerEngineHost();
+}
+
+describe('WorkerEngineHost output paths', () => {
+  it('passes every legacy frame through without an ack', async () => {
+    const host = await createHost();
+    const frames: number[] = [];
+    host.onLegacyFrame(f => frames.push(f.elapsedMs));
+    for (let i = 0; i < 3; i++) workers[0]!.emit({ type: 'frame', dmx: new Uint8Array(512), elapsedMs: i * 16 });
+    expect(frames).toEqual([0, 16, 32]);
+    expect(workers[0]!.sent('preview-ack')).toHaveLength(0);
+  });
+
+  it('acks a preview after its consumers ran, also when one throws', async () => {
+    const host = await createHost();
+    const order: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    host.onPreview(() => { order.push(`consumer, acks so far: ${workers[0]!.sent('preview-ack').length}`); throw new Error('boom'); });
+    host.onPreview(p => order.push(`second ${p.elapsedMs} beat ${p.clock.beatTime}`));
+    workers[0]!.emit({ type: 'preview', dmx: new Uint8Array(512), elapsedMs: 32, clock: CLOCK });
+    expect(order).toEqual(['consumer, acks so far: 0', 'second 32 beat 1']);
+    expect(workers[0]!.sent('preview-ack')).toHaveLength(1);
+  });
+
+  it('forwards sinks and replays them (and other state) to a respawned worker', async () => {
+    const host = await createHost();
+    const respawned: string[][] = [];
+    host.onEvent(e => { if (e.type === 'engine.respawned') respawned.push(e.suspended); });
+    host.isTrustedPlugin = h => h === 'builtin';
+    host.loadPlugin('builtin', new Uint8Array([1]));
+    host.loadPlugin('generated', new Uint8Array([2]));
+    host.setSinks([{ connectorId: 'c1', spec: SPEC }]);
+    expect(workers[0]!.sent('sinks')).toEqual([{ type: 'sinks', sinks: [{ connectorId: 'c1', spec: SPEC }] }]);
+
+    host.respawn();
+    expect(workers).toHaveLength(2);
+    expect(workers[1]!.sent('sinks')).toEqual([{ type: 'sinks', sinks: [{ connectorId: 'c1', spec: SPEC }] }]);
+    expect(workers[1]!.sent('plugins-suspend')).toEqual([{ type: 'plugins-suspend', hashes: ['generated'] }]);
+    expect(respawned).toEqual([['generated']]);
+  });
+
+  it('reports failures as engine.failed events, the first fatal one only', async () => {
+    const host = await createHost();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const kinds: string[] = [];
+    host.onEvent(e => { if (e.type === 'engine.failed') kinds.push(`${e.failure.kind}:${e.failure.fatal}`); });
+    workers[0]!.emit({ type: 'engine-error', failure: { kind: 'abi', message: 'x', fatal: true } });
+    workers[0]!.onerror?.({ message: '' } as ErrorEvent);
+    workers[0]!.emit({ type: 'engine-error', failure: { kind: 'dispatch', message: 'y', fatal: false } });
+    expect(kinds).toEqual(['abi:true', 'dispatch:false']);
+  });
+});

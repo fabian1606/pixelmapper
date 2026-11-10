@@ -1,80 +1,70 @@
 /**
- * Main-thread owner of the engine worker.
+ * `EffectEngine` — the app-side facade over the platform's engine host.
  *
- * Forwards packets, tempo, clock epoch, plugin modules and canvas messages to
- * the worker and receives rendered frames. Keeps the latest state of each so
- * the watchdog (plan P3.10) can terminate a hung worker, respawn it and
- * replay everything — with non-built-in plugins suspended.
+ * The host (`EngineHost`, ADR 0005 D4) runs `rs-engine-core`: web = WASM in
+ * a Web Worker, desktop = native (P5). This facade adds what the UI needs
+ * on top, independent of the host: the modifier list and selection, the
+ * latest preview (`dmxBuffer`, `lastFrameAt`) and the tempo layers
+ * extrapolated from it (`clockAt`), the failure / respawn state as refs,
+ * and the editor-canvas helpers. Feature code uses this class; only the
+ * engine store chooses the host (`createEngineHost()` from `#platform`).
  */
 import { reactive, ref, shallowRef, type Ref } from 'vue';
-import { Watchdog } from '~/utils/plugins/watchdog';
 import type { ModifierInstance } from './types';
 import type { SignatureFrame } from '~/utils/extensions/live-hub';
-import { ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
+import type { OutputSinkEvent } from '@pixelmapper/extension-api';
+import type { EngineFailure } from './engine-abi';
+import type { EngineHost, EngineLegacyFrame, EnginePreview, FrameClock, PluginEvent, SinkAssignment } from './engine-host';
 
-/** Effects packet type (= `TYPE_EFFECTS_BIN` in binary-encoder.ts; kept local to avoid importing the encoder here). */
-const EFFECTS_PACKET_TYPE = 0x17;
-
-/** Events reported by the worker's plugin bridge. */
-export type PluginEvent =
-  | { type: 'plugin-error'; instance: number; hash: string; message: string; reason: string }
-  | { type: 'plugin-log'; hash: string; message: string };
-
-/**
- * Tempo layers of a rendered frame (architecture/engine.md): base beat (the
- * music, incl. tap nudges) → speed multiplier → effective beat / speed time.
- */
-export interface FrameClock {
-  /** Effective beats since the epoch (beat-mode modifiers). */
-  beatTime: number;
-  /** Base beats since the epoch (the music; beat indicators). */
-  baseBeat: number;
-  /** Wall time scaled by the multiplier, ms (time-mode modifiers). */
-  speedTimeMs: number;
-  /** Active speed multiplier (switches on the next common beat). */
-  speed: number;
-}
+export type { FrameClock, PluginEvent } from './engine-host';
 
 export class EffectEngine {
   /** The modifier list (shared with the engine store's `modifiers`). */
   public modifiers = reactive<ModifierInstance[]>([]);
-  /** Blend mode for new modifiers; the stack-mode selector applies it to all. */
   /** Modifier selected in the UI (spatial handles, editor). */
   public activeModifier: Ref<ModifierInstance | null> = ref(null);
   public globalBpm = ref<number>(120);
 
-  /** Latest DMX frame received from the worker. */
+  /** DMX of the latest preview (D3: read-only, at most display rate). */
   public dmxBuffer: Uint8Array = new Uint8Array(512);
-  /** Wall-clock time (ms) of the latest frame; 0 before the first one. */
+  /** Wall-clock time (ms) of the latest preview; 0 before the first one. */
   public lastFrameAt = 0;
-  /** Tempo layers the worker reported with the latest frame. */
+  /** Tempo layers of the latest preview. */
   private lastClock: FrameClock = { beatTime: 0, baseBeat: 0, speedTimeMs: 0, speed: 1 };
-  /** Base tempo / speed multiplier last sent to the worker. */
+  /** Base tempo / speed multiplier / epoch last sent to the host. */
   private baseBpm = 120;
   private speed = 1;
+  private epoch: number | null = null;
 
-  /** Resolves when the (first) worker WASM engine is ready. */
+  /** Resolves when the (first) engine is ready. */
   public readonly ready: Promise<void>;
 
   /**
-   * Called for every rendered frame (engine store). `beatTime` is the
-   * engine's beat time of the frame (effect timeline playhead, plan §4.4).
+   * Called for every preview (D3: coalesced to display rate, latest wins).
+   * All UI readers (faders, live hub, live bus, agent screenshots) use it.
    */
-  public onFrame: ((dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => void) | null = null;
+  public onPreview: ((dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => void) | null = null;
 
-  /** Called for plugin errors/logs from the worker. */
+  /**
+   * Called for EVERY rendered frame — the legacy output path for
+   * connectors without an output sink (`sendFrame` / `onEngineState`).
+   * Full rate in P2; from P3 on legacy connectors read previews instead.
+   */
+  public onLegacyFrame: ((dmx: Uint8Array, elapsedMs: number) => void) | null = null;
+
+  /** Called for plugin errors/logs from the host. */
   public onPluginEvent: ((event: PluginEvent) => void) | null = null;
 
-  /** Called after a watchdog respawn with the suspended plugin hashes. */
-  public onRespawn: ((suspended: string[]) => void) | null = null;
+  /** Called for status events of running output sinks (`OutputRouter`). */
+  public onSinkEvent: ((event: OutputSinkEvent) => void) | null = null;
 
-  /** Decides which plugins stay active after a stall (built-ins). */
-  public isTrustedPlugin: (hash: string) => boolean = () => false;
+  /** Called after a respawn with the suspended plugin hashes. */
+  public onRespawn: ((suspended: string[]) => void) | null = null;
 
   /** Bumped on every respawn; the canvas re-transfers a fresh OffscreenCanvas. */
   public readonly generation = shallowRef(0);
 
-  /** Hashes suspended by the watchdog (cleared via `resumePlugins`). */
+  /** Hashes suspended after a respawn (cleared via `resumePlugins`). */
   public readonly suspendedPlugins = shallowRef<string[]>([]);
 
   /**
@@ -87,173 +77,104 @@ export class EffectEngine {
   /** Called for every engine failure (fatal and non-fatal); the store shows a toast. */
   public onFailure: ((failure: EngineFailure) => void) | null = null;
 
-  private worker: Worker | null = null;
-  private readyResolve!: () => void;
-  private watchdog: Watchdog | null = null;
-
-  // Replay state for respawns.
-  private packets = new Map<number, Uint8Array>();
-  private modifiersReplay: { packet: Uint8Array; plugins: string[] } | null = null;
-  private plugins = new Map<string, Uint8Array>();
-  private epoch: number | null = null;
-  private canvasState = new Map<string, Record<string, unknown>>();
-  private signatureRequest: { requests: Uint32Array; generation: number } | null = null;
-
-  constructor() {
-    this.ready = new Promise<void>((resolve) => { this.readyResolve = resolve; });
-    if (typeof window !== 'undefined') {
-      this.spawn();
-      this.watchdog = new Watchdog({ onStall: () => this.respawn() });
-      this.watchdog.start();
-    }
-    else {
-      // SSR: resolve immediately, no worker.
-      this.readyResolve();
-    }
+  constructor(private readonly host: EngineHost) {
+    this.ready = host.ready;
+    host.onPreview(p => this.handlePreview(p));
+    host.onLegacyFrame(f => this.handleLegacyFrame(f));
+    host.onEvent((e) => {
+      switch (e.type) {
+        case 'plugin-error':
+        case 'plugin-log':
+          this.onPluginEvent?.(e);
+          break;
+        case 'engine.failed':
+          if (e.failure.fatal && !this.failure.value) this.failure.value = e.failure;
+          this.onFailure?.(e.failure);
+          break;
+        case 'engine.respawned':
+          this.suspendedPlugins.value = e.suspended;
+          this.generation.value++;
+          this.onRespawn?.(e.suspended);
+          break;
+        case 'sink.error':
+        case 'sink.stats':
+          this.onSinkEvent?.(e);
+          break;
+      }
+    });
   }
 
-  // ── Worker lifecycle ──────────────────────────
-
-  /** Creates the worker and wires its messages. */
-  private spawn(): void {
-    const worker = new Worker(new URL('./engine-worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent) => {
-      const m = e.data as { type: string; dmx?: Uint8Array; elapsedMs?: number; clock?: FrameClock; signatures?: SignatureFrame };
-      if (m.type === 'ready') {
-        this.readyResolve();
-        this.watchdog?.beat();
-      }
-      else if (m.type === 'frame' && m.dmx && m.elapsedMs !== undefined) {
-        this.watchdog?.beat();
-        this.dmxBuffer = m.dmx;
-        this.lastFrameAt = Date.now();
-        if (m.clock) this.lastClock = m.clock;
-        // [DEBUG-midi] temporary: first frame after the first packet of a press.
-        const dbg = (globalThis as any).__pmMidi;
-        if (dbg?.packets?.length && dbg.frame === null) dbg.frame = Math.round(performance.now() - dbg.at);
-        this.onFrame?.(m.dmx, m.elapsedMs, m.signatures);
-      }
-      else if (m.type === 'canvas.captured') {
-        this.settleCapture(e.data as { requestId: number; png?: ArrayBuffer; error?: string });
-      }
-      else if (m.type === 'plugin-error' || m.type === 'plugin-log') {
-        this.onPluginEvent?.(e.data as PluginEvent);
-      }
-      else if (m.type === 'engine-error') {
-        this.fail((e.data as { failure: EngineFailure }).failure);
-      }
-    };
-    // A worker that fails to load at all (module import/link error, e.g. a
-    // missing or outdated `rs-engine-*` package) only reports here.
-    worker.onerror = (e) => {
-      console.error('[engine-worker] error:', e);
-      const detail = e.message ? `: ${e.message}` : '';
-      this.fail({ kind: 'load', message: `Engine worker failed to start${detail}. ${ENGINE_REBUILD_HINT}`, fatal: true });
-    };
-    this.worker = worker;
+  /** Decides which plugins stay active after a stall (built-ins). */
+  public get isTrustedPlugin(): (hash: string) => boolean {
+    return this.host.isTrustedPlugin;
   }
 
-  /** Records a failure; fatal ones stop the watchdog (nothing renders to watch). */
-  private fail(failure: EngineFailure): void {
-    if (failure.fatal) {
-      if (this.failure.value?.fatal) return; // report the first fatal cause only
-      this.failure.value = failure;
-      this.watchdog?.stop();
-    }
-    console.error(`[engine] ${failure.kind} failure: ${failure.message}`);
-    this.onFailure?.(failure);
+  public set isTrustedPlugin(fn: (hash: string) => boolean) {
+    this.host.isTrustedPlugin = fn;
   }
 
-  /**
-   * Terminates a hung worker, starts a new one and replays the state.
-   * Non-trusted plugins are suspended (ADR §6.7).
-   */
-  public respawn(): void {
-    if (!this.worker) return;
-    console.warn('[engine] worker stalled — respawning');
-    this.worker.terminate();
-    this.watchdog?.disarm();
-    this.spawn();
+  // ── Previews / frames ─────────────────────────
 
-    const suspended = [...this.plugins.keys()].filter(h => !this.isTrustedPlugin(h));
-    this.suspendedPlugins.value = suspended;
-    this.replay();
-    this.generation.value++;
-    this.onRespawn?.(suspended);
+  /** Latest preview → `dmxBuffer`, clock, then the store's consumer. */
+  private handlePreview(p: EnginePreview): void {
+    this.dmxBuffer = p.dmx;
+    this.lastFrameAt = Date.now();
+    this.lastClock = p.clock;
+    this.onPreview?.(p.dmx, p.elapsedMs, p.signatures);
   }
 
-  /** Re-sends everything to a fresh worker. */
-  private replay(): void {
-    const w = this.worker;
-    if (!w) return;
-    if (this.epoch !== null) w.postMessage({ type: 'epoch', epoch: this.epoch });
-    w.postMessage({ type: 'bpm', bpm: this.baseBpm });
-    w.postMessage({ type: 'speed', speed: this.speed });
-    w.postMessage({ type: 'plugins-suspend', hashes: this.suspendedPlugins.value });
-    for (const [hash, wasm] of this.plugins) this.postPlugin(hash, wasm);
-    for (const [packetType, data] of this.packets) this.postPacket(packetType, data);
-    if (this.modifiersReplay) this.postModifiers(this.modifiersReplay.packet, this.modifiersReplay.plugins);
-    if (this.signatureRequest) this.worker?.postMessage({ type: 'signatures-request', ...this.signatureRequest });
+  /** Every rendered frame → legacy connectors (P2). */
+  private handleLegacyFrame(f: EngineLegacyFrame): void {
+    this.onLegacyFrame?.(f.dmx, f.elapsedMs);
   }
 
   /** Re-enables suspended plugins (one action from the UI). */
   public resumePlugins(hashes: string[] = this.suspendedPlugins.value): void {
     this.suspendedPlugins.value = this.suspendedPlugins.value.filter(h => !hashes.includes(h));
-    this.worker?.postMessage({ type: 'plugins-suspend', hashes: this.suspendedPlugins.value });
+    this.host.resumePlugins(hashes);
   }
 
   // ── Packets / tempo / clock ───────────────────
 
-  private postPacket(packetType: number, data: Uint8Array): void {
-    // [DEBUG-midi] temporary: packets sent after the last MIDI press.
-    const dbg = (globalThis as any).__pmMidi;
-    if (dbg?.packets && dbg.packets.length < 8) dbg.packets.push(`0x${packetType.toString(16)}@${Math.round(performance.now() - dbg.at)}ms`);
-    const copy = data.slice();
-    this.worker?.postMessage({ type: 'dispatch', packetType, data: copy.buffer }, [copy.buffer]);
-  }
-
-  /** Dispatches a binary packet payload (cached for respawns). */
-  public dispatch(packetType: number, data: Uint8Array): number {
-    if (!this.worker) return -1;
-    this.packets.set(packetType, data.slice());
-    this.postPacket(packetType, data);
-    return 0;
+  /** Dispatches a binary packet payload (cached by the host for respawns). */
+  public dispatch(packetType: number, data: Uint8Array): void {
+    this.host.dispatch(packetType, data);
   }
 
   /**
    * Sends the effects packet (`buildEffectsBin`, framed; the 5-byte header is
    * stripped here). Cached and replayed after a respawn like every packet.
    */
-  public syncEffects(packet: Uint8Array): number {
-    return this.dispatch(EFFECTS_PACKET_TYPE, packet.subarray(5));
+  public syncEffects(packet: Uint8Array): void {
+    this.host.syncEffects(packet.subarray(5));
   }
 
   /** Sends the base tempo (the music; the multiplier is applied in the engine). */
   public postBpm(bpm: number): void {
     this.baseBpm = bpm;
-    this.worker?.postMessage({ type: 'bpm', bpm });
+    this.host.setBpm(bpm);
   }
 
   /** Requests a speed multiplier; the engine switches on the next common beat. */
   public postSpeed(speed: number): void {
     this.speed = speed;
-    this.worker?.postMessage({ type: 'speed', speed });
+    this.host.setSpeed(speed);
   }
 
   public postEpoch(epoch: number): void {
     this.epoch = epoch;
-    this.worker?.postMessage({ type: 'epoch', epoch });
+    this.host.setEpoch(epoch);
   }
 
   /** Nudges the beat grid onto a tap at `tapMs` (wall clock) without a phase jump. */
   public postBeatAlign(tapMs: number): void {
-    this.worker?.postMessage({ type: 'beat-align', tapMs });
+    this.host.alignBeat(tapMs);
   }
 
   /**
    * Tempo layers at `nowMs` (wall clock), as the engine renders them: the
-   * worker's values of the latest frame, extrapolated at the frame's tempo
-   * (a frame is only a few ms old). Before the first frame: constant tempo
+   * values of the latest preview, extrapolated at its tempo (a preview is
+   * at most a display frame old). Before the first preview: constant tempo
    * since the epoch.
    */
   public clockAt(nowMs: number = Date.now()): FrameClock {
@@ -279,151 +200,103 @@ export class EffectEngine {
   }
 
   public reset(): void {
-    this.packets.clear();
-    this.modifiersReplay = null;
-    this.worker?.postMessage({ type: 'reset' });
+    this.host.reset();
   }
 
   // ── Plugins ───────────────────────────────────
 
-  private postPlugin(hash: string, wasm: Uint8Array): void {
-    const copy = wasm.slice();
-    this.worker?.postMessage({ type: 'plugin-load', hash, wasm: copy.buffer }, [copy.buffer]);
-  }
-
-  private postModifiers(packet: Uint8Array, plugins: string[]): void {
-    // [DEBUG-midi] temporary
-    const dbg = (globalThis as any).__pmMidi;
-    if (dbg?.packets && dbg.packets.length < 8) dbg.packets.push(`mods@${Math.round(performance.now() - dbg.at)}ms`);
-    const copy = packet.slice();
-    this.worker?.postMessage({ type: 'modifiers-sync', packet: copy.buffer, plugins }, [copy.buffer]);
-  }
-
-  /** Loads a plugin module into the worker (idempotent). */
+  /** Loads a plugin module into the engine (idempotent). */
   public loadPlugin(hash: string, wasm: Uint8Array): void {
-    if (this.plugins.has(hash)) return;
-    this.plugins.set(hash, wasm.slice());
-    this.postPlugin(hash, wasm);
+    this.host.loadPlugin(hash, wasm);
   }
 
   /** Unloads a plugin module. */
   public unloadPlugin(hash: string): void {
-    this.plugins.delete(hash);
-    this.worker?.postMessage({ type: 'plugin-unload', hash });
+    this.host.unloadPlugin(hash);
   }
 
-  /** True when the plugin module was sent to the worker. */
+  /** True when the plugin module was sent to the engine. */
   public hasPlugin(hash: string): boolean {
-    return this.plugins.has(hash);
+    return this.host.hasPlugin(hash);
   }
 
   /** Sends the modifiers packet with its plugin table (cached for respawns). */
   public syncModifiers(packet: Uint8Array, plugins: string[]): void {
-    this.modifiersReplay = { packet: packet.slice(), plugins: plugins.slice() };
-    this.postModifiers(packet, plugins);
+    this.host.syncModifiers(packet, plugins);
   }
 
-  // ── Live values ───────────────────────────────
+  // ── Outputs / live values ─────────────────────
+
+  /** Real-time output sinks of the connectors (`OutputRouter`, ADR 0005 D2). */
+  public setSinks(sinks: readonly SinkAssignment[]): void {
+    this.host.setSinks(sinks);
+  }
 
   /**
    * Requests signature tuples for live values: flat (group index,
-   * signature id) pairs, echoed with `generation` in frame messages.
+   * signature id) pairs, echoed with `generation` in previews.
    */
   public requestSignatures(requests: Uint32Array, generation: number): void {
-    this.signatureRequest = { requests: requests.slice(), generation };
-    this.worker?.postMessage({ type: 'signatures-request', requests: requests.slice(), generation });
+    this.host.requestSignatures(requests, generation);
   }
 
-  // ── Canvas (OffscreenCanvas in worker) ─────────
-
-  /** Sends a canvas message and remembers it for respawn replay. */
-  private canvasPost(type: string, payload: Record<string, unknown>): void {
-    this.canvasState.set(type, payload);
-    this.worker?.postMessage({ type, ...payload });
-  }
+  // ── Canvas (drawn by the host) ────────────────
 
   /** Transfers an OffscreenCanvas (again after each respawn) and replays canvas state. */
   public initCanvas(offscreen: OffscreenCanvas): void {
-    this.worker?.postMessage({ type: 'canvas.init', offscreen }, [offscreen]);
-    for (const [type, payload] of this.canvasState) this.worker?.postMessage({ type, ...payload });
+    this.host.canvas.init(offscreen);
   }
 
   public resizeCanvas(w: number, h: number): void {
-    this.canvasPost('canvas.resize', { viewportW: w, viewportH: h });
+    this.host.canvas.post('canvas.resize', { viewportW: w, viewportH: h });
   }
 
   public syncCanvasFixtures(json: string): void {
-    this.canvasPost('canvas.sync_fixtures', { json });
+    this.host.canvas.post('canvas.sync_fixtures', { json });
   }
 
   public setCanvasCamera(x: number, y: number, scale: number): void {
-    this.canvasPost('canvas.set_camera', { cameraX: x, cameraY: y, cameraScale: scale });
+    this.host.canvas.post('canvas.set_camera', { cameraX: x, cameraY: y, cameraScale: scale });
   }
 
   public setCanvasViewport(w: number, h: number): void {
-    this.canvasPost('canvas.set_viewport', { viewportW: w, viewportH: h });
+    this.host.canvas.post('canvas.set_viewport', { viewportW: w, viewportH: h });
   }
 
   public setCanvasWorld(w: number, h: number): void {
-    this.canvasPost('canvas.set_world', { worldW: w, worldH: h });
+    this.host.canvas.post('canvas.set_world', { worldW: w, worldH: h });
   }
 
   /** View face of the editor canvas (`VIEW_FACE_ID`; side faces draw a ground line). */
   public setCanvasFace(faceId: number): void {
-    this.canvasPost('canvas.set_face', { faceId });
+    this.host.canvas.post('canvas.set_face', { faceId });
   }
 
   public setCanvasMarquee(active: boolean, sx: number, sy: number, ex: number, ey: number): void {
-    this.canvasPost('canvas.set_marquee', {
+    this.host.canvas.post('canvas.set_marquee', {
       marqueeActive: active, marqueeSx: sx, marqueeSy: sy, marqueeEx: ex, marqueeEy: ey,
     });
   }
 
   public setCanvasSelected(ids: Array<string | number>): void {
-    this.canvasPost('canvas.set_selected', { ids });
+    this.host.canvas.post('canvas.set_selected', { ids });
   }
 
   public setCanvasRemoteSelections(json: string): void {
-    this.canvasPost('canvas.set_remote_selections', { json });
+    this.host.canvas.post('canvas.set_remote_selections', { json });
   }
 
   /** Member mode outlines: JSON `{ members: id[], dimmed: id[] }` (empty lists = off). */
   public setCanvasEffectFocus(json: string): void {
-    this.canvasPost('canvas.set_effect_focus', { json });
+    this.host.canvas.post('canvas.set_effect_focus', { json });
   }
-
-  /** Pending editor-canvas captures by request id. */
-  private captures = new Map<number, { resolve: (b: Blob) => void; reject: (e: Error) => void }>();
-  private captureSeq = 0;
 
   /**
-   * Captures the editor canvas (drawn in the worker) as a PNG blob — used by
-   * the agent `screenshot` tool. Rejects after `timeoutMs` or when the
-   * worker has no canvas.
+   * Captures the editor canvas as a PNG blob — used by the agent
+   * `screenshot` tool. Rejects after `timeoutMs` or without a canvas.
    */
   public captureCanvas(timeoutMs = 3_000): Promise<Blob> {
-    if (!this.worker) return Promise.reject(new Error('engine worker is not running'));
-    const requestId = ++this.captureSeq;
-    return new Promise<Blob>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.captures.delete(requestId);
-        reject(new Error('editor canvas capture timed out'));
-      }, timeoutMs);
-      this.captures.set(requestId, {
-        resolve: (b) => { clearTimeout(timer); resolve(b); },
-        reject: (e) => { clearTimeout(timer); reject(e); },
-      });
-      this.worker!.postMessage({ type: 'canvas.capture', requestId });
-    });
-  }
-
-  /** Resolves a capture answered by the worker. */
-  private settleCapture(m: { requestId: number; png?: ArrayBuffer; error?: string }): void {
-    const pending = this.captures.get(m.requestId);
-    if (!pending) return;
-    this.captures.delete(m.requestId);
-    if (m.png) pending.resolve(new Blob([m.png], { type: 'image/png' }));
-    else pending.reject(new Error(m.error ?? 'editor canvas capture failed'));
+    return this.host.canvas.capture(timeoutMs);
   }
 
   // ── Modifier list ─────────────────────────────
@@ -438,6 +311,6 @@ export class EffectEngine {
     this.modifiers.push(m);
   }
 
-  /** No-op — the worker renders on its own interval. */
+  /** No-op — the host renders on its own clock. */
   public render(_timeMs: number, _deltaTimeMs: number): void {}
 }
