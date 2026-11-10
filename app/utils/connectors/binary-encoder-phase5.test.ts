@@ -77,7 +77,7 @@ function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Textur
 /** Reader positioned at the first segment of a one-effect packet (1 type, 1 mask byte). */
 function atSegments(packet: Uint8Array): Reader {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(5); // packet version
+  expect(r.u8()).toBe(6); // packet version
   r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4)); // count, key, types, mask, timings
   return r;
 }
@@ -93,7 +93,7 @@ describe('buildEffectsBin v5', () => {
     const fixtures = rig([[0, 0.5]]);
     const r = atSegments(buildEffectsBin([effect(fixtures, [segment({ width: 0.2 })])], fixtures));
     expect(r.u16()).toBe(1);
-    r.skip(8 + 1); // start, end, view
+    r.skip(8 + 1 + 3); // start, end, view, blend, row
     expect([r.u8(), r.u8()]).toEqual([0, 2]); // travel, spot
     r.skip(20);
     expect(r.f32()).toBeCloseTo(0.2);
@@ -103,7 +103,7 @@ describe('buildEffectsBin v5', () => {
     const fixtures = rig([[0.9, 0.5], [0.1, 0.5], [0.5, 0.5]]);
     const seg = segment({ kind: 'pattern', pattern: { unit: 'fixture', order: 'drawn', fold: 2, line: { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } } } });
     const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
-    r.skip(2 + 4 + 4 + 1 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
+    r.skip(2 + 4 + 4 + 1 + 3 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
     expect([r.u8(), r.u8()]).toEqual([0, 2]); // drawn, fold every 2
     expect(r.u16()).toBe(2); // rank count
     const n = r.u16();
@@ -121,7 +121,7 @@ describe('buildEffectsBin v5', () => {
     const fixtures = rig([[0.1, 0.5], [0.3, 0.5]]);
     const seg = segment({ kind: 'pattern', pattern: { unit: 'space', shape: 'stripes', cell: 0.15, order: 'drawn', fold: 1, line: { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } } } });
     const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
-    r.skip(2 + 4 + 4 + 1 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
+    r.skip(2 + 4 + 4 + 1 + 3 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
     r.skip(2); // order, fold
     expect(r.u16()).toBe(2); // stripes 0 and 1 (x 0.1 → cell 0, x 0.3 → cell 2, compacted)
     const n = r.u16();
@@ -135,7 +135,7 @@ describe('buildEffectsBin v5', () => {
     const r = atSegments(buildEffectsBin([effect(fixtures, [], [tex])], fixtures));
     expect(r.u16()).toBe(0); // no segments
     expect(r.u16()).toBe(1);
-    r.skip(8 + 1); // start, end, view
+    r.skip(8 + 1 + 3); // start, end, view, blend, row
     expect([r.u8(), r.u8()]).toEqual([2, 2]); // strobe, space
     expect([r.f32(), r.f32(), r.f32(), r.f32()].map(v => Math.round(v * 100) / 100)).toEqual([0.3, 0.4, 0.2, 0.1]);
     r.skip(32 * 4);
@@ -153,21 +153,21 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
     const texs = views.map(view => texture({ view }));
     const packet = buildEffectsBin([effect(fixtures, segs, texs)], fixtures);
     const r = atSegments(packet);
-    // Segments: 64 bytes each without ranks; the view byte follows start/end.
+    // Segments: 67 bytes each without ranks; the view byte follows start/end.
     expect(r.u16()).toBe(4);
     const segIds = views.map(() => {
       r.skip(8);
       const id = r.u8();
-      r.skip(64 - 9);
+      r.skip(67 - 9);
       return id;
     });
     expect(segIds).toEqual([0, 2, 4, 0]);
-    // Textures: 187 bytes each.
+    // Textures: 190 bytes each.
     expect(r.u16()).toBe(4);
     const texIds = views.map(() => {
       r.skip(8);
       const id = r.u8();
-      r.skip(187 - 9);
+      r.skip(190 - 9);
       return id;
     });
     expect(texIds).toEqual([0, 2, 4, 0]);
@@ -180,7 +180,7 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
     // Front canvas: v = −z; the line runs from the top (v −0.5) to the floor.
     const seg = segment({ view: 'front', kind: 'pattern', pattern: { unit: 'fixture', order: 'drawn', fold: 1, line: { from: { x: 0.5, y: -0.5 }, to: { x: 0.5, y: 0 } } } });
     const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
-    r.skip(2 + 4 + 4 + 1 + 2 + 20 + 4 + 16 + 2 + 1 + 4 + 2);
+    r.skip(2 + 4 + 4 + 1 + 3 + 2 + 20 + 4 + 16 + 2 + 1 + 4 + 2);
     expect(r.u16()).toBe(3); // rank count
     const n = r.u16();
     const ranks: Record<number, number> = {};
@@ -203,7 +203,7 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
     const ranksOf = (r: Reader) => {
       r.skip(8);
       const view = r.u8();
-      r.skip(2 + 20 + 4 + 16 + 2 + 1 + 4 + 2);
+      r.skip(3 + 2 + 20 + 4 + 16 + 2 + 1 + 4 + 2);
       r.u16();
       const n = r.u16();
       const ranks: Record<number, number> = {};
@@ -222,6 +222,34 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
     // Front: by height; top: every fixture at the same point.
     expect(b.ranks).toEqual({ 1: 0, 2: 1, 0: 2 });
     expect(a.ranks).not.toEqual(b.ranks);
+  });
+});
+
+// ── Element blend modes (0x17 v6) ────────────────────────────────────────────
+
+describe('buildEffectsBin v6 element blend', () => {
+  it('writes blend and row after the view byte (defaults: motion add, texture multiply)', () => {
+    const fixtures = rig([[0.5, 0.5]]);
+    const segs = [segment({ id: 'a', row: 0, blend: 'multiply' }), segment({ id: 'b', row: 2 })];
+    // `add` is no texture choice: falls back to the texture default.
+    const texs = [texture({ id: 'x', row: 1, blend: 'override' }), texture({ id: 'y', row: 0, blend: 'add' })];
+    const r = atSegments(buildEffectsBin([effect(fixtures, segs, texs)], fixtures));
+    expect(r.u16()).toBe(2);
+    const segWire = segs.map(() => {
+      r.skip(9);
+      const wire = [r.u8(), r.u16()];
+      r.skip(67 - 12);
+      return wire;
+    });
+    expect(segWire).toEqual([[1, 0], [0, 2]]);
+    expect(r.u16()).toBe(2);
+    const texWire = texs.map(() => {
+      r.skip(9);
+      const wire = [r.u8(), r.u16()];
+      r.skip(190 - 12);
+      return wire;
+    });
+    expect(texWire).toEqual([[5, 1], [1, 0]]);
   });
 });
 
@@ -285,5 +313,26 @@ describe.skipIf(!existsSync(join(corePkg, 'rs_engine_core_bg.wasm')))('engine ro
     const e = await engineWith(fixtures, effect(fixtures, [], [tex]));
     expect(e.at(1)).toEqual([0, 200]);
     e.free();
+  });
+
+  it('masks and cuts out the row below with a pattern on top', async () => {
+    const fixtures = rig([[0.1, 0.5], [0.3, 0.5], [0.5, 0.5], [0.7, 0.5]]);
+    // Row 1: every fixture lit all the time.
+    const base = segment({ id: 'base', row: 1, kind: 'pattern', pattern: { unit: 'fixture', order: 'patch', fold: 1 } });
+    // Row 0: 1-2-1-2, first half of every round lit.
+    const top = (blend?: MotionSegment['blend']) => segment({
+      id: 'top', row: 0, blend, kind: 'pattern',
+      envelope: { attack: 0, hold: 0.5, release: 0, gap: 0.5, repeat: 1 },
+      pattern: { unit: 'fixture', order: 'patch', fold: 2 },
+    });
+    const add = await engineWith(fixtures, effect(fixtures, [top(), base]));
+    expect(add.at(1)).toEqual([200, 200, 200, 200]);
+    add.free();
+    const mask = await engineWith(fixtures, effect(fixtures, [top('multiply'), base]));
+    expect(mask.at(1)).toEqual([200, 0, 200, 0]);
+    mask.free();
+    const cut = await engineWith(fixtures, effect(fixtures, [top('subtract'), base]));
+    expect(cut.at(1)).toEqual([0, 200, 0, 200]);
+    cut.free();
   });
 });

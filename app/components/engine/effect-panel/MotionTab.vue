@@ -3,7 +3,8 @@
  * Motion tab (approved UX 2B, Phase 5 PT-A). Empty layer: E-B empty state
  * ("Draw Arrow" arms the Arrow tool). Otherwise: TIMING → SEGMENTS (chips;
  * "+" arms the Arrow tool) → for the selected segment SEGMENT (kind
- * dropdown incl. Pattern, Strength) → ORDER (pattern only: Step by, then
+ * dropdown incl. Pattern, Strength, Blend when another segment runs at the
+ * same time in another timeline row) → ORDER (pattern only: Step by, then
  * Reassign or Shape + Fold, `PatternOrderGroup`) → ENVELOPE (preset +
  * repeat, curve) → More (Easing; pattern except Space: Order source Drawn ·
  * Patch order; Random is a fold in ORDER). No Front control (FR-C:
@@ -15,7 +16,8 @@ import { MoveRight } from 'lucide-vue-next';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import Replaceable from '~/components/extension-host/Replaceable.vue';
 import { setSegmentKind, updateSegment } from '~/utils/effects/effect-edits';
-import type { Easing, Envelope, MotionKind, PatternOrder, Playback } from '~/utils/effects/types';
+import { ELEMENT_BLEND_OPTIONS, elementBlend, overlapsOtherRow } from '~/utils/effects/element-blend';
+import type { Easing, ElementBlend, Envelope, MotionKind, PatternOrder, Playback } from '~/utils/effects/types';
 import type { SpeedConfig } from '~/utils/engine/types';
 import LayerTimingRow from './LayerTimingRow.vue';
 import ElementChips from './ElementChips.vue';
@@ -76,6 +78,18 @@ function setKind(kind: MotionKind) {
 function setStrength(strength: number) {
   const id = selected.value;
   if (id) scrub.value(e => updateSegment(e, id, { strength }), 'Change Strength');
+}
+
+// ── Blend ─────────────────────────────────────────────────────────────────
+
+/** Blend shows as soon as the layer has a second segment. */
+const showBlend = computed(() => !!segment.value && items.value.length > 1);
+/** True when the selected segment runs at the same time as another one (Blend acts). */
+const layered = computed(() => !!segment.value && overlapsOtherRow(items.value, segment.value));
+
+/** Blend against the rows below: one undo step. */
+function setBlend(blend: ElementBlend) {
+  patch({ blend }, 'Change Blend');
 }
 
 // ── Pattern (U-A, F-A, SH-A) ──────────────────────────────────────────────
@@ -155,6 +169,17 @@ function previewEnvelope(envelope: Envelope) {
             @update:model-value="setStrength"
             @scrub-end="scrub.end('Change Strength')"
           />
+          <PanelSelectRow
+            v-if="showBlend"
+            label="Blend"
+            :model-value="elementBlend('motion', segment)"
+            :options="[...ELEMENT_BLEND_OPTIONS.motion]"
+            @update="v => setBlend(v as ElementBlend)"
+            @dropdown-open-change="v => emit('dropdown-open-change', v)"
+          />
+          <p v-if="showBlend && !layered" class="text-[11px] text-muted-foreground" data-blend-hint>
+            Runs after the other segments. Drag it into another timeline row to layer it.
+          </p>
         </PanelGroup>
 
         <PatternOrderGroup

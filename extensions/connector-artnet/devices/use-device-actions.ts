@@ -1,9 +1,9 @@
 /**
  * Actions on the RDM devices of one node (plan M6.1, D9, D12), shared by
  * the port blocks of the connector card (WP13): Identify (switched off when
- * the card closes), Add / Add all (one undo step), Assign free address,
- * Auto-address of the node and Rediscover (ArtTodControl flush) of one or
- * all ports. Keeps per-device busy flags and messages and one summary line
+ * the card closes), Add / Add all (one undo step), the device writes after
+ * the Assign Devices dialog saved, Auto-address of the node and Rediscover
+ * (ArtTodControl flush) of one or all ports. Keeps per-device busy flags and messages and one summary line
  * per scope (`node` or a port key), so each port block shows its own.
  *
  * Moved out of the former all-ports device list; the logic is unchanged.
@@ -11,7 +11,8 @@
 import { onBeforeUnmount, reactive, ref, type Ref } from 'vue';
 import type { NodeId, PortRef, RdmUid } from '../bridge/protocol-model';
 import { addDevices } from './add-devices';
-import { assignFreeAddress, autoAddress } from './addressing';
+import { autoAddress } from './addressing';
+import { writeAssignments, type AssignChange, type AssignOutcome } from './assignment';
 import type { DeviceRuntime } from './device-runtime';
 
 /** Result line of a node or port action. */
@@ -34,7 +35,8 @@ export interface DeviceActions {
   summary: Ref<ActionSummary | null>;
   identify: (uid: RdmUid, on: boolean) => void;
   add: (uids: RdmUid[], scope?: string) => Promise<void>;
-  assign: (uid: RdmUid) => void;
+  /** After the Assign Devices dialog saved: reports what failed and writes the devices. */
+  finishAssignment: (changes: AssignChange[], outcomes: AssignOutcome[]) => Promise<void>;
   autoAddressNode: () => Promise<void>;
   rediscover: (ports: readonly PortRef[], scope?: string) => Promise<void>;
 }
@@ -96,9 +98,25 @@ export function useDeviceActions(runtime: DeviceRuntime | null, nodeId: () => No
     }
   }
 
-  function assign(uid: RdmUid) {
+  /**
+   * Shows the changes the dialog could not apply, then writes the applied
+   * ones to the devices (one after another) with a busy flag per device.
+   */
+  async function finishAssignment(changes: AssignChange[], outcomes: AssignOutcome[]) {
     if (!runtime) return;
-    void onDevice(uid, async () => `Moved to address ${await assignFreeAddress(runtime, uid)}`);
+    for (const o of outcomes) {
+      if (o.error) messages.set(o.uid, { text: o.error, error: true });
+      else messages.delete(o.uid);
+    }
+    const applied = outcomes.filter(o => !o.error);
+    for (const o of applied) busy.add(o.uid);
+    try {
+      const results = await writeAssignments(runtime, changes, applied);
+      for (const r of results) if (r.error) messages.set(r.uid, { text: r.error, error: true });
+    }
+    finally {
+      for (const o of applied) busy.delete(o.uid);
+    }
   }
 
   /** Auto-address: all linked devices of the node, gap-free in canvas order. */
@@ -148,5 +166,5 @@ export function useDeviceActions(runtime: DeviceRuntime | null, nodeId: () => No
     identified.clear();
   });
 
-  return { busy, messages, nodeBusy, summary, identify, add, assign, autoAddressNode, rediscover };
+  return { busy, messages, nodeBusy, summary, identify, add, finishAssignment, autoAddressNode, rediscover };
 }

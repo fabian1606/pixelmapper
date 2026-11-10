@@ -30,7 +30,7 @@ The ESP32 strips the header via a state-machine parser (`processByte` in `main.c
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
 | `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v3 since ABI 7) |
-| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v5 since ABI 8) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v6 since ABI 9) |
 | `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
 
 Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives plugin modules (`plugin-load`) and, next to each modifiers packet, the plugin table (index → content hash); these are worker messages, not framed packets.
@@ -165,10 +165,10 @@ Instances whose plugin manifest is unknown to the client are skipped until the p
 
 Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the pattern `group` unit and the "fixtures in each group" repeat).
 
-Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none); the engine accepts only version 5.
+Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture; the engine accepts only version 6.
 
 ```
-[version: u8]              // 5
+[version: u8]              // 6
 [count: u16 LE]
 for each effect:
   [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
@@ -182,6 +182,8 @@ for each effect:
   for each segment:
     [start: f32][end: f32]               // window on the motion progress (0–1)
     [view: u8]                           // v5: segment's view face (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right; unknown = top)
+    [blend: u8]                          // v6: 0 add, 1 multiply (mask), 2 subtract (cut out), 3 max, 4 min, 5 override; unknown = add
+    [row: u16 LE]                        // v6: timeline row (0 = top); the engine composites bottom → top
     [kind: u8]                           // 0 travel, 1 expand, 2 rotate, 3 pattern
     [front: u8]                          // 0 band, 1 ring, 2 spot (encoder: spot ⇔ width set on travel/rotate)
     [origin_x, origin_y, target_x, target_y: f32]   // canvas coordinates of the segment's view face; no target → origin
@@ -202,6 +204,8 @@ for each effect:
   for each texture:
     [start: f32][end: f32]               // window on the texture progress (0–1)
     [view: u8]                           // v5: texture's view face (area and noise positions in it; unknown = top)
+    [blend: u8]                          // v6: as for segments (encoder sends multiply, max, min or override)
+    [row: u16 LE]                        // v6: timeline row (0 = top)
     [kind: u8]                           // 0 noise, 1 sparkle, 2 strobe
     [anchor: u8]                         // 0 progress, 1 front (× summed motion mask), 2 space (× area weight)
     [area_x, area_y, area_w, area_h: f32] // v2: center + full size of the space anchor, texture's face (zeros otherwise)
@@ -211,7 +215,9 @@ for each effect:
                                          // strobe: rate (period in beats, or Hz in a time-mode texture layer; 0 = 1/4 beat / 10 Hz), flash (on fraction), scatter (0–1), 0…
 ```
 
-Sizes: 47 bytes per effect + types + mask, 64 per segment (+ 6 per rank), 187 per texture. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
+Sizes: 47 bytes per effect + types + mask, 67 per segment (+ 6 per rank), 190 per texture.
+
+**Element blend (v6):** the parser sorts segments and textures by `row`, highest first (stable; texture seeds keep the wire index), and composites them bottom → top (`rs-engine/core/src/blend.rs`). Motion starts at 0 and blends each active content segment's value `v` (strength × envelope × spot falloff; 0 where a pattern has no rank), then multiplies by every multiply (Intersect) segment's `v` and every subtract segment's `1 − v` whatever their row; textures start at 1 and blend each gain `1 − k × (1 − n)` (textures with `k` 0 at a sample are skipped), and the mask is scaled by the texture result. Inactive elements are transparent. The defaults (motion `add`, texture `multiply`) reproduce v5. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
 
 ### View faces (0x16 v3, 0x17 v5)
 

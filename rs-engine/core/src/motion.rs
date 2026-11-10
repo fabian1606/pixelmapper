@@ -2,8 +2,11 @@
 //
 // The motion layer of an effect (effect-editor plan §3.3, step 2): a mask
 // 0–1 per sample that decides where and when the programmed value is
-// visible. No segments = 1 everywhere; otherwise the sum of the active
-// segments, clamped to 0–1; outside every segment 0 (gap = no light).
+// visible. No segments = 1 everywhere; otherwise the active content
+// segments are composited bottom → top (timeline rows, `blend.rs`) starting
+// from 0 and Intersect / Subtract segments mask that result in any row, so
+// outside every segment it is 0 (gap = no light). With only `Add` segments
+// this is their sum clamped to 0–1.
 //
 // Segment value: `q` = eased progress inside the segment window, `s` = the
 // sample's spatial position (distribution.rs), `phase = q × span − s`, the
@@ -23,6 +26,7 @@
 
 use std::collections::HashMap;
 
+use crate::blend::ElementBlend;
 use crate::distribution::{Distribution, Mode};
 use crate::timing::window;
 use crate::view::{FacePoints, ViewFace};
@@ -166,6 +170,11 @@ pub struct Segment {
     /// View face the segment computes in: origin, target and ranks are in
     /// its canvas coordinates, samples read their (u, v) in this face.
     pub view: ViewFace,
+    /// How the segment combines with the segments in the rows below it.
+    pub blend: ElementBlend,
+    /// Timeline row (0 = top). `parse_effects_bin` sorts the segments
+    /// bottom → top (highest row first), the order `mask` composites in.
+    pub row: u16,
     pub kind: MotionKind,
     pub front: Front,
     pub origin: (f32, f32),
@@ -284,26 +293,50 @@ impl Segment {
 }
 
 /// Mask 0–1 of a sample (fixture, head) at motion progress `p`: 1 without
-/// segments, else the clamped sum of the segment values (0 in gaps). Each
-/// segment reads the sample's position in its own view face from `points`
-/// (segments in different faces add up like any others).
+/// segments, else the segments active at `p`: content segments (Add,
+/// Union = Max, Darken = Min, Override) composited in slice order
+/// (bottom → top) starting from 0, then multiplied by every Intersect
+/// (Multiply) segment and by `1 − v` of every Subtract segment, whatever
+/// their row (0 in gaps).
+/// Each segment reads the sample's position in its own view face from
+/// `points` (segments in different faces blend like any others). A sample
+/// a segment does not reach (pattern without rank) has the value 0 there,
+/// so a `Multiply` segment darkens it.
 pub fn mask(segments: &[Segment], p: f32, points: &FacePoints, fixture: usize, head: usize, perms: &mut HashMap<usize, Vec<u32>>) -> f32 {
     if segments.is_empty() {
         return 1.0;
     }
-    let mut sum = 0.0f32;
+    // Content (Add / Union / Darken / Override, in row order) and the masks
+    // (Intersect = Multiply, Subtract) are kept apart: a mask applies to all
+    // content running at the same time, whatever row it lies in.
+    let mut content: Option<f32> = None;
+    let mut masks = 1.0f32;
+    let mut intersects = false;
     for seg in segments {
         if window(seg.start, seg.end, p).is_none() {
-            continue;
+            continue; // inactive elements are transparent
         }
         let (x, y) = points.get(seg.view);
-        let Some(s) = seg.spatial(x, y, fixture, head, perms) else { continue };
-        let v = seg.value(p, s);
-        if v > 0.0 {
-            sum += v * seg.spot_falloff(x, y);
+        let v = match seg.spatial(x, y, fixture, head, perms) {
+            Some(s) => {
+                let v = seg.value(p, s);
+                if v > 0.0 { v * seg.spot_falloff(x, y) } else { 0.0 }
+            }
+            None => 0.0,
+        };
+        match seg.blend {
+            ElementBlend::Multiply => {
+                masks *= v.clamp(0.0, 1.0);
+                intersects = true;
+            }
+            ElementBlend::Subtract => masks *= 1.0 - v.clamp(0.0, 1.0),
+            mode => content = Some(mode.apply(content.unwrap_or(0.0), v)),
         }
     }
-    sum.clamp(0.0, 1.0)
+    // Without content an Intersect segment shows its own shape; a lone
+    // Subtract cuts out of nothing (dark).
+    let base = content.unwrap_or(if intersects { 1.0 } else { 0.0 });
+    (base * masks).clamp(0.0, 1.0)
 }
 
 /// Hermite smoothstep of `x` between `e0` and `e1` (step at e0 when equal).

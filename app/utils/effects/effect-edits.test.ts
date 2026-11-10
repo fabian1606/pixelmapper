@@ -32,14 +32,14 @@ describe('addMotionSegment (rules 15, 16)', () => {
     expect(spans(effect)).toEqual([['a', 0, 1, 0]]);
   });
 
-  it('puts the first segment of another view face in a new parallel row', () => {
+  it('puts the first segment of another view face in a new parallel row on top', () => {
     // A top pattern plus a front sweep run at the same time (towers use case).
     const before = withSegments(createMotionSegment('pattern', { id: 'a' }));
     const front = addMotionSegment(before, createMotionSegment('travel', { id: 'b', view: 'front' })).effect;
-    expect(spans(front)).toEqual([['a', 0, 1, 0], ['b', 0, 1, 1]]);
+    expect(spans(front)).toEqual([['a', 0, 1, 1], ['b', 0, 1, 0]]);
     // A further front segment continues the front row; top stays untouched.
     const more = addMotionSegment(front, createMotionSegment('travel', { id: 'c', view: 'front' })).effect;
-    expect(spans(more)).toEqual([['a', 0, 1, 0], ['b', 0, 0.5, 1], ['c', 0.5, 1, 1]]);
+    expect(spans(more)).toEqual([['a', 0, 1, 1], ['b', 0, 0.5, 0], ['c', 0.5, 1, 0]]);
   });
 
   it('halves the last segment and takes the free half; the section length stays', () => {
@@ -68,11 +68,11 @@ describe('addMotionSegment (rules 15, 16)', () => {
 });
 
 describe('addTexture (rule 17 changed)', () => {
-  it('covers the whole section in the next free row', () => {
+  it('covers the whole section in a new row on top of the stack', () => {
     let e = createEffect('color', 'motion', [1]);
     e = addTexture(e, createTexture('noise', { id: 't1', start: 0.4, end: 0.5 })).effect;
     e = addTexture(e, createTexture('noise', { id: 't2' })).effect;
-    expect(spans(e, 'texture')).toEqual([['t1', 0, 1, 0], ['t2', 0, 1, 1]]);
+    expect(spans(e, 'texture')).toEqual([['t1', 0, 1, 1], ['t2', 0, 1, 0]]);
   });
 
   it('on an empty texture layer adopts the longest layer length (QA: noise until bar 8)', () => {
@@ -200,6 +200,22 @@ describe('moveElement (rules 23, 24)', () => {
     expect(spans(moved)[2]).toEqual(['c', 0.5, 1, 1]);
     // Row 2 is empty now and disappears.
     expect(Math.max(...moved.motion.items.map(s => s.row))).toBe(1);
+  });
+
+  it('dropping onto another occupied row reorders the stack', () => {
+    const stack = () => withSegments(
+      createMotionSegment('travel', { id: 'a', start: 0, end: 1, row: 0 }),
+      createMotionSegment('travel', { id: 'b', start: 0, end: 1, row: 1 }),
+      createMotionSegment('travel', { id: 'c', start: 0, end: 1, row: 2 }),
+    );
+    // Dragged down onto b: a goes below b (b now on top).
+    expect(spans(moveElement(stack(), 'motion', 'a', 0, { row: 1 })).map(r => r[3])).toEqual([1, 0, 2]);
+    // Dragged down onto c: a becomes the bottom row.
+    expect(spans(moveElement(stack(), 'motion', 'a', 0, { row: 2 })).map(r => r[3])).toEqual([2, 0, 1]);
+    // Dragged up onto a: c becomes the top row.
+    const up = moveElement(stack(), 'motion', 'c', 0, { row: 0 });
+    expect(spans(up).map(r => r[3])).toEqual([1, 2, 0]);
+    expect(hasRowOverlap(up.motion.items)).toBe(false);
   });
 
   it('ignores unknown ids', () => {

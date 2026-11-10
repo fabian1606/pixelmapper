@@ -2,7 +2,7 @@
 /**
  * One RDM device in a port's device list (plan M6.1, WP13): address ·
  * label · model · state, personality and firmware, and its quick actions
- * Identify (flashlight), Add, Assign free address. The whole row is
+ * Identify (flashlight), Add, Assign… (opens the Assign Devices dialog). The whole row is
  * clickable (and keyboard-operable) and opens the device dialog with all
  * of the device's settings. Emits the actions; the card runs them.
  */
@@ -91,11 +91,11 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors disabled:opacity-
           type="button"
           :class="[BUTTON, 'border-border hover:bg-accent']"
           :disabled="busy"
-          title="Move the device to the first free address of its universe"
+          title="Assign the device to a fixture or add it at a free address"
           data-assign
           @click.stop="emit('assign')"
         >
-          Assign free address
+          Assign…
         </button>
       </span>
     </div>

@@ -72,6 +72,8 @@ export function nodeConnectorStatus(
   const routesRejected = dmxError ? `The bridge rejected the DMX routes: ${dmxError}` : null;
   if (node) return { status: 'connected', message: routesRejected };
   if (bound.manual && bound.ip && !bound.nodeId) return { status: 'connected', message: routesRejected };
+  // A known node polled at its IP (reconnect by IP) says where it is looked for.
+  if (bound.nodeId && bound.manual && bound.ip) return { status: 'connecting', message: `Node offline — polling ${bound.ip}, waiting for its ArtPollReply` };
   if (bound.nodeId) return { status: 'connecting', message: 'Node offline — waiting for its ArtPollReply' };
   if (bound.ip) return { status: 'connecting', message: `Waiting for a reply from ${bound.ip}` };
   return { status: 'connecting', message: 'Choose a node below' };

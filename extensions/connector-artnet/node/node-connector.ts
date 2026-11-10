@@ -111,6 +111,16 @@ export class ArtNetNodeConnector extends ConnectorBase {
   }
 
   /**
+   * Config patch that points a known node at a new IP (card “Reconnect at
+   * IP”): the bridge polls that IP directly, so a node the broadcast poll
+   * does not reach (other subnet, behind a router) is found again. The node
+   * id is kept: once it answers there, the card is its card again.
+   */
+  static reconnectPatch(ip: string): Record<string, unknown> {
+    return { ip, manual: true };
+  }
+
+  /**
    * Config patch that sets the manual outputs (universe + Port-Address
    * each, at most `MAX_MANUAL_OUTPUTS`).
    */

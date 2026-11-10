@@ -1,0 +1,178 @@
+# ADR 0005 — Real-Time Output Off the Main Thread, Native Engine
+
+| | |
+|---|---|
+| **Status** | Proposed |
+| **Date** | 2026-11-10 |
+| **Deciders** | Fabian Rafreider |
+| **Builds on** | [ADR 0003 — Platform Layer](0003-native-platform-layer.md) (this is the follow-up ADR its D7 and step 5 ask for), [ADR 0001](0001-extension-and-content-plugin-system.md) (connectors as extensions, content plugins) |
+
+This ADR specifies how DMX output becomes independent of the UI thread: on the web, outputs run in the engine worker; in the desktop app, the engine and its outputs run natively in Rust. It also gives the step-by-step migration plan (§4), where every phase is shippable and measurable on its own.
+
+Key words: **MUST** / **MUST NOT** = hard requirement, **SHOULD** = default unless there is a documented reason, **MAY** = optional.
+
+---
+
+## 1. Context (state before this ADR)
+
+The engine already renders off the main thread: since `24f2847` ("performance improvement by multithreading") `rs-engine` runs as WASM in a Web Worker and draws the canvas into an `OffscreenCanvas`. **The output path was never moved.** Every frame still goes to the main thread:
+
+```
+worker tick (16 ms) ──postMessage──▶ main: engine.onFrame
+                                       ├─ fader overrides + highlight (JS)
+                                       ├─ connectionsStore.sendFrame → connectors → WS / Tauri IPC / serial
+                                       ├─ liveHub.ingest, notifyEngineState
+                                       └─ (UI reads outputBuffer)
+```
+
+Changes go to the engine on the main thread as well: `engine-store`'s `requestAnimationFrame` loop sends changed packets to the worker.
+
+Consequences, measured in the desktop app on 2026-11-10 with an APC Mini mk2 and an Art-Net node:
+
+| Symptom | Cause |
+|---|---|
+| The node showed 8–10 fps instead of 44 | WKWebView throttles a hidden window to roughly 110 ms per timer. Stopgap: `backgroundThrottling: "disabled"` in `tauri.conf.json`. |
+| A pad press takes about 300 ms until light changes | The engine has the change after **15 ms**. The controller widget's watchers then block the main thread for **about 300 ms** (`findBoundPreset` resolves the whole section per pad per call, about 1000 times per press). No frame reaches a connector during that time. |
+| Frame rate drops when toggling Blind quickly | Same mechanism: every toggle triggers the same watcher work. |
+| LED feedback lags and some colors are wrong | LED messages queue behind the blocked thread (IPC 40–100 ms, queue up to 400 ms). Dedup caches treat LEDs as sent before the output is open, and are not cleared on replug. |
+
+The comment on `engine.onFrame` ("Runs off the main-thread render loop — Vue cascade can't block it") is wrong. `onmessage` runs on the main thread.
+
+Requirements:
+
+1. Light output MUST keep its rate and latency regardless of UI load, window visibility or App Nap.
+2. The web app stays a first-class target (ADR 0003 R1). It gets the same decoupling within browser limits.
+3. Engine output MUST be identical on both targets. The same packets and plugins MUST produce the same DMX.
+
+---
+
+## 2. Decisions
+
+### D1 — The engine produces the final output
+Everything between render and wire moves into `rs-engine-core`: fader overrides (`overrideMap`) and the highlight layer (`applyHighlight`). Each gets its own binary packet type (`TYPE_OVERRIDES_BIN`, `TYPE_HIGHLIGHT_BIN`) following the binary protocol, and `ENGINE_ABI_VERSION` is bumped. The main thread MUST NOT modify output frames after this point. `outputBuffer` becomes a read-only preview.
+
+### D2 — Connectors declare output sinks
+A connector that wants real-time output describes **where** its data goes instead of receiving `sendFrame` calls. This is an additive change to the extension API (minor bump):
+
+```ts
+/** Serializable description of a real-time output; executed by the engine host. */
+type OutputSinkSpec =
+  | { kind: 'artnet'; target: string; ports: { port: number; universe: number }[]; maxHz?: number }
+  | { kind: 'ws-frames'; url: string; universes: number[]; encoding: 'esp-dmx' }
+  | { kind: 'serial-esp'; portToken: string; universes: number[] };
+
+interface Connector {
+  /** Real-time output of this instance, or null (= legacy sendFrame path). Re-read on `sinkRevision` change. */
+  outputSink?(): OutputSinkSpec | null;
+  sinkRevision?: Ref<number>;
+}
+```
+
+- The host collects all specs and hands them to the engine host (D4). Sinks MUST encode and send without JavaScript in the frame path.
+- Control traffic stays in the connector on the main thread: discovery, RDM, configuration, firmware updates, logs, status. It is not time-critical.
+- Sinks report status and errors (`sink.error`, `sink.stats` with fps, drops and last-send time) back to the host, which maps them onto the connector's `status` and `logs`.
+- `sendFrame` remains as the **legacy path** for connectors without a sink. These connectors get frames at preview rate (D3) and are documented as not real-time.
+
+### D3 — The UI gets previews, not frames
+The engine host sends the UI one preview per display frame: final DMX, clock and signatures, coalesced to the latest value. Faders, `liveHub`, `notifyEngineState`, the live bus and legacy connectors all read the preview. If the main thread is busy, previews are dropped, not queued. Output is unaffected.
+
+### D4 — `engine` capability: one contract, two hosts
+`EffectEngine`'s public surface becomes the platform capability `engine` (ADR 0003 D7):
+
+```ts
+interface EngineHost {
+  dispatch(type: number, payload: Uint8Array): void;   // layout, channels, intensity, overrides, highlight, …
+  syncModifiers(packet: Uint8Array, plugins: PluginBlob[]): void;
+  syncEffects(packet: Uint8Array): void;
+  setSinks(specs: { connectorId: string; spec: OutputSinkSpec }[]): void;
+  requestSignatures(flat: Uint32Array, generation: number): void;
+  onPreview(cb: (p: EnginePreview) => void): () => void;
+  onEvent(cb: (e: EngineEvent) => void): () => void;  // plugin-error, sink.error, sink.stats, engine.failed
+}
+```
+
+- **Web host:** the existing worker (`engine-worker.ts`), extended with sinks (D5).
+- **Desktop host:** `rs-engine-core` compiled natively into `src-tauri`. Packets go over raw IPC bodies (like `midi_send`), previews and events over a Tauri `Channel`.
+- Host code imports the host through `#platform`. Feature code never branches on the target.
+
+### D5 — Web: sinks run in the engine worker
+- **Art-Net:** the worker owns the bridge WebSocket (`pmnet-bridge serve`) and sends frame sets directly. The main-thread `WsBridgeBackend` talks to the bridge through a `BridgeTransport` that relays control messages over a `MessagePort` to the worker (`worker-relay-transport.ts`, next to `websocket-transport.ts` / `in-process-transport.ts`). The bridge sees one client, so the message order (`dmxRoutes` before the next frame set) stays within one socket.
+- **ESP over WebSocket** (`ws-strip`, ESP-NOW bridge): the worker opens the socket and encodes `dmxFrame` / `universeMap`.
+- **ESP over Web Serial:** opening the port needs a user gesture on the main thread. The main thread opens it and transfers `port.writable` to the worker (transferable streams). Other writes such as version requests and OTA then go through the worker. Reading stays on the main thread. *Open point O1*.
+- The worker's `setInterval(16)` stays the clock. It is not throttled in a visible tab, but a hidden tab is still limited. This is an accepted browser limit, documented in the UI.
+
+### D6 — Desktop: native engine thread and native sinks
+- A dedicated engine thread with deadline scheduling: absolute next-frame time, `sleep` until shortly before, then a short spin. It does not use JS timers.
+- `NSProcessInfo.beginActivity(.userInitiated | .latencyCritical)` while at least one sink is active, so App Nap does not throttle the process. After that, `backgroundThrottling: "disabled"` is only needed for UI smoothness, not for output.
+- **Art-Net sink:** calls the bridge core of `pmnet-bridge` directly. It already runs in-process in `src-tauri/src/artnet.rs`, including `DmxRouter` (RefreshRate limiting, 1 s keepalive).
+- **Serial sink:** native `serialport` (ADR 0003 step 3, still open), with the same ESP protocol encoding as `extensions/connector-esp/protocol.ts`, ported to Rust and tested against the TS encoder.
+- **Canvas:** `rs-engine-canvas` stays in the webview worker and is fed by previews instead of the engine directly.
+
+### D7 — Native `ModifierRuntime` with wasmtime
+Modifiers are content plugins (budget-instrumented AssemblyScript WASM). Natively, a `WasmtimeRuntime` implements the existing `ModifierRuntime` trait (`prepare` / `render` / `release`). It uses the same imports (`env.memory`, `env.abort`, `pm.budget`, `pm.log`), the same budget semantics (trap, then disable the instance and emit `plugin-error`) and the same memory cap (256 pages, via `ResourceLimiter`). Plugin bytes come with `syncModifiers` as before.
+
+### D8 — The input path stays in JS but leaves rAF
+Controller input (MIDI, button runtime, sections, presets) stays in TypeScript. Moving it is not part of this ADR. Two requirements keep it fast:
+- Packet dispatch MUST NOT depend on `requestAnimationFrame`. A change dispatches in the same task, coalesced in a microtask. rAF is throttled when the window is hidden and blocked by long tasks.
+- The main thread SHOULD have no long tasks over 50 ms on an input path. A dev-only long-task monitor (`PerformanceObserver('longtask')`) logs offenders, with the triggering watcher where possible.
+
+### D9 — Parity is tested, not assumed
+- Golden-frame tests run the same packet sequence with the same plugins in the WASM build (vitest) and the native build (`cargo test`). Their DMX MUST match byte for byte, over N frames with a fixed clock.
+- Sink encoders (ArtDmx, ESP `dmxFrame`) have their own tests against the existing TS encoders.
+
+---
+
+## 3. Target architecture
+
+```
+                  main thread (UI)                         engine host
+                ┌──────────────────────┐   packets   ┌────────────────────────────┐
+ MIDI / UI ───▶ │ stores, live-ops,    │ ──────────▶ │ rs-engine-core             │
+                │ packet builders      │   sinks     │  render → overrides →      │
+                │ connectors (control) │ ──────────▶ │  highlight → final DMX     │──▶ sinks ──▶ Art-Net / ESP
+                │                      │ ◀────────── │                            │
+                └──────────────────────┘  previews   └────────────────────────────┘
+                                          + events     web: engine worker
+                                          (≤ display   desktop: native thread (Rust)
+                                           rate)
+```
+
+---
+
+## 4. Migration plan
+
+Each phase ships separately, keeps both targets working and has an exit criterion measured in the running app. The measurement is press-to-first-sent-frame and the longest main-thread gap, using the `[DEBUG-midi]` probes from 2026-11-10, kept as a dev-only perf probe.
+
+| Phase | Content | Target | Exit criterion |
+|---|---|---|---|
+| **P0** | **Widget hot path + LED correctness.** `LiveControllerTwinWidget`: resolve bound slots once per change (`computed` map controlId → slot, a section is resolved once), combine the pressed/runtime repaints into one coalesced pass, cache child lookups. LEDs: resend all on driver status `connected`; clear `lastLedState` and the driver's `lastFeedback` on unplug/connect; only mark an LED as sent once the output exists. | both | Press → first frame < 30 ms; main gap < 50 ms; LED colors right after start and replug |
+| **P1** | **Engine finalizes output (D1) + rAF-free dispatch (D8).** Overrides/highlight packets in `rs-engine-core` + `bin_protocol`, ABI bump; `onFrame` becomes a pure consumer; dispatch in a microtask; long-task monitor; fix the wrong `onFrame` comment. | both | Golden test for overrides/highlight; fader + highlight behave as before |
+| **P2** | **Sink contract + `EngineHost` (D2, D3, D4).** Extension API minor bump (`outputSink`, `sinkRevision`); host `OutputRouter` collects specs → `engine.setSinks`; `EffectEngine` refactored behind `EngineHost` (web host = worker, unchanged behaviour); previews coalesced to display rate; `liveHub`/faders/live bus on previews. Legacy `sendFrame` still fed per frame in this phase. | both | No behaviour change; typecheck incl. `typecheck:extensions` |
+| **P3** | **Web sinks in the worker (D5).** Art-Net via `worker-relay-transport` + worker-owned WebSocket; ESP WS sinks; Serial via transferred writable (after O1); `connector-artnet` / `connector-esp` implement `outputSink()`; legacy path now at preview rate. | web | Art-Net node at 44 fps while the main thread is blocked artificially (500 ms busy loop) |
+| **P4** | **Native `ModifierRuntime` (D7).** `WasmtimeRuntime` behind a cargo feature `native-runtime` in `rs-engine-core`; golden parity tests (D9) for all bundled plugins; budget/trap/memory tests. | native (lib) | `cargo test` parity green for all bundled modifiers |
+| **P5** | **Native engine host (D4, D6).** `src-tauri/src/engine/`: engine thread, deadline timer, App Nap activity, commands `engine_dispatch` / `engine_sync_*` / `engine_set_sinks` (raw IPC), preview + event `Channel`; `app/platform/tauri/engine.ts`; native Art-Net sink on the in-process bridge core; canvas fed by previews. The WASM worker is no longer started in the desktop app. | desktop | Art-Net 44 fps with the window hidden *and* the main thread blocked; parity of a recorded session WASM ↔ native |
+| **P6** | **Native serial sink** (together with ADR 0003 step 3 serial) and native WS-frames sink, if ESP-over-WS is still in use. | desktop | ESP strip at full rate under UI load |
+| **P7** | **Cleanup.** Remove the `sendFrame` per-frame path for sink connectors, decide whether to keep `backgroundThrottling: "disabled"` (UI only), update `engine.md`, `connectors.md`, `binary-protocol.md`, `architecture.md`, ADR 0003 status. | both | Docs updated; no dead code paths |
+
+Order rationale: P0 helps immediately and is needed in any case, because a native engine does not make the UI or LED feedback faster (input stays in JS, D8). P1 and P2 are prerequisites for both hosts and change no behaviour, so they are low risk. P3 and P4 are independent of each other and can run in parallel. P5 needs P2 and P4.
+
+**Web first.** The architectural work (D1–D5) lives in phases P1–P3 and benefits the web on its own. After P3, web output no longer touches the main thread. The desktop phases (P4–P6) then only swap the engine host behind the same `EngineHost` and sink contracts. They add no second architecture. If P3 is done before P4, the web never lags behind the desktop app in output timing. The one remaining difference is browser policy for hidden tabs, which no architecture can avoid.
+
+---
+
+## 5. Open points
+
+- **O1 — Web Serial in the worker.** Can a transferred `port.writable` be used reliably while the main thread keeps `readable`, including OTA? If not, Serial stays on the legacy path on the web (documented).
+- **O2 — Preview cost on desktop.** Measure full DMX at 60 Hz over a `Channel` (512 B × universes). If it is too expensive, send previews at 30 Hz or only the universes the UI shows.
+- **O3 — Plugin hot reload natively.** `syncModifiers` sends plugin bytes; wasmtime compilation takes milliseconds per module, so cache by content hash.
+- **O4 — Live collaboration / agent screenshots** read `outputBuffer` today. Check that previews are enough (they should be, since neither is real-time).
+- **O5 — Controller input off the main thread** is explicitly out of scope. Revisit if P0 + D8 do not get button latency under 30 ms. Web MIDI exists only on `Window`, not in workers, so on the web the bytes always arrive on the main thread. The cheapest step would be to forward raw MIDI bytes in the `onmidimessage` handler straight to the engine host, and to evaluate the button runtime (press → preset/flash packets) there. Natively, `midir` could feed the engine thread directly.
+
+---
+
+## 6. Consequences
+
+- Output timing no longer depends on Vue, watchers, layout or window state, on either target. The web keeps the browser's limit for hidden tabs.
+- Connector extensions get a second, declarative output API. Existing connectors keep working through the legacy path until they implement `outputSink()`.
+- `rs-engine-core` gets a native dependency (wasmtime, feature-gated). The WASM build is unchanged.
+- The engine stays one codebase. Parity is enforced by tests, so the two hosts cannot drift apart unnoticed.

@@ -106,14 +106,14 @@ fn pattern_per_bar(strength: f32) -> Seg {
 /// (each with its own view face byte), beat 4 layers, no textures.
 fn effect_v5(segs: &[Seg]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(5).u16(1);
+    w.u8(6).u16(1);
     w.u32(0xbeef).u8(0).u16(0); // key, all types, all fixtures
     for _ in 0..2 {
         w.u8(1).f32(500.0).f32(4.0).f32(0.0).u8(0).f32(0.0); // beat 4, loop, no cycle
     }
     w.u16(segs.len() as u16);
     for s in segs {
-        w.f32(0.0).f32(1.0).u8(s.view).u8(s.kind).u8(0); // start, end, view, kind, band
+        w.f32(0.0).f32(1.0).u8(s.view).u8(0).u16(0).u8(s.kind).u8(0); // start, end, view, blend add, row 0, kind, band
         w.f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(0.0).f32(0.0);
         for v in s.env {
             w.f32(v);

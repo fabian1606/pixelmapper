@@ -149,11 +149,11 @@ describe('buildEffectsBin', () => {
     const bytes = payload(buildEffectsBin([fx], fixtures), TYPE_EFFECTS_BIN);
     const types = categoryChannelTypeIds('intensity');
     expect(types).toEqual([CHANNEL_TYPE_ID.DIMMER]);
-    // 3 header + 47 per effect + types + 2 mask bytes + 64 per segment + 187 per texture.
-    expect(bytes.length).toBe(3 + 47 + types.length + 2 + 64 + 187);
+    // 3 header + 47 per effect + types + 2 mask bytes + 67 per segment + 190 per texture.
+    expect(bytes.length).toBe(3 + 47 + types.length + 2 + 67 + 190);
 
     const r = new Reader(bytes);
-    expect([r.u8(), r.u16()]).toEqual([5, 1]);
+    expect([r.u8(), r.u16()]).toEqual([6, 1]);
     expect(r.u32()).toBe(fixtureIdHash('fx-1'));
     expect(r.u8()).toBe(1);
     expect(r.u8()).toBe(13);
@@ -167,7 +167,9 @@ describe('buildEffectsBin', () => {
     expect([r.u8(), r.f32()]).toEqual([2, 2000]);
     // Segment.
     expect(r.u16()).toBe(1);
-    expect([r.f32(), r.f32(), r.u8(), r.u8(), r.u8()]).toEqual([0, 1, 0, 1, 1]); // view top, expand, ring
+    expect([r.f32(), r.f32(), r.u8()]).toEqual([0, 1, 0]); // view top
+    expect([r.u8(), r.u16()]).toEqual([0, 0]); // blend add (default), row 0
+    expect([r.u8(), r.u8()]).toEqual([1, 1]); // expand, ring
     expect([r.f32(), r.f32(), r.f32(), r.f32()]).toEqual([0, 0.5, 0, 0.5]); // no target → origin
     expect(r.f32()).toBeCloseTo(0.3);
     expect(r.f32()).toBe(0); // no spot width
@@ -176,7 +178,9 @@ describe('buildEffectsBin', () => {
     expect([r.u8(), r.u8(), r.u16(), r.u16()]).toEqual([0, 1, 0, 0]); // drawn order, fold 1, no ranks
     // Texture.
     expect(r.u16()).toBe(1);
-    expect([r.f32(), r.f32(), r.u8(), r.u8(), r.u8()]).toEqual([0.25, 0.75, 0, 0, 0]); // view top, noise, progress
+    expect([r.f32(), r.f32(), r.u8()]).toEqual([0.25, 0.75, 0]); // view top
+    expect([r.u8(), r.u16()]).toEqual([1, 0]); // blend multiply (default), row 0
+    expect([r.u8(), r.u8()]).toEqual([0, 0]); // noise, progress
     expect([r.f32(), r.f32(), r.f32(), r.f32()]).toEqual([0, 0, 0, 0]); // no area
     const lut = Array.from({ length: STRENGTH_LUT_SIZE }, () => r.f32());
     expect(lut[0]).toBe(0);

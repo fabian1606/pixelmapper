@@ -83,7 +83,7 @@ describe('NodeCard devices', () => {
     w.unmount();
   });
 
-  it('flags a conflict in the header line and assigns a free address', async () => {
+  it('flags a conflict and resolves it in the Assign Devices dialog', async () => {
     h = await createHarness((t) => {
       t.add(A, 1, { dmxStartAddress: 1 });
       t.add(B, 1, { dmxStartAddress: 5 });
@@ -92,10 +92,47 @@ describe('NodeCard devices', () => {
     await refresh();
     expect(port(w, 1).find('[data-port-problems]').text()).toBe('2 conflicts');
     await openPort(w, 1);
+    // The conflict row's Assign… opens the dialog with that device selected (blinking).
     await click(port(w, 1).findAll('[data-assign]')[1]!);
+    const dialog = () => document.body.querySelector('[data-assign-dialog]');
+    expect(dialog()).not.toBeNull();
+    expect(document.body.querySelector(`[data-assign-device="${B}"]`)!.className).toContain('bg-accent');
+    expect(h.tubes.devices.get(B)!.identify).toBe(true);
+
+    // New fixture: B's address is taken → next free one; Save writes it to the device.
+    (document.body.querySelector('[data-assign-new]') as HTMLButtonElement).click();
+    await refresh();
+    const save = document.body.querySelector('[data-assign-save]') as HTMLButtonElement;
+    expect(save.textContent!.trim()).toBe('Save 1');
+    save.click();
+    await refresh();
+    await refresh();
+    expect(dialog()).toBeNull();
+    expect(h.runtime.fixturesOfUid(B)).toHaveLength(1);
     expect(h.tubes.devices.get(B)!.info.dmxStartAddress).toBe(13);
-    expect(port(w, 1).text()).toContain('Moved to address 13');
-    expect(port(w, 1).find('[data-port-problems]').exists()).toBe(false);
+    expect(h.tubes.devices.get(B)!.identify).toBe(false);
+    expect(useHistory().lastDescription.value).toBe('Assign device');
+    w.unmount();
+  });
+
+  it('assigns a device to an existing fixture with one click in the dialog', async () => {
+    h = await createHarness(t => t.add(A, 1, { dmxStartAddress: 1 }));
+    const add = await h.runtime.api.commands.addFixtures([{ definition: h.xbarKey, startAddress: 40, name: 'Tube 7' }]);
+    h.runAsUser(add);
+    const w = mountCard();
+    await refresh();
+    await openPort(w, 1);
+    await click(port(w, 1).find('[data-assign-port]'));
+    await refresh();
+    const row = document.body.querySelector(`[data-assign-fixture="${add.fixtureIds[0]}"]`) as HTMLButtonElement;
+    expect(row.textContent).toContain('Tube 7');
+    row.click();
+    await refresh();
+    (document.body.querySelector('[data-assign-save]') as HTMLButtonElement).click();
+    await refresh();
+    await refresh();
+    expect(h.runtime.fixturesOfUid(A).map(f => f.fixtureId)).toEqual([add.fixtureIds[0]]);
+    expect(h.tubes.devices.get(A)!.info.dmxStartAddress).toBe(40);
     w.unmount();
   });
 

@@ -106,6 +106,26 @@ describe('ArtNetNodeConnector — node binding', () => {
     expect(backend.pollTargets.size).toBe(0);
   });
 
+  it('reaches a known offline node at a new IP by polling it directly', async () => {
+    const { backend, deps } = await setup();
+    const c = create(ArtNetNodeConnector.configForNode(makeNode()), deps);
+    await c.connect();
+    expect(backend.pollTargets.size).toBe(0);
+
+    // The node moved to another subnet: the broadcast poll no longer reaches it.
+    c.applyConfig(ArtNetNodeConnector.reconnectPatch('172.17.16.7'));
+    await nextTick();
+    expect(backend.pollTargets.get('172.17.16.7')).toBe(1);
+    // Still the known node (id kept), not a manual target.
+    expect(c.isManualTarget.value).toBe(false);
+    expect(c.errorMessage.value).toBe('Node offline — polling 172.17.16.7, waiting for its ArtPollReply');
+
+    backend.emit({ type: 'node', node: makeNode({ ip: '172.17.16.7' }) });
+    await nextTick();
+    expect(c.status.value).toBe('connected');
+    expect(c.getConfig()).toMatchObject({ nodeId: '7FF0:8A1B2C3D', ip: '172.17.16.7', manual: true });
+  });
+
   it('keeps per-port mappings when ports change direction', async () => {
     const { backend, deps } = await setup();
     const c = create({ ...ArtNetNodeConnector.configForNode(makeNode()), outputMapping: [10, 11, 12, 13] }, deps);

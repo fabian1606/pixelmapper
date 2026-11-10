@@ -8,6 +8,7 @@
 //   0x17 TYPE_EFFECTS_BIN    effect motion + texture layers (effect editor)
 //   0x18 TYPE_INTENSITY_BIN  intensity factors (master / group dimmers)
 
+use crate::blend::ElementBlend;
 use crate::distribution::{Distribution, Grouping, Mode, Scope};
 use crate::effects::{EffectDef, LayerTiming};
 use crate::engine::{ChannelEntry, EffectEngine, LayoutChannelEntry, LayoutEntry, ModifierInstance};
@@ -24,8 +25,8 @@ pub const MODIFIERS_BIN_VERSION_V2: u8 = 2;
 /// Legacy version byte (direction block); still parsed and mapped.
 pub const MODIFIERS_BIN_VERSION_V1: u8 = 1;
 /// Version byte of the effects packet (0x17; v5: view face byte per motion
-/// segment and per texture).
-pub const EFFECTS_BIN_VERSION: u8 = 5;
+/// segment and per texture; v6: blend byte and timeline row per element).
+pub const EFFECTS_BIN_VERSION: u8 = 6;
 /// Pattern rank entry head of packet 0x17 v3: the rank applies to every head.
 pub const ALL_HEADS: u16 = 0xFFFF;
 
@@ -317,20 +318,22 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Effects (0x17) ───────────────────────────────
 
 /// Parses effects (motion + texture layers of the effect editor):
-/// `u8 version(5); u16 count; { u32 key; u8 nTypes; u8[] types;
+/// `u8 version(6); u16 count; { u32 key; u8 nTypes; u8[] types;
 /// u16 maskBytes; u8[] mask; timing motion; timing texture;
 /// u16 nSegments; segment[]; u16 nTextures; texture[] }` with
 /// `timing = speed; u8 playback; f32 cycle`,
-/// `segment = f32 start, end; u8 view; u8 kind; u8 front; f32 originX, originY,
+/// `segment = f32 start, end; u8 view; u8 blend; u16 row; u8 kind; u8 front; f32 originX, originY,
 /// targetX, targetY, radius, width; f32 attack, hold, release, gap;
 /// u16 repeat; u8 easing; f32 strength; u8 order; u8 fold; u16 rankCount;
 /// u16 rankEntries; { u16 fixtureIndex; u16 head; u16 rank }` (ranks
 /// already resolved and folded in the host; head 0xFFFF = every head of
-/// the fixture) and `texture = f32 start, end; u8 view; u8 kind;
+/// the fixture) and `texture = f32 start, end; u8 view; u8 blend; u16 row; u8 kind;
 /// u8 anchor; f32 areaX, areaY, areaW, areaH; f32[32] strength LUT;
 /// f32[8] params`. `view` is the element's view face (`ViewFace::from_id`,
 /// unknown = top): a segment's origin / target / ranks and a texture's area
-/// are in that face's canvas coordinates. Only version 5 is accepted. See
+/// are in that face's canvas coordinates. `blend` = `ElementBlend::from_id`,
+/// `row` = timeline row (0 = top); elements composite bottom → top. Only
+/// version 6 is accepted. See
 /// architecture/binary-protocol.md.
 pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn segment(c: &mut Cursor) -> Option<Segment> {
@@ -338,6 +341,9 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         let end = c.f32()?;
         // v5: view face of the segment.
         let view = ViewFace::from_id(c.u8()?);
+        // v6: blend mode and timeline row.
+        let blend = ElementBlend::from_id(c.u8()?);
+        let row = c.u16()?;
         let kind = MotionKind::from_id(c.u8()?);
         let front = Front::from_id(c.u8()?);
         let origin = (c.f32()?, c.f32()?);
@@ -376,13 +382,16 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
             }
         }
         let distribution = Segment::distribution_for(kind, origin, target, radius, ranks, rank_count);
-        Some(Segment { start, end, view, kind, front, origin, target, radius, width, envelope, easing, strength, distribution, head_ranks })
+        Some(Segment { start, end, view, blend, row, kind, front, origin, target, radius, width, envelope, easing, strength, distribution, head_ranks })
     }
     fn texture(c: &mut Cursor, key: u32) -> Option<Texture> {
         let start = c.f32()?;
         let end = c.f32()?;
         // v5: view face of the texture.
         let view = ViewFace::from_id(c.u8()?);
+        // v6: blend mode and timeline row.
+        let blend = ElementBlend::from_id(c.u8()?);
+        let row = c.u16()?;
         let kind = TextureKind::from_id(c.u8()?);
         let anchor = Anchor::from_id(c.u8()?);
         let area = (c.f32()?, c.f32()?, c.f32()?, c.f32()?);
@@ -394,7 +403,7 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         for v in params.iter_mut() {
             *v = c.f32()?;
         }
-        Some(Texture { start, end, view, kind, anchor, area, strength, params, key })
+        Some(Texture { start, end, view, blend, row, kind, anchor, area, strength, params, key })
     }
     fn parse(c: &mut Cursor) -> Option<Vec<EffectDef>> {
         if c.u8()? != EFFECTS_BIN_VERSION {
@@ -424,6 +433,10 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
                 let tex_key = key ^ (i as u32 + 1).wrapping_mul(0x9e37_79b1);
                 textures.push(texture(c, tex_key)?);
             }
+            // Composite order bottom → top: highest row first (stable, so
+            // elements of one row keep their order; seeds stay per index).
+            segments.sort_by(|a, b| b.row.cmp(&a.row));
+            textures.sort_by(|a, b| b.row.cmp(&a.row));
             out.push(EffectDef { key, channel_types, fixture_mask, motion, texture: texture_timing, segments, textures });
         }
         Some(out)

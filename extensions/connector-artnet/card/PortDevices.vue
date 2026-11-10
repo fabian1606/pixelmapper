@@ -1,9 +1,11 @@
 <script setup lang="ts">
 /**
  * “Devices on this port” inside a port block (WP13; plan M6.1, D9): the RDM
- * devices of one node port with their state and quick actions, “Add all on
- * this port” (one undo step) and “Rediscover” (ArtTodControl flush of this
- * port). A click on a row opens the device dialog. Without devices it
+ * devices of one node port with their state and quick actions, “Assign…”
+ * (the Assign Devices dialog of this port), “Add all on this port” (one undo
+ * step) and “Rediscover” (ArtTodControl flush of this port). A click on a
+ * row opens the device dialog; a conflict row's “Assign…” opens the Assign
+ * Devices dialog with that device selected. Without devices it
  * explains that fixtures without RDM still receive DMX; a port that
  * answered TodNak says that RDM is not available there.
  */
@@ -26,7 +28,7 @@ const props = defineProps<{
   online: boolean;
   actions: DeviceActions;
 }>();
-const emit = defineEmits<{ open: [uid: RdmUid] }>();
+const emit = defineEmits<{ open: [uid: RdmUid]; assign: [uid: RdmUid | null] }>();
 
 /** New devices that “Add all on this port” would add. */
 const addable = computed(() => props.rows.filter(r => r.canAdd));
@@ -43,6 +45,16 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors disabled:opacity-
       <span>Devices on this port</span>
       <InfoTip topic="deviceStates" />
       <span class="ml-auto flex items-center gap-1">
+        <button
+          v-if="rows.some(r => r.entry.present)"
+          type="button"
+          :class="[BUTTON, 'border-border text-foreground hover:bg-accent']"
+          title="Assign the devices of this port to fixtures"
+          data-assign-port
+          @click="emit('assign', null)"
+        >
+          Assign…
+        </button>
         <button
           v-if="addable.length"
           type="button"
@@ -79,7 +91,7 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors disabled:opacity-
       :message="actions.messages.get(row.uid) ?? null"
       @identify="actions.identify(row.uid, $event)"
       @add="actions.add([row.uid], portKey)"
-      @assign="actions.assign(row.uid)"
+      @assign="emit('assign', row.uid)"
       @open="emit('open', row.uid)"
     />
     <p v-if="summary" class="text-[11px]" :class="summary.error ? 'text-destructive' : 'text-muted-foreground'">{{ summary.text }}</p>

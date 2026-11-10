@@ -32,6 +32,16 @@ export interface LayerTiming {
 /** The three layers of an effect; also the editor tabs, in signal order. */
 export type EffectLayer = 'steps' | 'motion' | 'texture';
 
+/**
+ * How a motion segment or texture combines with the elements in the
+ * timeline rows below it (element blend modes; the top row lies on top).
+ * `add` below + v, `multiply` below × v (mask), `subtract` below × (1 − v)
+ * (cut out), `max` / `min` the brighter / darker value, `override` v.
+ * Defaults (absent): `add` for motion, `multiply` for textures — the
+ * behaviour of rules 24 and 26. See `app/utils/effects/element-blend.ts`.
+ */
+export type ElementBlend = 'add' | 'multiply' | 'subtract' | 'max' | 'min' | 'override';
+
 /** Easing applied to a motion segment's local progress. */
 export type Easing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
 
@@ -123,8 +133,13 @@ export interface MotionSegment {
   /** Progress 0–1 within the motion section. */
   start: number;
   end: number;
-  /** Timeline row; segments in different rows run at the same time and add up (rule 24). */
+  /**
+   * Timeline row; segments in different rows run at the same time and
+   * blend bottom → top with `blend` (rule 24; row 0 lies on top).
+   */
   row: number;
+  /** Blend against the rows below; absent = `add`. */
+  blend?: ElementBlend;
   /**
    * View face this element computes in (view faces plan, per element):
    * heads are projected onto the face, depth is ignored. Set from the
@@ -188,8 +203,13 @@ export interface Texture {
   /** Progress 0–1 within the texture section. */
   start: number;
   end: number;
-  /** Timeline row; overlapping textures multiply (rule 26). */
+  /**
+   * Timeline row; overlapping textures blend bottom → top with `blend`
+   * (rule 26; row 0 lies on top).
+   */
   row: number;
+  /** Blend against the rows below; absent = `multiply`. */
+  blend?: ElementBlend;
   /**
    * View face this element computes in (view faces plan, per element):
    * heads are projected onto the face, depth is ignored. Set from the

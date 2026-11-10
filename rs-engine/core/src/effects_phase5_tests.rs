@@ -42,7 +42,7 @@ fn strobe_params(rate: f32, flash: f32, scatter: f32) -> [f32; TEXTURE_PARAM_COU
 
 /// A texture that blacks out wherever it applies (strobe with flash 0 → n = 0).
 fn black(anchor: u8, area: [f32; 4]) -> Tex {
-    Tex { start: 0.0, end: 1.0, kind: 2, anchor, area, lut: [1.0; STRENGTH_LUT_SIZE], params: strobe_params(0.25, 0.0, 0.0), view: 0 }
+    Tex { start: 0.0, end: 1.0, kind: 2, anchor, area, lut: [1.0; STRENGTH_LUT_SIZE], params: strobe_params(0.25, 0.0, 0.0), view: 0, blend: 1, row: 0 }
 }
 
 // ── Spot ─────────────────────────────────────────
@@ -205,7 +205,7 @@ fn sparkle_density_and_decay_scale_the_flashes() {
 
 #[test]
 fn sparkle_texture_through_the_engine_is_reproducible() {
-    let tex = || Tex { start: 0.0, end: 1.0, kind: 1, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: sparkle_params(0.5, 0.2), view: 0 };
+    let tex = || Tex { start: 0.0, end: 1.0, kind: 1, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: sparkle_params(0.5, 0.2), view: 0, blend: 1, row: 0 };
     let pts = [(0.1, 0.5), (0.9, 0.5)];
     let run = || {
         let mut e = dimmers_xy(&pts);

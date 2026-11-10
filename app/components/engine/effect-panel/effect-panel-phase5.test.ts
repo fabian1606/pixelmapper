@@ -265,3 +265,49 @@ describe('GradientStopBar', () => {
     w.unmount();
   });
 });
+
+// ── Element blend ────────────────────────────────────────────────────────────
+
+describe('Blend row (element blend modes)', () => {
+  /** Motion effect: `top` in row 0 over `bottom` in row 1, both over the whole section. */
+  function stacked() {
+    const e = createEffect('color', 'motion', [1], 'eb');
+    e.motion.items = [
+      createMotionSegment('travel', { id: 'top', row: 0 }),
+      createMotionSegment('travel', { id: 'bottom', row: 1 }),
+    ];
+    return e;
+  }
+
+  it('shows on concurrent segments in different rows; edits its blend', () => {
+    show(stacked(), 'motion', 'top');
+    const w = mount(MotionTab);
+    expect(row(w, 'Blend')!.props('modelValue')).toBe('add');
+    row(w, 'Blend')!.vm.$emit('update', 'multiply');
+    expect(fake.state.effect.value!.motion.items[0]!.blend).toBe('multiply');
+    show(stacked(), 'motion', 'bottom');
+    expect(row(mount(MotionTab), 'Blend')).toBeTruthy();
+    // Sequential segments in one row: Blend with a hint to layer them.
+    const seq = createEffect('color', 'motion', [1], 'es');
+    seq.motion.items = [
+      createMotionSegment('travel', { id: 'a', start: 0, end: 0.5, row: 0 }),
+      createMotionSegment('travel', { id: 'b', start: 0.5, end: 1, row: 0 }),
+    ];
+    show(seq, 'motion', 'a');
+    const seqPanel = mount(MotionTab);
+    expect(row(seqPanel, 'Blend')).toBeTruthy();
+    expect(seqPanel.find('[data-blend-hint]').exists()).toBe(true);
+  });
+
+  it('texture blend defaults to Multiply and offers no Add', () => {
+    const e = createEffect('color', 'texture', [1], 'et');
+    e.texture.items = [createTexture('noise', { id: 'a', row: 0 }), createTexture('strobe', { id: 'b', row: 1 })];
+    show(e, 'texture', 'a');
+    const w = mount(TextureTab);
+    const blend = row(w, 'Blend')!;
+    expect(blend.props('modelValue')).toBe('multiply');
+    expect(blend.props('options').map((o: { value: string }) => o.value)).not.toContain('add');
+    blend.vm.$emit('update', 'override');
+    expect(fake.state.effect.value!.texture.items[0]!.blend).toBe('override');
+  });
+});

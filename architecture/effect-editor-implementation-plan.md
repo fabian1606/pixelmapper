@@ -54,7 +54,8 @@ interface Effect {
 interface MotionSegment {
   id: string;
   start: number; end: number;                 // progress 0..1 within the motion section
-  row: number;                                // timeline row; overlapping segments add up (rule 24)
+  row: number;                                // timeline row; overlapping segments blend bottom → top (rule 24)
+  blend?: ElementBlend;                       // against the rows below; absent = add (textures: multiply)
   kind: 'travel' | 'expand' | 'rotate' | 'pattern';
   origin: Vec2; target?: Vec2; radius?: number;
   front: 'band' | 'ring' | 'spot';
@@ -166,11 +167,11 @@ per effect:
 New module `effects.rs` (plus `motion.rs`, `texture.rs`), called in `EffectEngine::render` **after the chaser base values and before the legacy modifiers**:
 
 1. For each effect, collect the targets as `collect` does for modifiers (channel types + fixture mask; RGB heads as one sample).
-2. **Mask** per sample: if there are no segments, 1. Otherwise the sum over the active segments (window `start..end` on the motion progress), clamped to 0..1; outside every segment 0 (gap = no light, rule 24).
+2. **Mask** per sample: if there are no segments, 1. Otherwise the active segments (window `start..end` on the motion progress) composited bottom → top by timeline row with their blend mode, starting from 0 (`blend.rs`, ABI 9); with only `add` this is the sum clamped to 0..1; outside every segment 0 (gap = no light, rule 24).
    - Segment value: `q` = eased progress inside the segment window; `s` = spatial position of the sample from `distribution.rs` (`travel` → linear origin→target, `expand` → radial with `radius`, `rotate` → conical, `pattern` → order with ranks); `phase = q × repeat − s`; envelope over `frac(phase)` with the normalized attack/hold/release/gap; `phase` outside 0..repeat → 0. The value is `strength × envelope`.
    - `front: spot` = band × a perpendicular falloff (Phase 5).
 3. **Apply the mask** to intensity channels only (D7): color channels and dimmer are multiplied; other channel types pass through.
-4. **Textures**: for every active texture (window on the texture progress), `v ← v × (1 − k × (1 − n))`, with `n` the texture value 0..1 and `k` the strength curve at the texture's local progress. Several textures multiply one after another.
+4. **Textures**: for every active texture (window on the texture progress), `v ← v × (1 − k × (1 − n))`, with `n` the texture value 0..1 and `k` the strength curve at the texture's local progress. Several textures composite their gains `1 − k × (1 − n)` bottom → top with their blend mode, starting from 1; with only `multiply` (default) they multiply one after another.
 
 Noise is a native Rust port of the math in `plugins/noise` (same params, presets as reference values). The question of whether textures later become content plugins again is parked (D3).
 
@@ -244,6 +245,7 @@ The worker adds `beatTime` to each frame message (`engine-worker.ts` → `Effect
 | `effect-timeline/timeline-view.ts` | Zoom window: `ViewState { zoom, start }` → `resolveView` (clamped, zoom kept when the axis length changes), `zoomAt` (around an anchor), `panBy`, `maxZoom` (window ≥ 1 beat / 250 ms), `axisPct`, `viewTickStep` (= ruler tick step = snap grid). |
 | `app/utils/effects/timeline-units.ts` | Beat ↔ ms at the BPM, `rulerTicks` (bars/beats or seconds), `formatBarBeat` (`8.2`), `formatSeconds`. |
 | `app/utils/effects/element-rows.ts` | Row compaction and free-row search for segments and textures (rule 24). |
+| `app/utils/effects/element-blend.ts` | Element blend modes: defaults per layer, panel choices, wire ids, `overlapsOtherRow` (when the Blend row shows). |
 | `app/utils/effects/effect-edits.ts` | Motion/texture edits returning a new `Effect`: `addMotionSegment` (rules 15/16), `addTexture` (rule 17 as changed), `createElementAt` (rule 28), `moveElement`, `resizeElement` (rules 23/24, shared boundaries), `deleteElement` (rule 29), `setSegmentKind`, `setLayerLength`. |
 | `app/utils/effects/step-edits.ts` | Chaser patches: `dragStepBoundary` (rule 25), `resizeStep`, `setStepsTotal`, `insertStepAt` (rule 28), `deleteStep` (rule 29, never the last step). |
 | `app/utils/effects/timeline-playhead.ts` + `app/composables/effects/use-effect-clock.ts` | Playhead from `engine.lastBeatTime` / `lastElapsedMs`, extrapolated per animation frame; per-layer progress with the engine math, header label. |

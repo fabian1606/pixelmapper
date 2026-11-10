@@ -55,6 +55,11 @@ function withItems(effect: Effect, layer: ItemLayer, items: Item[]): Effect {
     : { ...effect, texture: { ...effect.texture, items: compacted as Texture[] } };
 }
 
+/** Copies of the items one row lower (frees row 0 for a new top element). */
+function shiftRowsDown<T extends Item>(items: readonly T[]): T[] {
+  return items.map(it => ({ ...it, row: rowOf(it) + 1 }));
+}
+
 /** Clamps into [lo, hi] (hi wins when lo > hi). */
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
@@ -92,11 +97,12 @@ export function addMotionSegment(effect: Effect, segment: MotionSegment, options
   // View faces: a segment continues the row of its own face. The first
   // segment of a face gets a new row over the whole section, so it runs at
   // the same time as the others (e.g. a top pattern plus a front sweep).
+  // The new row goes on top of the stack (row 0), like a new layer, so its
+  // blend mode applies to the existing segments.
   const face = segment.view ?? 'top';
   const faceRows = items.filter(it => (it.view ?? 'top') === face).map(rowOf);
   if (faceRows.length === 0) {
-    const row = Math.max(...items.map(rowOf)) + 1;
-    return { effect: withItems(effect, 'motion', [...items, { ...segment, start: 0, end: 1, row }]), id: segment.id };
+    return { effect: withItems(effect, 'motion', [...shiftRowsDown(items), { ...segment, start: 0, end: 1, row: 0 }]), id: segment.id };
   }
   const targetRow = Math.min(...faceRows);
   // Last segment of that row (latest end, then latest start).
@@ -119,7 +125,8 @@ export function addMotionSegment(effect: Effect, segment: MotionSegment, options
 
 /**
  * Adds a texture covering the whole section (rule 17 as changed by the
- * plan), in the first row where it does not overlap another texture.
+ * plan), on top of the stack (row 0, the other rows move down) so its blend
+ * mode applies to the existing textures.
  *
  * A texture on an EMPTY texture layer adopts the longest layer length of
  * the effect (`adoptLongestLength`), so "decaying noise until bar 8" works
@@ -129,9 +136,9 @@ export function addMotionSegment(effect: Effect, segment: MotionSegment, options
 export function addTexture(effect: Effect, texture: Texture, steps?: ChannelChaserConfig | null): AddResult {
   const items = compactRows(effect.texture.items);
   const span = { start: 0, end: 1 };
-  const added: Texture = { ...texture, ...span, row: freeRow(items, span) };
+  const added: Texture = { ...texture, ...span, row: 0 };
   const base = items.length === 0 ? adoptLongestLength(effect, steps) : effect;
-  return { effect: withItems(base, 'texture', [...items, added]), id: texture.id };
+  return { effect: withItems(base, 'texture', [...shiftRowsDown(items), added]), id: texture.id };
 }
 
 /**
@@ -188,18 +195,32 @@ export function createElementAt<T extends Item>(
 /**
  * Moves an element to `start` keeping its length, inside 0..1 (rule 23).
  * `row` is the display row it is dropped on (default: its own). When that
- * row is occupied in the new range, it moves to the first free row or a new
- * one (rule 24); empty rows disappear.
+ * row is free in the new range, the element joins it. When another row is
+ * occupied there, the element gets a new row of its own next to it — above
+ * it when dragged up, below it when dragged down — so dragging reorders the
+ * stack (rows blend bottom → top, `element-blend.ts`). When its own row is
+ * occupied in the new range, it moves to the first free row or a new one
+ * (rule 24). Empty rows disappear.
  */
 export function moveElement(effect: Effect, layer: ItemLayer, id: string, start: number, options: { row?: number } = {}): Effect {
-  const items = compactRows(itemsOf(effect, layer));
+  let items = compactRows(itemsOf(effect, layer));
   const el = items.find(it => it.id === id);
   if (!el) return effect;
   const len = el.end - el.start;
   const s = clamp(start, 0, 1 - len);
   const span = { start: s, end: s + len };
-  const wanted = Math.max(0, Math.floor(options.row ?? rowOf(el)));
-  const row = rowIsFree(items, wanted, span, id) ? wanted : freeRow(items, span, id);
+  const own = rowOf(el);
+  const wanted = Math.max(0, Math.floor(options.row ?? own));
+  let row: number;
+  if (rowIsFree(items, wanted, span, id)) {
+    row = wanted;
+  } else if (wanted !== own) {
+    // Insert a row next to the occupied one and shift the rows from there down.
+    row = wanted > own ? wanted + 1 : wanted;
+    items = items.map(it => (it.id !== id && rowOf(it) >= row ? { ...it, row: rowOf(it) + 1 } : it));
+  } else {
+    row = freeRow(items, span, id);
+  }
   return withItems(effect, layer, items.map(it => (it.id === id ? { ...it, ...span, row } : it)));
 }
 

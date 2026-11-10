@@ -91,7 +91,7 @@ Native implementations that contain protocol or device logic live in workspace c
 `touch: TouchSourceApi | null` streams normalized contacts (`id, x, y, w, h`). Web: `null` (pointer events are used directly; the WebSocket touch bridge remains an opt-in dev tool). Tauri: the `hidapi` reader from `gesture-lab/bridge`, delivered over a Tauri `Channel`. Consumers already use the `TouchSource` interface from the gesture lab.
 
 ### D7 — Native engine (planned, biggest performance win)
-`engine` abstracts what `EffectEngine` does today (packets in, frames + previews out). Web: the WASM worker. Tauri: `rs-engine` compiled natively in the backend. In native mode, **output frames MUST NOT round-trip through JavaScript**: the engine hands frames to native outputs directly; the UI receives preview frames at display rate only. This requires connectors to declare a native sink (e.g. "Art-Net to 2.0.0.10, universes 1–4") instead of receiving `sendFrame` calls. The detailed contract is a follow-up ADR.
+`engine` abstracts what `EffectEngine` does today (packets in, frames + previews out). Web: the WASM worker. Tauri: `rs-engine` compiled natively in the backend. In native mode, **output frames MUST NOT round-trip through JavaScript**: the engine hands frames to native outputs directly; the UI receives preview frames at display rate only. This requires connectors to declare a native sink (e.g. "Art-Net to 2.0.0.10, universes 1–4") instead of receiving `sendFrame` calls. The detailed contract is [ADR 0005](0005-realtime-output-and-native-engine.md).
 
 ---
 
@@ -103,7 +103,7 @@ Native implementations that contain protocol or device logic live in workspace c
 | **2** | Tauri 2 shell (`src-tauri/`, Nuxt as SPA via `bun run generate`), native `udp` (generic socket commands; ArtDMX encoding stays in TS per D2; removed again in API 1.6.0, see Status) | none |
 | **3** | Native `serial` (`serialport`) and `midi` (`midir`) in Tauri | none |
 | **4** | Native `touch` (D6) | none |
-| **5** | Native engine + native output sinks (D7, own ADR) | none |
+| **5** | Native engine + native output sinks (D7, [ADR 0005](0005-realtime-output-and-native-engine.md)) | none |
 
 Open points for step 2:
 

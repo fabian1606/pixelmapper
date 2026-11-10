@@ -14,6 +14,8 @@ export interface PanelSelectOption {
   value: string;
   label: string;
   icon?: Component;
+  /** Optional explanation, shown as the option's tooltip. */
+  description?: string;
 }
 
 const props = defineProps<{
@@ -53,7 +55,7 @@ const current = computed(() => props.options.find(o => o.value === props.modelVa
         </span>
       </SelectTrigger>
       <SelectContent>
-        <SelectItem v-for="o in options" :key="o.value" :value="o.value" class="text-xs">
+        <SelectItem v-for="o in options" :key="o.value" :value="o.value" :title="o.description" class="text-xs">
           <span class="flex items-center gap-1.5">
             <component :is="o.icon" v-if="o.icon" class="h-3.5 w-3.5 text-muted-foreground" />
             {{ o.label }}

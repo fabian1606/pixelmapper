@@ -171,9 +171,9 @@ Die Timeline ist ein Overlay auf dem Canvas, kein eigener Bereich. Sie ist optio
 ### Timeline bearbeiten
 
 23. Körper ziehen verschiebt, Kante ziehen ändert Start oder Ende.
-24. Gleichzeitige Motion-Segmente bekommen eigene Zeilen und addieren sich. Leere Zeilen verschwinden. Benachbarte Segmente in einer Zeile teilen sich die Grenze. Lücken bedeuten „kein Licht“; eine Motion-Ebene ohne Segmente bedeutet „überall Licht“.
+24. Gleichzeitige Motion-Segmente bekommen eigene Zeilen und werden mit ihrem Blendmodus übereinandergelegt (Standard: addieren; siehe *Blendmodi*). Leere Zeilen verschwinden. Benachbarte Segmente in einer Zeile teilen sich die Grenze. Lücken bedeuten „kein Licht“; eine Motion-Ebene ohne Segmente bedeutet „überall Licht“.
 25. Steps sind lückenlos; die Kante zwischen zwei Steps verschiebt die gemeinsame Grenze.
-26. Texturen dürfen frei liegen und sich überlappen.
+26. Texturen dürfen frei liegen und sich überlappen; überlappende Texturen werden mit ihrem Blendmodus kombiniert (Standard: multiplizieren).
 27. Einrasten: 1/16-Beat-Raster und Anfang/Ende aller Elemente aller Ebenen, mit Hilfslinie. Alt = kein Einrasten.
 28. Doppelklick auf leere Stelle der aktiven Gruppe legt dort ein Element an; in ausgegrauten Gruppen wie Regel 2.
 29. Entf/Rücktaste löscht das ausgewählte Element; der letzte Step kann nicht gelöscht werden.
@@ -205,8 +205,19 @@ Jede Ebene hat ein eigenes Timing. Die Timeline zeigt die längste Ebene einmal,
 
 Beispiel (`2-timeline-repetitions.png`): Motion 8 Takte (Welle, dann Explosion), Steps 4 Takte (Blau, dann Pink). Steps erscheinen einmal als Original und einmal als Wiederholung. Das Noise beginnt am Ende der Welle und klingt bis Takt 8 ab.
 
+## Blendmodi
+
+Laufen mehrere Motion-Segmente oder mehrere Texturen gleichzeitig, liegen sie wie Ebenen übereinander: Die obere Timeline-Zeile liegt oben. Jedes Element hat einen Blendmodus, der festlegt, wie es mit allem darunter kombiniert wird.
+
+- Motion: Add (Standard), Union (leuchtet, wo irgendein Segment leuchtet, ohne heller zu werden), Intersect (die anderen Segmente nur dort, wo dieses leuchtet), Subtract (die anderen dunkel, wo dieses leuchtet). Intersect und Subtract wirken auf alles, was gleichzeitig läuft, egal in welcher Zeile.
+- Texture: Multiply (Standard), Brighten, Darken, Override.
+- Ein neues gleichzeitiges Element kommt oben auf den Stapel (Zeile 0), wie eine neue Ebene.
+- Das Panel zeigt „Blend“, sobald die Ebene ein zweites Element hat; läuft das gewählte nur nacheinander mit den anderen, sagt ein Hinweis, dass es in eine eigene Zeile gezogen werden muss.
+- Reihenfolge ändern: Element in der Timeline auf eine belegte Zeile ziehen. Nach unten gezogen landet es darunter, nach oben gezogen darüber.
+- Motion beginnt bei „kein Licht“, Texturen bei „keine Änderung“; ein Element außerhalb seines Zeitfensters wirkt nicht.
+
 ## Nicht-Ziele
 
-- Ebenen mit Blendmodi zwischen ganzen Effekten.
+- Ebenen mit Blendmodi zwischen ganzen Effekten (Blendmodi gibt es nur zwischen Elementen einer Ebene, siehe *Blendmodi*).
 - Modulation von Parametern (läuft über Fader).
 - Freihand gezeichnete Pfade für Motion.

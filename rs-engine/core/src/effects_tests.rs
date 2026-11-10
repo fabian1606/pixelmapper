@@ -97,11 +97,14 @@ struct Seg {
     head_ranks: Vec<(u16, u16, u16)>,
     /// View face id the segment computes in (0 = top).
     view: u8,
+    /// Blend id (0 add … 5 override) and timeline row (0 = top).
+    blend: u8,
+    row: u16,
 }
 
 /// A travel segment 0..1 from x = 0 to x = 0.5 (s = 2x), hold-only envelope.
 fn travel() -> Seg {
-    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![], head_ranks: vec![], view: 0 }
+    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![], head_ranks: vec![], view: 0, blend: 0, row: 0 }
 }
 
 /// One texture.
@@ -116,6 +119,16 @@ struct Tex {
     params: [f32; TEXTURE_PARAM_COUNT],
     /// View face id the texture computes in (0 = top).
     view: u8,
+    /// Blend id (1 multiply = default) and timeline row (0 = top).
+    blend: u8,
+    row: u16,
+}
+
+impl Tex {
+    /// Field-wise copy (the struct holds only plain values).
+    fn clone_tex(&self) -> Tex {
+        Tex { start: self.start, end: self.end, kind: self.kind, anchor: self.anchor, area: self.area, lut: self.lut, params: self.params, view: self.view, blend: self.blend, row: self.row }
+    }
 }
 
 /// One effect.
@@ -134,10 +147,10 @@ fn fx(segs: Vec<Seg>) -> Fx {
     Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![] }
 }
 
-/// Effects packet (0x17 v5: view byte per segment and texture).
+/// Effects packet (0x17 v6: view, blend and row per segment and texture).
 fn effects(list: &[Fx]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(5).u16(list.len() as u16);
+    w.u8(6).u16(list.len() as u16);
     for (i, e) in list.iter().enumerate() {
         w.u32(0xabc0 + i as u32).u8(e.types.len() as u8);
         for &t in &e.types { w.u8(t); }
@@ -148,7 +161,7 @@ fn effects(list: &[Fx]) -> Vec<u8> {
         }
         w.u16(e.segs.len() as u16);
         for s in &e.segs {
-            w.f32(s.start).f32(s.end).u8(s.view).u8(s.kind).u8(s.front).f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(s.radius).f32(s.width);
+            w.f32(s.start).f32(s.end).u8(s.view).u8(s.blend).u16(s.row).u8(s.kind).u8(s.front).f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(s.radius).f32(s.width);
             for v in s.env { w.f32(v); }
             w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u16(s.rank_count).u16((s.ranks.len() + s.head_ranks.len()) as u16);
             for &(f, r) in &s.ranks { w.u16(f).u16(0xFFFF).u16(r); }
@@ -156,7 +169,7 @@ fn effects(list: &[Fx]) -> Vec<u8> {
         }
         w.u16(e.texs.len() as u16);
         for t in &e.texs {
-            w.f32(t.start).f32(t.end).u8(t.view).u8(t.kind).u8(t.anchor);
+            w.f32(t.start).f32(t.end).u8(t.view).u8(t.blend).u16(t.row).u8(t.kind).u8(t.anchor);
             for v in t.area { w.f32(v); }
             for v in t.lut { w.f32(v); }
             for v in t.params { w.f32(v); }
@@ -224,6 +237,63 @@ fn overlapping_segments_add_and_clamp() {
     let weak = Seg { strength: 0.3, ..travel() };
     let mut sum = one(0.0, fx(vec![weak.clone(), weak]));
     assert!(close(at(&mut sum, 1.0, 0), 120.0)); // 0.3 + 0.3
+}
+
+// ── Element blend (ABI 9) ────────────────────────
+
+/// Pattern segment lighting only fixture 0 (rank 0 of 2), always on.
+fn mask_fixture0(row: u16, blend: u8) -> Seg {
+    Seg { kind: 3, env: [0.0, 1.0, 0.0, 0.0], rank_count: 1, ranks: vec![(0, 0)], row, blend, ..travel() }
+}
+
+#[test]
+fn multiply_segment_masks_the_rows_below() {
+    // Full-strength band in row 1 (bottom) lights both fixtures at beat 1
+    // (s = 2x → x 0 and 0.2 inside the front); the pattern on top masks it.
+    let band = Seg { env: [0.0, 1.0, 0.0, 0.0], row: 1, ..travel() };
+    let mut e = dimmers(&[0.0, 0.2]);
+    assert_eq!(e.dispatch_bin(0x17, &effects(&[fx(vec![mask_fixture0(0, 1), band.clone()])])), 1);
+    assert_eq!(at(&mut e, 1.0, 0), 200.0); // inside the mask
+    assert_eq!(at(&mut e, 1.0, 1), 0.0); // fixture 1 has no rank: masked out
+    // Same elements with Add: both lit.
+    let mut add = dimmers(&[0.0, 0.2]);
+    add.dispatch_bin(0x17, &effects(&[fx(vec![mask_fixture0(0, 0), band])]));
+    assert_eq!(at(&mut add, 1.0, 1), 200.0);
+}
+
+#[test]
+fn intersect_masks_whatever_its_row() {
+    // The mask lies in the lower row and still masks the band above it.
+    let band = Seg { env: [0.0, 1.0, 0.0, 0.0], row: 0, ..travel() };
+    let mut e = dimmers(&[0.0, 0.2]);
+    e.dispatch_bin(0x17, &effects(&[fx(vec![band, mask_fixture0(1, 1)])]));
+    assert_eq!(at(&mut e, 1.0, 0), 200.0);
+    assert_eq!(at(&mut e, 1.0, 1), 0.0);
+}
+
+#[test]
+fn lone_intersect_shows_itself_lone_subtract_is_dark() {
+    let mut i = dimmers(&[0.0, 0.2]);
+    i.dispatch_bin(0x17, &effects(&[fx(vec![mask_fixture0(0, 1)])]));
+    assert_eq!(at(&mut i, 1.0, 0), 200.0);
+    assert_eq!(at(&mut i, 1.0, 1), 0.0);
+    let mut s = dimmers(&[0.0]);
+    s.dispatch_bin(0x17, &effects(&[fx(vec![mask_fixture0(0, 2)])]));
+    assert_eq!(at(&mut s, 1.0, 0), 0.0);
+}
+
+#[test]
+fn subtract_cuts_and_override_replaces() {
+    let band = Seg { env: [0.0, 1.0, 0.0, 0.0], row: 1, ..travel() };
+    let mut cut = dimmers(&[0.0, 0.2]);
+    cut.dispatch_bin(0x17, &effects(&[fx(vec![mask_fixture0(0, 2), band.clone()])]));
+    assert_eq!(at(&mut cut, 1.0, 0), 0.0); // cut out
+    assert_eq!(at(&mut cut, 1.0, 1), 200.0); // untouched
+    let weak = Seg { strength: 0.25, ..mask_fixture0(0, 5) };
+    let mut over = dimmers(&[0.0, 0.2]);
+    over.dispatch_bin(0x17, &effects(&[fx(vec![weak, band])]));
+    assert!(close(at(&mut over, 1.0, 0), 50.0)); // replaced by 0.25
+    assert_eq!(at(&mut over, 1.0, 1), 0.0); // replaced by 0 (no rank)
 }
 
 #[test]
@@ -382,7 +452,7 @@ fn strength_lut_interpolates() {
 
 #[test]
 fn texture_strength_curve_scales_the_noise() {
-    let tex = Tex { start: 0.0, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: ramp(), params: noise_params(), view: 0 };
+    let tex = Tex { start: 0.0, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: ramp(), params: noise_params(), view: 0, blend: 1, row: 0 };
     let mut e = one(0.0, Fx { texs: vec![tex], ..fx(vec![]) });
     // Beat 0: k = 0 → unchanged.
     assert_eq!(at(&mut e, 0.0, 0), 200.0);
@@ -395,8 +465,28 @@ fn texture_strength_curve_scales_the_noise() {
 }
 
 #[test]
+fn texture_blend_composites_gains_bottom_to_top() {
+    // Black strobe (n = 0, gain 0) in row 1 and a constant noise-free
+    // texture in row 0: Override with full gain restores the light, Max too,
+    // Multiply (default) keeps it dark.
+    let black = Tex { start: 0.0, end: 1.0, kind: 2, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], view: 0, blend: 1, row: 1 };
+    // Zero-strength curve on top: gain 1 but strength 0 = transparent.
+    let full = |blend: u8| Tex { lut: [0.0; STRENGTH_LUT_SIZE], row: 0, blend, ..black.clone_tex() };
+    for (blend, want) in [(1u8, 0.0f32), (3, 0.0), (5, 0.0)] {
+        let mut e = one(0.0, Fx { texs: vec![black.clone_tex(), full(blend)], ..fx(vec![]) });
+        assert_eq!(at(&mut e, 1.0, 0), want, "blend {blend}");
+    }
+    // A full-gain texture (strobe always on) overriding the black one.
+    let on = |blend: u8| Tex { params: [0.25, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], row: 0, blend, ..black.clone_tex() };
+    for (blend, want) in [(1u8, 0.0f32), (3, 200.0), (5, 200.0), (4, 0.0)] {
+        let mut e = one(0.0, Fx { texs: vec![black.clone_tex(), on(blend)], ..fx(vec![]) });
+        assert_eq!(at(&mut e, 1.0, 0), want, "blend {blend}");
+    }
+}
+
+#[test]
 fn texture_outside_its_window_does_nothing() {
-    let tex = Tex { start: 0.5, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: noise_params(), view: 0 };
+    let tex = Tex { start: 0.5, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: noise_params(), view: 0, blend: 1, row: 0 };
     let mut e = one(0.0, Fx { texs: vec![tex], ..fx(vec![]) });
     assert_eq!(at(&mut e, 1.0, 0), 200.0);
 }
@@ -509,14 +599,15 @@ fn bad_effect_packets_are_rejected() {
     let mut e = dimmers(&[0.0]);
     assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), -1); // old version 3 (no view byte)
     assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), -1); // old version 4 (view byte per effect)
-    assert_eq!(e.dispatch_bin(0x17, &[6, 0, 0]), -1); // unknown version
+    assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), -1); // old version 5 (no blend / row)
+    assert_eq!(e.dispatch_bin(0x17, &[7, 0, 0]), -1); // unknown version
     let mut good = effects(&[fx(vec![travel()])]);
     good.push(0); // trailing byte
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
     good.pop();
     good.pop(); // truncated
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
-    assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), 0); // empty list
+    assert_eq!(e.dispatch_bin(0x17, &[6, 0, 0]), 0); // empty list
 }
 
 // ── Phase 5 ──────────────────────────────────────

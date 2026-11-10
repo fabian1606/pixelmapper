@@ -13,6 +13,8 @@ import { patternRanks } from '~/utils/effects/pattern';
 import type { PatternFixture, PatternGroup } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
 import { VIEW_FACE_ID, viewFaceOrDefault } from '~/utils/views/view-faces';
+import { ELEMENT_BLEND_ID, elementBlend } from '~/utils/effects/element-blend';
+import { rowOf } from '~/utils/effects/element-rows';
 import type { ViewFace } from '~/utils/views/view-faces';
 
 // ── Packet type constants ─────────────────────────────────────────────────────
@@ -325,29 +327,30 @@ export function buildModifiersBin(
   return { packet: w.toPacket(TYPE_MODIFIERS_BIN), plugins };
 }
 
-// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 5) ─────────────────────────
+// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 6) ─────────────────────────
 // Motion and texture layers of the effect editor (plan §3.2). Payload (see
 // rs-engine/core/src/bin_protocol.rs `parse_effects_bin`):
-//   u8 version(5); u16 count; per effect:
+//   u8 version(6); u16 count; per effect:
 //   u32 key (FNV-1a of the id); u8 nTypes; u8[] channel types (category);
 //   u16 maskBytes; u8[] mask (bit i = fixture at layout index i);
 //   timing motion; timing texture   (timing = speed; u8 playback; f32 cycle)
 //   u16 nSegments; per segment:
 //     f32 start, end; u8 view (VIEW_FACE_ID, missing = top; origin, target and
-//     ranks are in that face's canvas coordinates); u8 kind; u8 front; f32 originX, originY, targetX, targetY, radius, width;
+//     ranks are in that face's canvas coordinates); u8 blend (ELEMENT_BLEND_ID);
+//     u16 row (timeline row, 0 = top; the engine composites bottom → top); u8 kind; u8 front; f32 originX, originY, targetX, targetY, radius, width;
 //     f32 attack, hold, release, gap; u16 repeat; u8 easing; f32 strength;
 //     u8 patternOrder; u8 patternFold; u16 rankCount; u16 rankEntries;
 //     { u16 fixtureIndex; u16 head; u16 rank }   (resolved + folded in effects/pattern.ts;
 //     head = beam index, ALL_HEADS 0xFFFF = the whole fixture)
 //   u16 nTextures; per texture:
 //     f32 start, end; u8 view (VIEW_FACE_ID, missing = top; area and front
-//     anchor in that face); u8 kind; u8 anchor; f32 areaX, areaY, areaW, areaH;
+//     anchor in that face); u8 blend; u16 row; u8 kind; u8 anchor; f32 areaX, areaY, areaW, areaH;
 //     f32[32] strength LUT; f32[8] params
-// Size: 47 bytes per effect + types + mask, 64 per segment (+ 6 per rank),
-// 187 per texture.
+// Size: 47 bytes per effect + types + mask, 67 per segment (+ 6 per rank),
+// 190 per texture.
 
 /** Version byte of the effects packet. */
-export const EFFECTS_BIN_VERSION = 5;
+export const EFFECTS_BIN_VERSION = 6;
 /** Entries of a texture's strength LUT (sampled at i / 31). */
 export const STRENGTH_LUT_SIZE = 32;
 /** Param slots per texture. */
@@ -507,6 +510,9 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
       // v5: view face this segment computes in (per element).
       const face = viewFaceOrDefault(s.view);
       w.u8(VIEW_FACE_ID[face]);
+      // v6: blend against the rows below and the timeline row (stacking order).
+      w.u8(ELEMENT_BLEND_ID[elementBlend('motion', s)]);
+      w.u16(Math.min(0xffff, rowOf(s)));
       w.u8(MOTION_KIND_ID[s.kind] ?? 0);
       const front = effectiveFront(s);
       w.u8(FRONT_ID[front] ?? 0);
@@ -546,6 +552,9 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
       w.f32(t.end);
       // v5: view face this texture computes in (per element).
       w.u8(VIEW_FACE_ID[viewFaceOrDefault(t.view)]);
+      // v6: blend against the rows below and the timeline row (stacking order).
+      w.u8(ELEMENT_BLEND_ID[elementBlend('texture', t)]);
+      w.u16(Math.min(0xffff, rowOf(t)));
       w.u8(TEXTURE_KIND_ID[t.kind] ?? 0);
       w.u8(ANCHOR_ID[t.anchor] ?? 0);
       // Area of the `space` anchor (zeros without one).

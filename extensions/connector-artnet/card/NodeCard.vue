@@ -15,7 +15,7 @@
  * by all blocks. A click on a device row opens the device dialog.
  */
 import { computed, ref } from 'vue';
-import type { RdmUid } from '../bridge/protocol-model';
+import type { PortRef, RdmUid } from '../bridge/protocol-model';
 import { samePort } from '../bridge/protocol-model';
 import { getDeviceRuntime, type DeviceRuntime } from '../devices/device-runtime';
 import { useDeviceActions } from '../devices/use-device-actions';
@@ -27,9 +27,10 @@ import { failsafePorts, sharedFailsafe } from '../node-config/port-rules';
 import { useNodeChangeSignal } from '../node-config/use-node-change-signal';
 import { provideNodeDescription, useNodeContext } from '../node-config/use-node-context';
 import { usePortEnabled } from '../node-config/use-port-enabled';
-import type { ArtNetNodeConnector } from '../node/node-connector';
+import { ArtNetNodeConnector } from '../node/node-connector';
 import { RDM_SETTINGS_REREAD_MS } from '../rdm/parameter-form/use-rdm-parameter-form';
 import DeviceDialog from '../components/DeviceDialog.vue';
+import AssignDevicesDialog from '../components/assign/AssignDevicesDialog.vue';
 import FirmwareUpdateDialog from '../firmware/FirmwareUpdateDialog.vue';
 import NodeAdvancedSection from '../node-config/NodeAdvancedSection.vue';
 import NodeDeviceSection from '../node-config/NodeDeviceSection.vue';
@@ -39,6 +40,7 @@ import FailsafeGroup from './FailsafeGroup.vue';
 import InfoTip from './InfoTip.vue';
 import NodeCardHeader from './NodeCardHeader.vue';
 import NodePortBlock from './NodePortBlock.vue';
+import NodeReconnectIp from './NodeReconnectIp.vue';
 import { PORTS_OPEN_BY_DEFAULT_MAX, provideCardCollapse } from './use-card-collapse';
 import { useNodeIdentify } from './use-node-identify';
 import { usePortEntries, type PortEntry } from './use-port-entries';
@@ -107,6 +109,8 @@ function setUniverse(index: number, universe: number) {
 
 /** Device whose dialog is open. */
 const openUid = ref<RdmUid | null>(null);
+/** Port whose Assign Devices dialog is open, with the device to select first. */
+const assigning = ref<{ port: PortRef; uid: RdmUid | null } | null>(null);
 
 // ── Failsafe ───────────────────────────────────
 
@@ -135,6 +139,11 @@ function follow(target: { nodeId: string; ip: string }) {
   emit('change', { nodeId: target.nodeId, ip: target.ip });
 }
 
+/** The node is offline: poll it at the IP the user entered (other subnet, behind a router). */
+function reconnect(ip: string) {
+  emit('change', ArtNetNodeConnector.reconnectPatch(ip));
+}
+
 /** Classes of the toolbar buttons. */
 const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disabled:opacity-50';
 </script>
@@ -143,6 +152,7 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disab
   <div class="flex flex-col gap-2" data-node-card>
     <NodeCardHeader :connector="connector" :identify="nodeId ? identify : null" :online="online" />
     <p v-if="!connected" class="text-[11px] text-muted-foreground">Connect the Art-Net bridge to configure the node.</p>
+    <NodeReconnectIp v-else-if="!node && nodeId" :ip="connector.ip.value" @reconnect="reconnect" />
 
     <FailsafeGroup v-if="showFailsafe && node" :node="node" :backend="backend" :online="online" :custom="failsafeCustom" @update:custom="failsafeChoice = $event" />
 
@@ -207,6 +217,7 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disab
         :default-open="portsOpen"
         @universe="setUniverse(e.outputIndex, $event)"
         @open="openUid = $event"
+        @assign="assigning = { port: e.port, uid: $event }"
       />
     </section>
 
@@ -223,6 +234,15 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disab
     </div>
 
     <FirmwareUpdateDialog v-if="nodeId && rdmSupported" v-model:open="firmwareOpen" :node-id="nodeId" :backend="backend" :manager="manager" :read-tube="readTube" />
+    <AssignDevicesDialog
+      v-if="assigning && nodeId && runtime"
+      :runtime="runtime"
+      :node-id="nodeId"
+      :port="assigning.port"
+      :initial-uid="assigning.uid"
+      @close="assigning = null"
+      @saved="(changes, outcomes) => actions.finishAssignment(changes, outcomes)"
+    />
     <DeviceDialog
       v-if="openUid"
       :open="!!openUid"

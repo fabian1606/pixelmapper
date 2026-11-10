@@ -2,8 +2,10 @@
 //
 // The texture layer of an effect (effect-editor plan §3.3, step 4): every
 // active texture (window on the texture progress) scales the value by
-// `1 − k × (1 − n)`, with `n` the texture value 0–1 and `k` the strength
-// curve at the texture's local progress. Several textures multiply.
+// `1 − k × (1 − n)` (its gain), with `n` the texture value 0–1 and `k` the
+// strength curve at the texture's local progress. Several textures
+// composite their gains bottom → top with their blend modes, starting from
+// 1 (`blend.rs`); with only `Multiply` they multiply.
 //
 // Noise is a native port of `plugins/noise/modifier.ts` (params frequency,
 // variation, coherence, sync, hardness; the plugin's range is replaced by
@@ -21,6 +23,7 @@
 //     motion mask of the sample, space × the area weight (1 inside the
 //     rectangle, smooth to 0 over a soft edge of 15 % of its smaller side).
 
+use crate::blend::ElementBlend;
 use crate::motion::smoothstep;
 use crate::timing::window;
 use crate::view::ViewFace;
@@ -124,6 +127,11 @@ pub struct Texture {
     /// View face the texture computes in: its area and the sample position
     /// of noise / the space anchor are in this face's canvas coordinates.
     pub view: ViewFace,
+    /// How the texture's gain combines with the textures in the rows below it.
+    pub blend: ElementBlend,
+    /// Timeline row (0 = top). `parse_effects_bin` sorts the textures
+    /// bottom → top (highest row first), the order they composite in.
+    pub row: u16,
     pub kind: TextureKind,
     pub anchor: Anchor,
     /// Area of the `space` anchor: center x, y and size w, h (world units).
@@ -232,7 +240,12 @@ pub fn lut(table: &[f32; STRENGTH_LUT_SIZE], t: f32) -> f32 {
 
 /// Applies one texture: `v × (1 − k × (1 − n))`.
 pub fn apply(v: f32, k: f32, n: f32) -> f32 {
-    v * (1.0 - k.clamp(0.0, 1.0) * (1.0 - n.clamp(0.0, 1.0)))
+    v * gain(k, n)
+}
+
+/// Gain of one texture: `1 − k × (1 − n)` (1 = no change).
+pub fn gain(k: f32, n: f32) -> f32 {
+    1.0 - k.clamp(0.0, 1.0) * (1.0 - n.clamp(0.0, 1.0))
 }
 
 // ── Noise ────────────────────────────────────────

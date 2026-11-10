@@ -9,14 +9,17 @@
  * - Sparkle: SPARKLE (Density, Decay) → STRENGTH → More (Anchor);
  * - Strobe: STROBE (Rate in beats, Hz in time mode; Flash) → STRENGTH →
  *   More (Scatter, Anchor).
- * More opens by itself when a value inside differs from its default.
+ * STRENGTH also holds Blend when another texture runs at the same time in
+ * another timeline row. More opens by itself when a value inside differs from its
+ * default.
  */
 import { computed } from 'vue';
 import { Waves } from 'lucide-vue-next';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import Replaceable from '~/components/extension-host/Replaceable.vue';
 import { areaOverFixtures, setTextureAnchor, updateTexture } from '~/utils/effects/effect-edits';
-import type { CurvePoint, Playback, TextureAnchor } from '~/utils/effects/types';
+import { ELEMENT_BLEND_OPTIONS, elementBlend, overlapsOtherRow } from '~/utils/effects/element-blend';
+import type { CurvePoint, ElementBlend, Playback, TextureAnchor } from '~/utils/effects/types';
 import type { SpeedConfig } from '~/utils/engine/types';
 import LayerTimingRow from './LayerTimingRow.vue';
 import ElementChips from './ElementChips.vue';
@@ -113,6 +116,15 @@ function setAnchor(anchor: TextureAnchor) {
   const face = boundFace(t);
   const area = areaOverFixtures(active.fixtures.value.map(f => fixtureFacePoint(f, face)));
   active.update(e => setTextureAnchor(e, t.id, anchor, area), 'Change Anchor');
+}
+
+/** Blend shows while another texture runs at the same time in another row. */
+const showBlend = computed(() => !!current.value && overlapsOtherRow(items.value, current.value));
+
+/** Blend against the rows below: one undo step. */
+function setBlend(blend: ElementBlend) {
+  const t = current.value;
+  if (t) active.update(e => updateTexture(e, t.id, { blend }), 'Change Blend');
 }
 
 /** Strength curve drag preview. */
@@ -218,6 +230,14 @@ function updateCurve(strengthCurve: CurvePoint[]) {
             @commit="active.commitPreview('Change Strength Curve')"
             @cancel="active.cancelPreview()"
             @update="updateCurve"
+          />
+          <PanelSelectRow
+            v-if="showBlend"
+            label="Blend"
+            :model-value="elementBlend('texture', current)"
+            :options="[...ELEMENT_BLEND_OPTIONS.texture]"
+            @update="v => setBlend(v as ElementBlend)"
+            @dropdown-open-change="v => emit('dropdown-open-change', v)"
           />
         </PanelGroup>
 

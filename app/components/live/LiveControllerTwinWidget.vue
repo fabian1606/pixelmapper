@@ -877,6 +877,7 @@ function wireSlider(ctrl: ControllerControl, group: SVGGElement) {
 
 // ── Reactive sync into the SVG ─────────────────────────────────────────────
 watch(pressedControls, () => {
+  const __t = performance.now(); // [DEBUG-midi]
   for (const id of rigs.keys()) {
     const rig = rigs.get(id);
     if (rig?.kind === 'button') {
@@ -885,6 +886,7 @@ watch(pressedControls, () => {
     }
   }
   kickAnimation();
+  dbgAdd('w:pressed', performance.now() - __t); // [DEBUG-midi]
 }, { deep: true });
 
 // Fader positions, the speed multiplier (speed faders) and fader mappings all move knobs / readouts.
@@ -921,6 +923,7 @@ watch(
     () => props.editMode,
   ],
   () => {
+    const __t = performance.now(); // [DEBUG-midi]
     for (const id of rigs.keys()) {
       const rig = rigs.get(id);
       if (rig?.kind !== 'button') continue;
@@ -929,6 +932,7 @@ watch(
       applyFlashIcon(id);
       sendLedFeedback(id);
     }
+    dbgAdd('w:sections', performance.now() - __t); // [DEBUG-midi]
   },
   { deep: true },
 );
@@ -940,12 +944,14 @@ watch(
     .map(c => `${isButtonActive(padKey(c.id), getChild(c.id)?.actions)}:${hasPendingLongPress(padKey(c.id))}`)
     .join(','),
   () => {
+    const __t = performance.now(); // [DEBUG-midi]
     for (const id of rigs.keys()) {
       if (rigs.get(id)?.kind !== 'button') continue;
       applyButtonFill(id);
       sendLedFeedback(id);
     }
     kickAnimation();
+    dbgAdd('w:runtime', performance.now() - __t); // [DEBUG-midi]
   },
 );
 
@@ -988,6 +994,12 @@ function attachDriver() {
   const driver = controllerStore.getBindingFor(props.widget.controllerInstanceId ?? '');
   if (!driver) return;
   offDriverInput = driver.onInput((ev: ControlInputEvent) => {
+    // [DEBUG-midi] temporary: time until the next macrotask (sync + Vue flush).
+    if (ev.type === 'press') {
+      const dbg = (globalThis as any).__pmMidi;
+      const t0 = performance.now();
+      if (dbg) { dbg.w = {}; setTimeout(() => { dbg.flushMs = Math.round(performance.now() - t0); }, 0); }
+    }
     if (ev.type === 'press') {
       setPressed(ev.controlId, true);
       padPress(ev.controlId);
@@ -1013,6 +1025,19 @@ function detachDriver() {
 }
 
 function sendLedFeedback(controlId: string, _active?: boolean) {
+  // [DEBUG-midi] temporary
+  const t0 = performance.now();
+  try { sendLedFeedbackInner(controlId); }
+  finally { dbgAdd('led', performance.now() - t0); }
+}
+/** [DEBUG-midi] temporary accumulator per label. */
+function dbgAdd(label: string, ms: number) {
+  const w = (globalThis as any).__pmMidi?.w;
+  if (!w) return;
+  const e = (w[label] ??= { n: 0, ms: 0 });
+  e.n++; e.ms += ms;
+}
+function sendLedFeedbackInner(controlId: string) {
   const instanceId = props.widget.controllerInstanceId;
   const driver = instanceId ? controllerStore.getBindingFor(instanceId) : null;
   if (!driver) return;

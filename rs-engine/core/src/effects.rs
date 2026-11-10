@@ -15,12 +15,14 @@
 // onto its own face (`view.rs`); `top` reads the world x/y as before (an
 // all-top effect is bit-identical to the engine before view faces), other
 // faces read the engine's `ViewCache`. Segments in different faces still
-// add up into one mask.
+// blend into one mask. Element blend modes (ABI 9, `blend.rs`): segments
+// and textures arrive sorted bottom → top by timeline row; motion composites
+// from 0, texture gains from 1, and the mask is scaled by the texture result.
 
 use std::collections::HashMap;
 
 use crate::motion::{mask, Segment};
-use crate::texture::{apply, Texture};
+use crate::texture::{gain, Texture};
 use crate::timing::layer_progress;
 use crate::types::{Playback, RenderTarget, SpeedConfig, SpeedMode};
 use crate::view::{face_bit, FacePoints, ViewCache, ViewFace, VIEW_FACE_COUNT};
@@ -138,16 +140,19 @@ pub fn render_effects(effects: &[EffectDef], frame: &EffectsFrame, buf: &mut [f3
             let mut factor = m;
             if factor > 0.0 {
                 let hash = frame.fixture_hashes.get(t.group_index).copied().unwrap_or(0);
+                // Texture stack bottom → top, starting at 1 (no change).
+                let mut stack = 1.0f32;
                 for &(tex, k) in &active {
                     // The texture's own face (area, noise position).
                     let (x, y) = points.get(tex.view);
                     let k = k * tex.anchor_weight(x, y, m);
                     if k <= 0.0 {
-                        continue;
+                        continue; // no strength here: transparent
                     }
                     let n = tex.value(seed_of(hash, t.head_index, tex.key), x, y, frame.beat_time, frame.time_ms, time_mode);
-                    factor = apply(factor, k, n);
+                    stack = tex.blend.apply(stack, gain(k, n));
                 }
+                factor = m * stack;
             }
             scale_channel(buf, t, factor);
         }
