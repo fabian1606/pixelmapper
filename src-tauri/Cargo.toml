@@ -25,16 +25,23 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Built-in Art-Net 4 / RDM bridge (`src/artnet.rs`): the bridge core of `pmnet-bridge serve`, without its
 # WebSocket server (pixelmapper-hardware repo, AGPL-3.0).
 pmnet-bridge = { git = "https://github.com/fabian1606/pixelmapper-hardware", rev = "8bb49ddc9b2c579463dd37a79a1ed45bcf75ac57", default-features = false }
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
 # Native MIDI for the platform `MidiApi` (midi.rs); WKWebView has no Web MIDI.
 midir = "0.10"
 # Native serial ports for the platform `SerialApi` (serial.rs); WKWebView has no Web Serial.
 serialport = "4"
 # JSON notices on the serial channel (already a dependency of tauri).
 serde_json = "1"
+# Native engine host (ADR 0005 P5, `src/engine/`): the same engine as the web worker, with the wasmtime plugin runtime.
+rs-engine-core = { path = "../rs-engine/core", default-features = false, features = ["native-runtime"] }
+
+# App Nap opt-out while output sinks run (`src/engine/activity.rs`, ADR 0005 D6).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject"] }
 
 [dev-dependencies]
 # Node simulator (`pmnet sim`) for the built-in bridge's test against the real backend; same rev as pmnet-bridge.
 pixelmapper-net = { git = "https://github.com/fabian1606/pixelmapper-hardware", rev = "8bb49ddc9b2c579463dd37a79a1ed45bcf75ac57" }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
+tokio = { version = "1", features = ["sync", "macros", "rt", "rt-multi-thread", "time"] }

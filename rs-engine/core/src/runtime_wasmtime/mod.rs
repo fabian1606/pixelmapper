@@ -189,6 +189,31 @@ impl WasmtimeRuntime {
         r
     }
 
+    /// Like [`load`](Self::load), but compiles without holding the runtime
+    /// lock, so a host can compile on another thread while the engine keeps
+    /// rendering (a native host's render thread never waits for cranelift).
+    /// Idempotent per hash; a failure is returned and emitted like `load`.
+    pub fn compile(&self, hash: &str, wasm: &[u8]) -> Result<(), RuntimeError> {
+        let engine = {
+            let inner = self.lock();
+            if inner.modules.contains_key(hash) {
+                return Ok(());
+            }
+            inner.engine.clone()
+        };
+        match Module::new(&engine, wasm) {
+            Ok(m) => {
+                self.lock().modules.entry(hash.to_string()).or_insert(m);
+                Ok(())
+            }
+            Err(e) => {
+                let message = format!("compile failed: {e}");
+                self.emit(vec![RuntimeEvent::PluginError { instance: None, hash: hash.to_string(), message: message.clone(), reason: TrapReason::Trap }]);
+                Err(RuntimeError::Trap(message))
+            }
+        }
+    }
+
     /// Drops a module and every instance running it.
     pub fn unload(&self, hash: &str) {
         let mut inner = self.lock();

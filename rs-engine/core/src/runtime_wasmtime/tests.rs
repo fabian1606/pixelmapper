@@ -377,6 +377,22 @@ fn compile_cache_is_keyed_by_hash() {
 }
 
 #[test]
+fn compile_outside_the_lock_fills_the_same_cache() {
+    let (rt, events) = runtime(RuntimeConfig::default());
+    let wasm = plugin(RENDER_ADD, PREPARE_P0, "");
+    // Compiled on another thread while the handle stays usable.
+    let other = rt.clone();
+    let w = wasm.clone();
+    std::thread::spawn(move || other.compile("a", &w).unwrap()).join().unwrap();
+    assert!(rt.has("a"));
+    // A later sync finds it cached (nothing new compiled).
+    assert_eq!(rt.sync_plugins(&[PluginBlob { hash: "a".into(), wasm }]), 0);
+    assert!(rt.compile("bad", b"not wasm").is_err());
+    assert_eq!(only_error(&events).0, None);
+    assert!(!rt.has("bad"));
+}
+
+#[test]
 fn handle_stays_usable_after_boxing_into_the_engine() {
     use crate::engine::EffectEngine;
     let (rt, _) = runtime(RuntimeConfig::default());

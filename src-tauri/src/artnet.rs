@@ -160,8 +160,9 @@ pub struct ArtNetBridge {
 }
 
 impl ArtNetBridge {
-    /// The bridge, started on first call. Must be called inside the Tokio runtime (async commands are).
-    async fn bridge(&self) -> &Bridge<PixelmapperNetBackend> {
+    /// The bridge, started on first call. Must be called inside the Tokio runtime (async commands are). Also used
+    /// by the native engine's Art-Net sink (`engine::sinks`), which opens its own session on the same bridge.
+    pub(crate) async fn bridge(&self) -> &Bridge<PixelmapperNetBackend> {
         self.bridge
             .get_or_init(|| async {
                 // `serve`'s defaults: UDP 6454 on all interfaces, shared with other Art-Net programs.
