@@ -33,7 +33,7 @@ use super::command::EngineCommand;
 use super::core::{EngineCore, Frame};
 use super::events::{EngineEvent, FailureKind};
 use super::preview::{encode_preview, PreviewGate};
-use super::sinks::{ArtNetLink, Emit, SinkEnv, SinkSet};
+use super::sinks::{ArtNetLink, Emit, SerialResolver, SinkEnv, SinkSet};
 use super::timer::{FrameTimer, TimingReport, TimingStats, COMPUTATION_BUDGET, FRAME_PERIOD, SPIN_MARGIN};
 use super::ui::UiOutbox;
 
@@ -79,13 +79,15 @@ pub struct RunnerConfig {
     pub clock: Arc<dyn WallClock>,
     /// The in-process Art-Net bridge, if any.
     pub artnet: Option<Arc<dyn ArtNetLink>>,
+    /// Native serial ports for `serial-esp` sinks, if any.
+    pub serial: Option<Arc<dyn SerialResolver>>,
     /// Preview flow control.
     pub preview_gate: PreviewGate,
 }
 
 impl Default for RunnerConfig {
     fn default() -> Self {
-        Self { frame_period: FRAME_PERIOD, spin: SPIN_MARGIN, clock: Arc::new(SystemClock), artnet: None, preview_gate: PreviewGate::default() }
+        Self { frame_period: FRAME_PERIOD, spin: SPIN_MARGIN, clock: Arc::new(SystemClock), artnet: None, serial: None, preview_gate: PreviewGate::default() }
     }
 }
 
@@ -227,7 +229,7 @@ impl<R: Renderer> EngineThread<R> {
         let emit: Emit = Arc::new(move |e: EngineEvent| {
             ui.event(&e);
         });
-        let sinks = SinkSet::new(SinkEnv { artnet: config.artnet.clone(), emit });
+        let sinks = SinkSet::new(SinkEnv { artnet: config.artnet.clone(), serial: config.serial.clone(), emit });
         let gate = config.preview_gate.clone();
         Self { renderer, config, outbox, sinks, gate, activity: OutputActivity::default(), timing, subscribed: false, halted: false, consecutive_panics: 0, reported: HashSet::new(), events: Vec::new(), held: None }
     }
@@ -250,7 +252,7 @@ impl<R: Renderer> EngineThread<R> {
             self.flush_events();
         }
         // Dropping the sinks closes their sessions; the activity ends with them.
-        self.sinks = SinkSet::new(SinkEnv { artnet: None, emit: Arc::new(|_| {}) });
+        self.sinks = SinkSet::new(SinkEnv { artnet: None, serial: None, emit: Arc::new(|_| {}) });
         self.activity.set_active(false);
         self.flush_events();
     }

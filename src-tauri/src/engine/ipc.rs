@@ -20,10 +20,11 @@ use super::command::{self, finite, EngineCommand, EFFECTS_PACKET_TYPE};
 use super::preview::{PREVIEW_MAX_IN_FLIGHT, PREVIEW_MIN_INTERVAL};
 use super::runner::{EngineHandle, RunnerConfig};
 use super::sinks::artnet_link::BridgeLink;
-use super::sinks::{ArtNetLink, SinkAssignment};
+use super::sinks::{ArtNetLink, SerialResolver, SinkAssignment};
 use super::timer::{TimingReport, FRAME_PERIOD};
 use super::ui::UiChannel;
 use crate::artnet::ArtNetBridge;
+use crate::serial::{SerialPorts, SerialWriter};
 
 // ── State ────────────────────────────────────────────
 
@@ -43,7 +44,7 @@ impl NativeEngine {
     fn with_handle<T>(&self, app: &AppHandle, f: impl FnOnce(&EngineHandle) -> Result<T, String>) -> Result<T, String> {
         let mut guard = self.handle.lock().map_err(|e| e.to_string())?;
         if guard.is_none() {
-            let config = RunnerConfig { artnet: Some(artnet_link(app)), ..RunnerConfig::default() };
+            let config = RunnerConfig { artnet: Some(artnet_link(app)), serial: Some(Arc::new(AppSerialPorts(app.clone()))), ..RunnerConfig::default() };
             *guard = Some(EngineHandle::spawn(config)?);
         }
         guard.as_ref().map_or_else(|| Err("engine not running".into()), f)
@@ -85,6 +86,15 @@ fn artnet_link(app: &AppHandle) -> Arc<dyn ArtNetLink> {
             Box::pin(async move { app.state::<ArtNetBridge>().bridge().await.clone() })
         }),
     ))
+}
+
+/// The app's serial ports (`serial.rs` state) as the `serial-esp` sinks' token resolver.
+struct AppSerialPorts(AppHandle);
+
+impl SerialResolver for AppSerialPorts {
+    fn resolve(&self, token: &str) -> Result<SerialWriter, String> {
+        self.0.state::<SerialPorts>().resolve(token)
+    }
 }
 
 /// The webview channel as a [`UiChannel`].

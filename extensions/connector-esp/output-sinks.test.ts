@@ -96,6 +96,28 @@ describe('ESP serial DMX node sink', () => {
   });
 });
 
+describe('ESP serial port token', () => {
+  it('uses the platform connection token when there is one (desktop, ADR 0005 P6)', async () => {
+    let n = 0;
+    const serial: SerialApi = {
+      requestPort: async (): Promise<SerialPortHandle> => ({
+        open: async (_opts, ev) => {
+          setTimeout(() => ev.onData(new TextEncoder().encode('[boot] ok\n')), 0);
+          return { portToken: `native-serial:${++n}`, write: async () => {}, close: async () => {} };
+        },
+      }),
+    };
+    installSharedGlobals({ platform: { kind: 'tauri', serial, midi: null, artnetBridge: null } as Platform });
+    const c = EspSerialConnector.fromConfig('esp-2', { outputCount: 1, outputMapping: [1] });
+    await c.connect();
+    expect(c.outputSink()).toMatchObject({ portToken: 'native-serial:1' });
+    await c.disconnect();
+    await c.connect();
+    expect(c.outputSink()).toMatchObject({ portToken: 'native-serial:2' });
+    await c.disconnect();
+  });
+});
+
 describe('ESP-NOW bridge sink', () => {
   it('describes the fixture color channels with the heartbeat', async () => {
     installHost('[boot] bridge\n');

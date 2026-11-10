@@ -13,6 +13,13 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { SerialApi, SerialConnection, SerialEvents, SerialOpenOptions, SerialPortHandle } from '@pixelmapper/extension-api';
 
+/**
+ * Prefix of a native connection's `portToken` (mirror of `PORT_TOKEN_PREFIX`
+ * in `src-tauri/src/serial.rs`): the native `serial-esp` sink resolves
+ * `native-serial:<handle>` to the open port (ADR 0005 P6).
+ */
+export const NATIVE_PORT_TOKEN_PREFIX = 'native-serial:';
+
 /** A port as listed by `serial_list`. */
 export interface NativeSerialPort {
   /** OS path (`/dev/cu.usbserial-0001`, `COM3`); also the id for `serial_open`. */
@@ -88,6 +95,8 @@ async function openPort(port: NativeSerialPort, options: SerialOpenOptions, even
   let closing: Promise<void> | null = null;
 
   return {
+    // Resolved natively by `SerialPorts::writer_by_token` (`serial.rs`, `PORT_TOKEN_PREFIX`).
+    portToken: `${NATIVE_PORT_TOKEN_PREFIX}${handle}`,
     write(data) {
       // Writes queued before close() still go out; later ones reject right away.
       if (closed) return Promise.reject(toSerialError({ kind: 'closed', message: 'Serial port closed' }));
