@@ -4,8 +4,8 @@
  * Every capability not yet ported keeps its web implementation (or `null`
  * where WKWebView lacks it). Ported so far: the in-process Art-Net bridge
  * (`artnetBridge`), `http` and `resources` (ADR 0004 D19), `midi` and
- * `serial` (step 3; ports are chosen in the in-app `SerialPortPickerHost`).
- * Next: the native engine host (ADR 0005 P5).
+ * `serial` (step 3; ports are chosen in the in-app `SerialPortPickerHost`),
+ * and the native engine host (`createEngineHost`, ADR 0005 P5).
  */
 import type { Platform } from '@pixelmapper/extension-api';
 import { createWebPlatform } from '../web';
@@ -83,10 +83,10 @@ export function getAccountPolicy(): AccountPolicy {
 }
 
 /**
- * Engine host (ADR 0005 D4): still the web worker host; P5 replaces it with
- * the native engine in `src-tauri` behind the same `EngineHost` contract.
+ * Engine host (ADR 0005 D4, P5): the native engine in `src-tauri` behind the
+ * `EngineHost` contract; the WASM engine worker is never started here.
  */
-export { createWebEngineHost as createEngineHost } from '../web/engine';
+export { createTauriEngineHost as createEngineHost } from './engine';
 
 /** Native menu bar and file dialogs. */
 export { createTauriAppShell as getAppShell } from './app-shell';
