@@ -65,9 +65,11 @@ describe('Tauri serial', () => {
     expect(picker).toHaveBeenCalledOnce();
     expect(invoke).toHaveBeenCalledWith('serial_list');
 
-    await handle.open({ baudRate: 115200 }, recorder().events);
+    const conn = await handle.open({ baudRate: 115200 }, recorder().events);
     const [, args] = invoke.mock.calls.find(c => c[0] === 'serial_open')!;
     expect(args).toMatchObject({ id: ESP.id, baudRate: 115200 });
+    // The native sink's token for this connection (handle 7, ADR 0005 P6).
+    expect(conn.portToken).toBe('native-serial:7');
   });
 
   it('rejects with NotFoundError when the chooser is cancelled', async () => {

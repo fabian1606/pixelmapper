@@ -152,12 +152,22 @@ mod pty {
         writer.write_all(b"xyz").unwrap();
         assert_eq!(read_master(&mut master, 3), b"xyz");
 
+        // …and by the connection's port token (ADR 0005 P6); other tokens resolve to nothing.
+        let by_token = ports.writer_by_token(&port_token(handle)).unwrap();
+        by_token.write_all(b"tok").unwrap();
+        assert_eq!(read_master(&mut master, 3), b"tok");
+        assert!(ports.writer_by_token(&port_token(handle + 1)).is_none());
+        assert!(ports.writer_by_token(&format!("{handle}")).is_none());
+        assert!(ports.writer_by_token("esp-1#1").is_none());
+
         // Explicit close: no `Closed` event, handle gone, cloned writers fail.
         ports.close(handle).unwrap();
         assert_eq!(ports.open_count(), 0);
         assert!(!writer.is_open());
         assert_eq!(writer.write_all(b"late").unwrap_err().kind, SerialErrorKind::Closed);
         assert!(matches!(rx.recv_timeout(Duration::from_millis(200)), Err(_)));
+        // The token of a closed connection stays dead.
+        assert!(ports.writer_by_token(&port_token(handle)).is_none());
         ports.close(handle).unwrap();
     }
 

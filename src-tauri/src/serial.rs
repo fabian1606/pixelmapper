@@ -28,7 +28,9 @@
 //!
 //! ```ignore
 //! let ports = app.state::<SerialPorts>();
-//! // Port already opened by the connector (portToken = OS path):
+//! // Port already opened by the connector (portToken = `native-serial:<handle>`):
+//! let writer: SerialWriter = ports.writer_by_token("native-serial:3").ok_or(...)?;
+//! // …or by OS path, whoever opened it:
 //! let writer: SerialWriter = ports.writer_by_path("/dev/cu.usbserial-0001").ok_or(...)?;
 //! // …or opened by the sink itself (owner = a non-webview label, e.g. "engine"):
 //! let handle = ports.open("/dev/cu.usbserial-0001", 921_600, "engine", |event| { /* Data / Closed */ })?;
@@ -63,6 +65,17 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Size of the reader thread's buffer (one chunk at most).
 const READ_BUFFER: usize = 4096;
+
+/// Prefix of the `portToken` of a native connection (`native-serial:<handle>`).
+/// `app/platform/tauri/serial.ts` builds the same string from the handle
+/// `serial_open` returns and exposes it as `SerialConnection.portToken`.
+pub const PORT_TOKEN_PREFIX: &str = "native-serial:";
+
+/// The `portToken` of an open handle.
+#[allow(dead_code)] // used by tests and the TS mirror
+pub fn port_token(handle: u32) -> String {
+    format!("{PORT_TOKEN_PREFIX}{handle}")
+}
 
 // ── Types ────────────────────────────────────────────
 
@@ -301,6 +314,14 @@ impl SerialPorts {
     pub fn writer_by_path(&self, path: &str) -> Option<SerialWriter> {
         let table = self.table.lock().ok()?;
         table.values().find(|e| e.port.path == path).map(|e| SerialWriter { port: e.port.clone() })
+    }
+
+    /// Writer of the connection a `portToken` names (`native-serial:<handle>`).
+    /// Handles are never reused, so the token of a closed connection stays
+    /// unresolvable even after the same device is opened again.
+    pub fn writer_by_token(&self, token: &str) -> Option<SerialWriter> {
+        let handle = token.strip_prefix(PORT_TOKEN_PREFIX)?.parse::<u32>().ok()?;
+        self.writer(handle)
     }
 
     /// Writes the whole buffer to an open handle (blocking; the command uses `writer` + `spawn_blocking`).
