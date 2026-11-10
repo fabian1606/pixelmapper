@@ -29,10 +29,10 @@ Also holds the binary packet cache (`layoutPacket`, `channelsPacket`, `effectsPa
 
 ### connections-store.ts
 
-Registry of active connectors. Called by the render loop each frame:
+Registry of active connectors. The engine store's preview consumer feeds the legacy path once per preview (ADR 0005 D3), skipping connectors whose output sink the engine host runs (`OutputRouter.running()`):
 
-- **`sendFrame(dmxBuffer)`** — Calls `connector.sendFrame()` on all connected connectors (for DMX-output connectors)
-- **`notifyEngineState(state)`** — Calls `connector.onEngineState()` on all connected connectors (for parameter-based connectors like SerialConnector)
+- **`sendFrame(dmxBuffer, skip)`** — Calls `connector.sendFrame()` per mapped universe on connected connectors (DMX-output connectors)
+- **`notifyEngineState(state, skip)`** — Calls `connector.onEngineState()` on connected connectors (connectors without DMX outputs, e.g. the ESP-NOW bridge)
 
 ## Reactivity Strategy (Data-Oriented Design)
 

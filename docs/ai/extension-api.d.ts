@@ -325,6 +325,8 @@ declare module '@pixelmapper/extension-api' {
       outputMapping: ShallowRef<number[]>;
       /** Bumped when `outputSink()` may return something else (API 1.8, ADR 0005 D2). */
       sinkRevision: Ref<number>;
+      /** True while the engine host runs this instance's output sink (API 1.11, see `onSinkRunning`). */
+      sinkRunning: Ref<boolean>;
       constructor(id: string);
       /** Appends a log line (bounded). */
       protected pushLog(text: string): void;
@@ -339,17 +341,23 @@ declare module '@pixelmapper/extension-api' {
       abstract connect(): Promise<void>;
       abstract disconnect(): Promise<void>;
       /**
-       * One universe per active output per frame (outputCount > 0). MUST be
-       * non-blocking (fire-and-forget writes).
+       * Legacy path: one universe per active output per preview (outputCount
+       * > 0), only while no sink runs. MUST be non-blocking (fire-and-forget).
        */
       sendFrame(_dmxBuffer: Uint8Array, _universe?: number): void;
-      /** Every frame while connected, for connectors without DMX outputs. */
+      /** Legacy path: once per preview while connected, for connectors without DMX outputs. */
       onEngineState?(state: ConnectorEngineState): void;
       /**
        * Real-time output of this instance (see `Connector.outputSink`); the
        * default `null` keeps the legacy `sendFrame` / `onEngineState` path.
        */
       outputSink(): OutputSinkSpec | null;
+      /**
+       * The host started / stopped running this instance's sink (see
+       * `Connector.onSinkRunning`). Subclasses that keep legacy output state
+       * override it and call `super.onSinkRunning(running)`.
+       */
+      onSinkRunning(running: boolean): void;
       /** Tells the host to re-read `outputSink()` (call after every change of its inputs). */
       protected bumpSinkRevision(): void;
       /** True when the host may connect this instance on startup without a user gesture. */
@@ -384,7 +392,7 @@ declare module '@pixelmapper/extension-api' {
       ts: number;
       text: string;
   }
-  /** Rendered-output state passed to connectors every frame. */
+  /** Rendered-output state passed to legacy connectors once per preview. */
   export interface ConnectorEngineState {
       /** Current tempo. */
       bpm: number;
@@ -423,12 +431,12 @@ declare module '@pixelmapper/extension-api' {
       connect(): Promise<void>;
       disconnect(): Promise<void>;
       /**
-       * Called once per frame per active output; MUST be non-blocking. Legacy
-       * path for connectors without an output sink (ADR 0005 D2): not
-       * real-time, it runs on the UI thread.
+       * Called once per preview per active output; MUST be non-blocking. Legacy
+       * path for connectors without a running output sink (ADR 0005 D2): not
+       * real-time, it runs on the UI thread at preview rate.
        */
       sendFrame(dmxBuffer: Uint8Array, universe?: number): void;
-      /** Called every frame while connected (connectors without DMX outputs). */
+      /** Called once per preview while connected (legacy path, connectors without DMX outputs). */
       onEngineState?(state: ConnectorEngineState): void;
       /**
        * Real-time output of this instance (ADR 0005 D2, API 1.8), or `null` =
@@ -443,6 +451,16 @@ declare module '@pixelmapper/extension-api' {
        * (connection opened/closed, mapping, targets). Optional (API 1.8).
        */
       sinkRevision?: Ref<number>;
+      /**
+       * Called when the engine host starts (`true`) or stops (`false`) running
+       * this instance's output sink (API 1.11). While it runs, the host sends
+       * no `sendFrame` / `onEngineState`. On `true` a connector MUST release
+       * output state of its own legacy path that keeps sending on its own
+       * (e.g. Art-Net bridge routes, which the bridge refreshes every second),
+       * so the device never sees two sources; on `false` it resumes the legacy
+       * path. Optional.
+       */
+      onSinkRunning?(running: boolean): void;
       /** True when the host may connect on startup without a user gesture. */
       canAutoConnect(): boolean;
       /**
@@ -869,6 +887,7 @@ declare module '@pixelmapper/extension-api' {
 
 
 
+
   /** The implementation of the API composables, provided by the host. */
   export interface HostApi {
       /** Semver of the API the host implements. */
@@ -900,6 +919,11 @@ declare module '@pixelmapper/extension-api' {
       connectors: ConnectorSet;
       /** Key of the current user for per-user storage (API 1.4, `user.ts`). */
       getUserKey(): string;
+      /**
+       * WebSockets owned by the engine host (API 1.10, `output-sinks.ts`);
+       * absent on hosts that do not run sinks in a worker.
+       */
+      sinkSockets?: SinkSocketApi;
   }
   /** Shape of `globalThis.__PIXELMAPPER_SHARED__`. */
   export interface SharedGlobals {
@@ -1191,7 +1215,7 @@ declare module '@pixelmapper/extension-api' {
 
 
   /** Semver of this API package. Extensions declare a compatible range in `apiVersion`. */
-  export const API_VERSION = "1.8.0";
+  export const API_VERSION = "1.11.0";
   /** Everything an extension can contribute. All lists are optional. */
   export interface ExtensionContributions {
       slots?: SlotContribution[];
@@ -1358,7 +1382,7 @@ declare module '@pixelmapper/extension-api' {
 
   // ── packages/extension-api/src/output-sinks.ts ──────────────────
   /**
-   * Output sinks (ADR 0005 D2, API 1.8).
+   * Output sinks (ADR 0005 D2, API 1.8; sink sockets API 1.10).
    *
    * A connector that wants real-time output describes **where** its data goes
    * instead of receiving `sendFrame` calls: `Connector.outputSink()` returns a
@@ -1467,8 +1491,9 @@ declare module '@pixelmapper/extension-api' {
       encoding: 'esp-dmx';
       /**
        * Opaque token of the serial connection the connector opened; changes on
-       * every (re)open. The engine host resolves it to the port's writable side
-       * (web: transferred `WritableStream`, ADR 0005 D5 / O1).
+       * every (re)open. The desktop engine host resolves a `native-serial:`
+       * token to the native port (ADR 0005 P6); the web host runs no serial
+       * sinks (O1), so such connectors stay on the legacy path there.
        */
       portToken: string;
       /** Universe per mapped output, in output order. */
@@ -1524,6 +1549,65 @@ declare module '@pixelmapper/extension-api' {
   }
   /** Status events of running sinks; the host maps them onto the connector's `status` and `logs`. */
   export type OutputSinkEvent = SinkErrorEvent | SinkStatsEvent;
+  /**
+   * Callbacks of a sink socket. Called asynchronously, never from `open`.
+   */
+  export interface SinkSocketHandlers {
+      /** The socket is open; `send` may be used. */
+      onOpen(): void;
+      /** One message from the peer (text, or binary as bytes). */
+      onMessage(data: string | Uint8Array): void;
+      /**
+       * The socket is gone (also when it never opened, or the engine host
+       * restarted): the WebSocket close code, 1006 when there was none. Not
+       * called after `close()`.
+       */
+      onClose(code: number, reason: string): void;
+  }
+  /**
+   * Control side of a WebSocket that the engine host owns (ADR 0005 D5,
+   * web: the engine worker). The connector keeps its control traffic
+   * (handshake, commands, logs, version requests) and sends it through
+   * here; the host sends the per-frame data of every sink whose URL equals
+   * the socket's URL (`ArtNetSinkSpec.bridge.url`, `WsFramesSinkSpec.url`)
+   * into the same socket, so the peer sees one client and the message order
+   * of both stays the order of one socket.
+   */
+  export interface SinkSocket {
+      /** True between `onOpen` and the close. */
+      readonly isOpen: boolean;
+      /** Sends one message (control traffic; bytes are copied). May throw when the socket is gone. */
+      send(data: string | Uint8Array): void;
+      /**
+       * Whether sink frames may flow into this socket now. False after open;
+       * the connector sets it once its handshake is done (e.g. the Art-Net
+       * bridge `hello`). The host resets it when the socket closes.
+       */
+      setReady(ready: boolean): void;
+      /** Closes the socket. Idempotent; no handler runs afterwards. */
+      close(): void;
+  }
+  /** Host service behind `sinkSockets` (API 1.10). */
+  export interface SinkSocketApi {
+      /**
+       * Opens a WebSocket to `url` in the engine host. One socket per URL: a
+       * second `open` for the same URL closes the first. Returns null when the
+       * engine host does not own sockets (native desktop host, tests, older hosts):
+       * the connector then opens its WebSocket itself and stays on the legacy
+       * output path for that URL.
+       */
+      open(url: string, handlers: SinkSocketHandlers): SinkSocket | null;
+  }
+  /**
+   * Sockets owned by the engine host (API 1.10, ADR 0005 D5). Null-safe
+   * outside the app: `open` returns null without a host or on hosts before
+   * 1.10.
+   *
+   * @example
+   * const socket = sinkSockets.open(url, { onOpen, onMessage, onClose })
+   *   ?? openOwnWebSocket(url); // fallback: legacy path
+   */
+  export const sinkSockets: SinkSocketApi;
 
   // ── packages/extension-api/src/params.ts ────────────────────────
   /**
@@ -1941,6 +2025,13 @@ declare module '@pixelmapper/extension-api' {
   }
   /** An open serial connection. */
   export interface SerialConnection {
+      /**
+       * Token under which the engine host can write to this connection without
+       * JavaScript (`SerialEsp*SinkSpec.portToken`, ADR 0005 P6, API 1.9). Set by
+       * the desktop app (`native-serial:<handle>`, unique per open); absent on
+       * the web, where connectors fall back to their own token.
+       */
+      readonly portToken?: string;
       /** Writes bytes; rejects when the port is gone. */
       write(data: Uint8Array): Promise<void>;
       /** Closes the port. Idempotent. */

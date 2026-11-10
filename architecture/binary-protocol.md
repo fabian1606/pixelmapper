@@ -2,7 +2,7 @@
 
 ## Overview
 
-All configuration from the engine-store to the render engine uses one compact binary format. The TypeScript encoder (`app/utils/connectors/binary-encoder.ts`) is the single source of truth; the parsers live in `rs-engine/core/src/bin_protocol.rs`.
+All configuration from the engine-store to the render engine uses one compact binary format. The TypeScript encoder (`app/utils/connectors/binary-encoder.ts`) is the single source of truth; the parsers live in `rs-engine/core/src/bin_protocol.rs` and serve both engine hosts (ADR 0005 D4): the WASM engine in the web worker and the native engine in the desktop app (`engine_dispatch`, the payload as raw IPC body). Output to devices (Art-Net frame sets, ESP serial/WebSocket frames) uses other formats, see [engine.md](engine.md#output-sinks-adr-0005-d2-d5) and `extensions/connector-esp/protocol.ts`.
 
 > **Plugin-system change (plan P3):** `TYPE_FX_BIN` was replaced by `TYPE_MODIFIERS_BIN` (same id 0x16) and the layout packet moved to v2. The ESP32 firmware still parses the old formats, so on-device rendering is broken until plan P6.2 (the ESP becomes a pure output device per ADR 0001); DMX output streamed from the browser is unaffected.
 
@@ -19,14 +19,14 @@ Every packet is wrapped in a 5-byte header:
 - `len` — payload length as little-endian u16
 - `payload` — type-specific binary data
 
-The ESP32 strips the header via a state-machine parser (`processByte` in `main.cpp`), then passes only the raw payload to `engine_dispatch`. The WASM path calls `dispatch_bin` directly with `packet.subarray(5)` to skip the header.
+The ESP32 firmware strips the header via a state-machine parser (`processByte` in `main.cpp`). The engine hosts get the payload without the header: the worker calls `dispatch_bin`, the native host's `engine_dispatch` takes the packet type in a header.
 
 ## Packet Types
 
 | Constant | Value | Description |
 |----------|-------|-------------|
-| `TYPE_BPM` | `0x10` | Global BPM (f32 LE) |
-| `TYPE_TIMESYNC` | `0x13` | Clock alignment for ESP32 (f32 LE, elapsed ms) |
+| `TYPE_BPM` | `0x10` | Global BPM (f32 LE) — firmware only; the app sets the tempo with the host's `setBpm` |
+| `TYPE_TIMESYNC` | `0x13` | Clock alignment (f32 LE, elapsed ms) — firmware only, no longer sent by the app |
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
 | `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v3 since ABI 7) |
@@ -41,11 +41,10 @@ Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives 
 
 Packets are sent **only on change**, tracked via revision counters (and input identities for 0x18–0x1A) in `engine-store.ts`. Since ADR 0005 P1 a change is dispatched in a microtask of the same task (coalesced, one dispatch per packet type per task), not on the next animation frame (see [engine.md](engine.md#engine-storets--packets-and-dispatch)):
 
-- On first connect: all packets sent immediately
-- Subsequent frames: only the packet whose revision changed is sent
-- Timesync (ESP32 only): every 120 frames (~2 s at 60 fps)
+- On engine start (and on a worker respawn / native engine rebuild): all packets, replayed by the host
+- Afterwards: only the packet whose inputs changed
 
-This makes steady-state bandwidth negligible — typically just 9 bytes every 2 seconds.
+In steady state nothing is sent.
 
 ## Payload Formats
 
@@ -59,7 +58,7 @@ Total: 4 bytes payload.
 ```
 [elapsed_ms: f32 LE]
 ```
-ESP32-only. Used for clock alignment via exponential smoothing: `offset = offset * 0.85 + newOffset * 0.15`.
+Firmware only (not sent by the app). Used for clock alignment via exponential smoothing: `offset = offset * 0.85 + newOffset * 0.15`.
 
 ### TYPE_LAYOUT_BIN (0x14, v3)
 ```
