@@ -63,7 +63,8 @@ describe('WebSocket strip node', () => {
     f.startAddress = 11;
     store.sceneNodes.push(f);
 
-    const c = WsStripConnector.fromConfig('n', { url: 'ws://node/ws', fixtureSlots: [{ fixtureId: 'strip-1', pin: 7 }] });
+    // Direct mode: no host-owned sockets (legacy path).
+    const c = WsStripConnector.fromConfig('n', { url: 'ws://node/ws', fixtureSlots: [{ fixtureId: 'strip-1', pin: 7 }] }, () => null);
     await c.connect();
     await new Promise(r => setTimeout(r, 5));
     expect(c.status.value).toBe('connected');
