@@ -3,8 +3,8 @@
  *
  * Serial and MIDI where the browser supports them; Art-Net goes through
  * `pmnet-bridge serve` over WebSocket; no native HTTP and no bundled
- * resources. The Tauri platform starts from this one and replaces
- * capabilities with native implementations (ADR 0003 D4).
+ * resources. The Tauri platform (`../tauri`) is fully native and does not
+ * import this module (ADR 0003 D4).
  */
 import type { Platform } from '@pixelmapper/extension-api';
 import { createWebSerial } from './serial';

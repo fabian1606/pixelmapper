@@ -4,7 +4,7 @@
  * Reads the engine's tempo layers via `EffectEngine.clockAt()` (the last
  * frame's clock, extrapolated incl. the speed multiplier) and recomputes the
  * playhead at most once per animation frame. It never
- * runs its own clock and does not take over `engine.onFrame` (the engine
+ * runs its own clock and does not take over `engine.onPreview` (the engine
  * store owns that callback). Pauses while the document is hidden. All math
  * lives in `~/utils/effects/timeline-playhead.ts`.
  */

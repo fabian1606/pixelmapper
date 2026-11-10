@@ -1,5 +1,5 @@
 /**
- * Tauri platform (ADR 0003): web platform plus the built-in Art-Net bridge and native serial
+ * Tauri platform (ADR 0003): native Art-Net bridge, serial, MIDI, http and resources
  * (details in artnet-bridge.test.ts, serial.test.ts).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
