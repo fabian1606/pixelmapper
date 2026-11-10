@@ -235,7 +235,7 @@ export interface SinkSocketApi {
   /**
    * Opens a WebSocket to `url` in the engine host. One socket per URL: a
    * second `open` for the same URL closes the first. Returns null when the
-   * engine host does not own sockets (desktop app, tests, older hosts):
+   * engine host does not own sockets (native desktop host, tests, older hosts):
    * the connector then opens its WebSocket itself and stays on the legacy
    * output path for that URL.
    */

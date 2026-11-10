@@ -14,7 +14,7 @@
  * - `bufferedAmount` is 0: control messages are small, frame-set
  *   backpressure is handled in the worker.
  *
- * When the host owns no sockets (`sinkSockets.open` → null: desktop app,
+ * When the host owns no sockets (`sinkSockets.open` → null: native desktop host,
  * tests, older hosts) each attempt falls back to `fallback` (a plain
  * WebSocket), and DMX takes the legacy path through the backend.
  */

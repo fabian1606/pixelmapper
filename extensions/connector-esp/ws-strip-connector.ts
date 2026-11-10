@@ -10,7 +10,7 @@
  *   (`sinkSockets`, API 1.10). The connector sends the version request
  *   through it, marks it ready and describes its slots as a `ws-frames`
  *   sink (`outputSink`); the worker sends layout + pixel frames.
- * - **direct** (desktop app, no host): the connector's own WebSocket and
+ * - **direct** (native desktop host, no host): the connector's own WebSocket and
  *   the legacy `onEngineState` path.
  */
 import { ref } from 'vue';

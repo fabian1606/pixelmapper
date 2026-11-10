@@ -7,7 +7,7 @@
  *   packets (version request) through it and marks it ready; the host
  *   sends the pixel frames of the connector's `ws-frames` sink itself.
  * - **direct**: the host owns no sockets (`sinkSockets.open` → null:
- *   desktop app, tests without host). The connector opens its own
+ *   native desktop engine host, tests without host). The connector opens its own
  *   WebSocket and sends the frames from `onEngineState` (legacy path).
  *
  * Handlers run asynchronously and never after `close()`.

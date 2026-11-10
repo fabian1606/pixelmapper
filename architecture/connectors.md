@@ -5,12 +5,14 @@ All outputs and hardware controllers are **extensions** (ADR 0001 D17). The core
 ## Architecture
 
 ```
-engine worker ──frame──► engine-store.onLegacyFrame(dmx)                 every rendered frame (legacy path, ADR 0005 D3)
-                            ├── connectionsStore.sendFrame(dmx)          mapped universes → connector.sendFrame(universe, 512 B)
-                            └── connectionsStore.notifyEngineState(s)    { bpm, elapsedMs, beatTime, dmxBuffer } → connector.onEngineState
-connectors ──outputSink()──► OutputRouter ──setSinks──► engine host       real-time output sinks (ADR 0005 D2; collected in P2, run from P3)
+connectors ──outputSink()──► OutputRouter ──setSinks──► engine host       real-time output sinks (ADR 0005 D2): encoded + sent by the host every frame
+connectors ──sinkSockets.open()──► worker-owned WebSocket (web)           control traffic relayed; the sink's frames go into the same socket (D5)
                                  ▲
                                  └── sink.error / sink.stats ──► connector status, logs
+engine worker ──preview──► engine-store.onPreview(dmx)                   ≤ display rate, dropped while the main thread is busy (legacy path, D3)
+                            ├── connectionsStore.sendFrame(dmx, running)        mapped universes → connector.sendFrame(universe, 512 B)
+                            └── connectionsStore.notifyEngineState(s, running)  { bpm, elapsedMs, beatTime, dmxBuffer } → connector.onEngineState
+                                (connectors in OutputRouter.running() — sink run by the host — are skipped)
 ```
 
 | Piece | Where | Role |
@@ -83,7 +85,9 @@ type OutputSinkSpec =
 
 `portToken` identifies the serial connection the connector opened and is new on every reopen: `SerialConnection.portToken` when the platform provides one (desktop: `native-serial:<handle>`, API 1.9, resolved by the native engine's `serial-esp` sink, see [engine.md](engine.md#native-engine-host-desktop-adr-0005-p5)), else `<connector id>#<open count>`, which no web host resolves: on the web `serial-esp` stays on the legacy path (ADR 0005 O1: a transferred `port.writable` still writes on the main thread). In the desktop app `serial-esp` (both encodings) runs natively; `ws-frames` stays on the legacy path there, because the strip node firmware shares one parser between all WebSocket clients. Universes beyond the rendered frame are skipped and DMX indices are absolute and 0-based, as on the legacy path.
 
-The host's `OutputRouter` (see [engine.md](engine.md#output-sinks-adr-0005-d2)) collects the specs and hands changed sets to the engine host; sink events come back as log lines (`[sink] …`), a fatal `sink.error` sets `status = 'error'` until the sink sends again, and `router.stats` holds fps / drops / last send per connector. **P2 status:** the specs are collected and forwarded, but every connector is still fed through `sendFrame` / `onEngineState` at full rate; the worker runs the sinks from P3 (web) and the native engine from P5 (desktop).
+The host's `OutputRouter` (see [engine.md](engine.md#output-sinks-adr-0005-d2-d5)) collects the specs and hands changed sets to the engine host; sink events come back as log lines (`[sink] …`), a fatal `sink.error` sets `status = 'error'` until the sink sends again, and `router.stats` holds fps / drops / last send per connector. A connector whose spec the host runs (`supportsSink`) gets no `sendFrame` / `onEngineState` anymore; all others stay on the legacy path, fed once per preview (not real-time: ~60 Hz while the UI is idle, nothing while it is blocked). **Web (P3):** the engine worker runs `artnet` over a WebSocket bridge and `ws-frames`; serial stays legacy (O1). **Desktop:** the native host's kinds (`isNativeSinkSpec`).
+
+**Sink sockets (API 1.10).** A sink that sends over a WebSocket whose control traffic the connector keeps (handshake, commands, logs) uses `sinkSockets.open(url, handlers)`: the engine host owns the socket, relays the connector's messages both ways and sends the frames of every sink with that URL into the same socket once the connector calls `setReady(true)` — one client at the peer, one ordered stream. `open` returns `null` where the host owns no sockets (native desktop host, tests); the connector then opens its own WebSocket and returns no sink (legacy path). Used by `connector-artnet` (`worker-relay-transport.ts`) and the `websocket` strip node (`node-socket.ts`).
 
 ### Persistence (D18)
 
@@ -102,7 +106,7 @@ All Art-Net 4 / RDM packets, timers and procedures live in the Rust bridge (crat
 
 | Platform | Bridge | Transport |
 |---|---|---|
-| Browser | external process **`pmnet-bridge serve`** (becomes `pmnet serve` once the `pmnet` CLI embeds it) | WebSocket `ws://127.0.0.1:7777`; the hint shows the start command (`PMNET_SERVE_COMMAND`) and the Bridge URL setting |
+| Browser | external process **`pmnet-bridge serve`** (becomes `pmnet serve` once the `pmnet` CLI embeds it) | WebSocket `ws://127.0.0.1:7777`, owned by the **engine worker** (ADR 0005 D5): `WsBridgeBackend` talks through `createWorkerRelayTransport` (`bridge/worker-relay-transport.ts`, `sinkSockets`), so handshake, discovery, RDM and events are relayed while the worker's `ArtNetDriver` sends the frame sets and its own `dmxRoutes` (the backend's `sendDmx` is a no-op on such a transport, `ownsDmx`; it calls `markReady()` after the `hello`). Without host sockets: a plain WebSocket and the legacy `sendDmx` path. The hint shows the start command (`PMNET_SERVE_COMMAND`) and the Bridge URL setting |
 | Desktop app | **built in**: `src-tauri/src/artnet.rs` embeds the bridge core `pmnet_bridge::bridge` (same code as `serve`, without its WebSocket server; git dependency pinned to a commit) | Tauri IPC through the platform capability `getPlatform().artnetBridge` (`app/platform/tauri/artnet-bridge.ts`); no process to start, no URL, no WebSocket |
 
 The bridge starts on the first `artnet_connect` (= first discovery demand) with `serve`'s defaults (UDP 6454 on all interfaces, port shared with other Art-Net programs); an unbindable socket is reported as `udp.bound = false` like in the browser. Tauri side: `artnet_connect(onEvent: Channel)` → session id, the channel carries `{kind: 'message', text}` (one contract JSON message, `hello` first) and a final `{kind: 'close', code, reason}` (4001/4002/4003/1001, 1006 without a code); `artnet_send_text { session, text }`; `artnet_send_binary` (frame set as raw IPC body, header `x-session`); `artnet_disconnect { session }`. Tauri runs async commands concurrently, so the TS session sends one `artnet_send_*` at a time (FIFO) to keep the contract's message order (`dmxRoutes` before the next frame set).
@@ -251,8 +255,8 @@ Strip nodes find their strips by kind id (`neopixel-strip`, read via `getFixture
 
 | Mode | When | Socket | Pixel frames |
 |---|---|---|---|
-| **relayed** | `sinkSockets.open(url, …)` (API 1.10) returns a socket — the web app | the engine worker's `RelaySocket` (`app/utils/engine/sinks/relay-socket.ts`); the connector holds the control side over a `MessagePort` (`app/utils/engine/sink-socket-relay.ts`) | the worker: `WsFramesDriver` sends `TYPE_STRIP_SLOTS` when the layouts change or the socket becomes ready, then one `TYPE_PIXEL_FRAME` per slot per rendered frame, encoded by `sinks/esp-encoding.ts` (parity-tested against `protocol.ts`) |
-| **direct** | `sinkSockets.open` returns null — desktop app (until the native engine, P5), tests without host | the connector's own `WebSocket` | the connector's `onEngineState` (legacy path, slots re-read every 30 frames) |
+| **relayed** | `sinkSockets.open(url, …)` (API 1.10) returns a socket — the web app (and the desktop app while it runs the worker engine host) | the engine worker's `RelaySocket` (`app/utils/engine/sinks/relay-socket.ts`); the connector holds the control side over a `MessagePort` (`app/utils/engine/sink-socket-relay.ts`) | the worker: `WsFramesDriver` sends `TYPE_STRIP_SLOTS` when the layouts change or the socket becomes ready, then one `TYPE_PIXEL_FRAME` per slot per rendered frame, encoded by `sinks/esp-encoding.ts` (parity-tested against `protocol.ts`) |
+| **direct** | `sinkSockets.open` returns null — the native desktop engine host (P5), tests without host | the connector's own `WebSocket` | the connector's `onEngineState` (legacy path, slots re-read every 30 frames) |
 
 Relayed flow: on open the connector sends `versionRequest()` through the relay, then calls `setReady(true)`; only then does the worker start sending frames into the same socket, so the node sees one client and one ordered stream. Node text lines come back through the relay (`[version] x.y.z`, `pin=N`, logs), binary messages are ignored. `outputSink()` returns the `ws-frames` spec (URL = the URL the socket was opened with) only while connected relayed; in direct mode it returns `null`, so the host keeps calling `onEngineState`. Since the host no longer calls `onEngineState` for a running sink, the connector re-resolves its slots every `LAYOUT_REFRESH_MS` (500 ms) while relayed and bumps `sinkRevision` when they changed (addresses, strip config, pins).
 
