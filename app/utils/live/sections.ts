@@ -99,7 +99,10 @@ interface PositionedMember {
   x: number;
 }
 
-function memberPosition(member: SectionMember, page: LivePage): PositionedMember | null {
+/** Controller definitions looked up during one ordering pass, keyed by controller key. */
+type DefinitionCache = Map<string, ReturnType<typeof getControllerDefinition>>;
+
+function memberPosition(member: SectionMember, page: LivePage, defs: DefinitionCache): PositionedMember | null {
   const widget = page.widgets.find(w => w.id === member.widgetId);
   if (!widget) return null;
 
@@ -109,7 +112,12 @@ function memberPosition(member: SectionMember, page: LivePage): PositionedMember
 
   // Twin sub-control: compute its in-grid offset from the controller SVG rect
   // so multiple members within the same twin order by their visual position.
-  const def = widget.controllerKey ? getControllerDefinition(widget.controllerKey) : null;
+  // The catalog lookup rebuilds the definition list, so it runs once per twin, not per member.
+  let def: ReturnType<typeof getControllerDefinition> = null;
+  if (widget.controllerKey) {
+    if (!defs.has(widget.controllerKey)) defs.set(widget.controllerKey, getControllerDefinition(widget.controllerKey));
+    def = defs.get(widget.controllerKey) ?? null;
+  }
   const control = def?.controls.find(c => c.id === member.controlId);
   if (!def || !control) {
     return { member, y: widget.gridY, x: widget.gridX };
@@ -129,8 +137,9 @@ function memberPosition(member: SectionMember, page: LivePage): PositionedMember
  */
 export function orderedSectionMembers(section: LiveSection, page: LivePage): SectionMember[] {
   const positioned: PositionedMember[] = [];
+  const defs: DefinitionCache = new Map();
   for (const m of section.members) {
-    const p = memberPosition(m, page);
+    const p = memberPosition(m, page, defs);
     if (p) positioned.push(p);
   }
   const ROW_TOLERANCE = 0.5;

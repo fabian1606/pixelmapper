@@ -54,7 +54,11 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
   private offStateChange: (() => void) | null = null;
   private offMidiMessage: (() => void) | null = null;
 
-  /** Diff cache so we don't spam the device with identical LED writes. */
+  /**
+   * Diff cache so we don't spam the device with identical LED writes. Holds
+   * only writes that really reached an output; cleared whenever the device
+   * may have lost its LED state (connect, unplug, disconnect).
+   */
   private lastFeedback = new Map<string, string>();
 
   async connect(): Promise<void> {
@@ -92,6 +96,8 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
     this.input = input;
     this.output = output;
     this.deviceLabel.value = input.name || 'APC Mini mk2';
+    // A (re)connected device starts with unknown / blank LEDs: nothing counts as sent.
+    this.lastFeedback.clear();
 
     // A replug reconnect re-runs connect(): drop the listeners of the previous access first.
     this.offMidiMessage?.();
@@ -121,22 +127,29 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
 
     const cacheKey = this.feedbackKey(fb);
     if (this.lastFeedback.get(fb.controlId) === cacheKey) return;
-    this.lastFeedback.set(fb.controlId, cacheKey);
 
+    // Only remember the state once the message actually went out.
+    if (this.writeFeedback(fb)) this.lastFeedback.set(fb.controlId, cacheKey);
+  }
+
+  /** Writes one control's LED; returns whether a MIDI message was sent. */
+  private writeFeedback(fb: ControlFeedback): boolean {
     if (fb.controlId.startsWith('pad-')) {
       const m = /^pad-(\d+)-(\d+)$/.exec(fb.controlId);
-      if (!m) return;
+      if (!m) return false;
       const note = noteForPad(parseInt(m[1]!, 10), parseInt(m[2]!, 10));
-      this.sendPadFeedback(note, fb);
-    } else if (fb.controlId.startsWith('track-')) {
-      const i = parseInt(fb.controlId.slice('track-'.length), 10);
-      if (Number.isFinite(i)) this.sendSingleColorNote(TRACK_NOTE_BASE + i, fb.state !== 'off');
-    } else if (fb.controlId.startsWith('scene-')) {
-      const i = parseInt(fb.controlId.slice('scene-'.length), 10);
-      if (Number.isFinite(i)) this.sendSingleColorNote(SCENE_NOTE_BASE + i, fb.state !== 'off');
-    } else if (fb.controlId === 'shift') {
-      this.sendSingleColorNote(SHIFT_NOTE, fb.state !== 'off');
+      return this.sendPadFeedback(note, fb);
     }
+    if (fb.controlId.startsWith('track-')) {
+      const i = parseInt(fb.controlId.slice('track-'.length), 10);
+      return Number.isFinite(i) && this.sendSingleColorNote(TRACK_NOTE_BASE + i, fb.state !== 'off');
+    }
+    if (fb.controlId.startsWith('scene-')) {
+      const i = parseInt(fb.controlId.slice('scene-'.length), 10);
+      return Number.isFinite(i) && this.sendSingleColorNote(SCENE_NOTE_BASE + i, fb.state !== 'off');
+    }
+    if (fb.controlId === 'shift') return this.sendSingleColorNote(SHIFT_NOTE, fb.state !== 'off');
+    return false;
   }
 
   // ── MIDI message handling ────────────────────────────────────────────────
@@ -191,8 +204,9 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
 
   // ── LED writes ───────────────────────────────────────────────────────────
 
-  private sendPadFeedback(note: number, fb: ControlFeedback) {
-    if (!this.output) return;
+  /** RGB pad LED via sysex; returns whether it was sent. */
+  private sendPadFeedback(note: number, fb: ControlFeedback): boolean {
+    if (!this.output) return false;
     let r = 0, g = 0, b = 0;
     if (fb.state === 'on') {
       r = 255; g = 255; b = 255;
@@ -209,13 +223,14 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
       (b >> 7) & 0x7f, b & 0x7f,
       0xf7,
     ];
-    try { this.output.send(sysex); } catch (e) { /* ignore */ }
+    try { this.output.send(sysex); return true; } catch { return false; }
   }
 
-  private sendSingleColorNote(note: number, on: boolean) {
-    if (!this.output) return;
+  /** Single-color LED (track / scene / shift) via note-on; returns whether it was sent. */
+  private sendSingleColorNote(note: number, on: boolean): boolean {
+    if (!this.output) return false;
     // Channel 6 (0x96) = 100% brightness. Velocity 3 = white from the palette.
-    try { this.output.send([0x96, note, on ? 3 : 0]); } catch (e) { /* ignore */ }
+    try { this.output.send([0x96, note, on ? 3 : 0]); return true; } catch { return false; }
   }
 
   private feedbackKey(fb: ControlFeedback): string {
@@ -236,6 +251,8 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
       this.offMidiMessage = null;
       this.input = null;
       this.output = null;
+      // The replugged device comes back dark: forget every LED write.
+      this.lastFeedback.clear();
       return;
     }
     // Auto-reconnect on replug: if device shows up again while we're disconnected,
