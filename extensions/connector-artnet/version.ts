@@ -2,4 +2,4 @@
  * Version of the `connector-artnet` extension (manifest and the client
  * `hello` sent to the bridge).
  */
-export const EXTENSION_VERSION = '2.3.0';
+export const EXTENSION_VERSION = '2.4.0';

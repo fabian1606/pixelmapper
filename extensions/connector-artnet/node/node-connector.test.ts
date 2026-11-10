@@ -217,6 +217,45 @@ describe('ArtNetNodeConnector — output sink (ADR 0005 D2)', () => {
   });
 });
 
+describe('ArtNetNodeConnector — hand-over to the output sink (ADR 0005 P7)', () => {
+  it('releases the routes the legacy path used once its sink runs, and on removal', async () => {
+    const { backend, deps } = await setup();
+    backend.emit({ type: 'node', node: makeNode() });
+    const c = create({ ...ArtNetNodeConnector.configForNode(makeNode()), outputMapping: [2, 2, 0, 7] }, deps);
+    await c.connect();
+    const data = new Uint8Array(512).fill(3);
+    c.sendFrame(data, 2);
+    c.sendFrame(data, 2);
+    c.sendFrame(data, 7);
+
+    c.onSinkRunning(true);
+    expect(c.sinkRunning.value).toBe(true);
+    expect(backend.released).toEqual([
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 1 },
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 2 },
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 4 },
+    ]);
+    // Nothing left to release on a second hand-over.
+    c.onSinkRunning(true);
+    expect(backend.released).toHaveLength(3);
+
+    // Back on the legacy path: new legacy routes are released when the connector goes away.
+    c.onSinkRunning(false);
+    expect(c.sinkRunning.value).toBe(false);
+    c.sendFrame(data, 7);
+    await c.disconnect();
+    expect(backend.released.slice(3)).toEqual([{ nodeId: '7FF0:8A1B2C3D', portAddress: 4 }]);
+  });
+
+  it('releases nothing when the legacy path never sent', async () => {
+    const { backend, deps } = await setup();
+    const c = create(ArtNetNodeConnector.configForIp('10.0.0.60'), deps);
+    await c.connect();
+    c.onSinkRunning(true);
+    expect(backend.released).toEqual([]);
+  });
+});
+
 describe('ArtNetNodeConnector — manual target', () => {
   it('sends unicast to the IP by the configured Port-Address while the device does not answer ArtPoll', async () => {
     const { backend, deps } = await setup();

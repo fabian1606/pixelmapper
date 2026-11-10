@@ -240,6 +240,35 @@ describe('WsBridgeBackend — DMX', () => {
     b.stop();
   });
 
+  it('releaseDmx removes routes and sends the reduced table at once (sink hand-over)', async () => {
+    const b = makeBackend();
+    b.start();
+    const s = FakeBridgeSocket.last;
+    s.handshake();
+    await tick();
+    b.sendDmx({ nodeId: 'A', portAddress: 0 }, new Uint8Array([1]));
+    b.sendDmx({ nodeId: 'B', portAddress: 0 }, new Uint8Array([2]));
+    await tick();
+    const frames = s.frames.length;
+
+    b.releaseDmx([{ nodeId: 'A', portAddress: 0 }, { nodeId: 'gone', portAddress: 9 }]);
+    await tick();
+    expect(s.command('dmxRoutes')).toMatchObject({ routes: [{ route: 2, nodeId: 'B', portAddress: 0 }] });
+    expect(s.frames).toHaveLength(frames); // only the table, no frame set
+
+    // Releasing the last route empties the table: the bridge stops refreshing.
+    b.releaseDmx([{ nodeId: 'B', portAddress: 0 }]);
+    await tick();
+    expect(s.command('dmxRoutes')).toMatchObject({ routes: [] });
+
+    // Nothing to release: no command.
+    const tables = s.commands.filter(c => c.type === 'dmxRoutes').length;
+    b.releaseDmx([{ nodeId: 'B', portAddress: 0 }]);
+    await tick();
+    expect(s.commands.filter(c => c.type === 'dmxRoutes')).toHaveLength(tables);
+    b.stop();
+  });
+
   it('sends nothing before the handshake and re-sends routes after a reconnect', async () => {
     vi.useFakeTimers();
     const b = makeBackend();

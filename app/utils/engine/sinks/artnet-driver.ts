@@ -156,8 +156,19 @@ export class ArtNetDriver implements SinkDriver {
     }
   }
 
+  /**
+   * Last sink of this bridge removed. The relay socket stays open for the
+   * connector's control traffic, and the bridge would keep refreshing the
+   * last data of every route (1 s keepalive) next to a legacy sender taking
+   * over — so the worker's table is emptied first (hand-over, ADR 0005 P7).
+   */
   dispose(): void {
-    this.socket?.interceptors.delete(this.intercept);
+    const socket = this.socket;
+    if (socket?.ready && this.routes.size > 0) {
+      this.routes.clear();
+      this.sendRoutes(socket);
+    }
+    socket?.interceptors.delete(this.intercept);
     this.socket = null;
     this.sinks = [];
   }

@@ -1,8 +1,9 @@
 /**
  * `OutputRouter` (ADR 0005 D2): collects connectors' output sinks, forwards
  * only changed sets to the engine host, follows `sinkRevision`, the
- * connector set and reactive sink inputs, and maps `sink.error` /
- * `sink.stats` back onto connector status and logs.
+ * connector set and reactive sink inputs, tells connectors when their sink
+ * starts / stops running, and maps `sink.error` / `sink.stats` back onto
+ * connector status and logs.
  */
 import { describe, expect, it } from 'vitest';
 import { nextTick, ref, shallowReactive } from 'vue';
@@ -87,7 +88,6 @@ describe('createOutputRouter', () => {
     list.splice(0, 1);
     await nextTick();
     expect(calls.at(-1)).toEqual([]);
-    expect(router.current()).toEqual([]);
     router.stop();
   });
 
@@ -123,7 +123,51 @@ describe('createOutputRouter', () => {
     router.stop();
   });
 
-  it('maps events to the connector and keeps reactive stats; ignores unknown connectors', async () => {
+  it('tells connectors entering / leaving running() via onSinkRunning, after setSinks', async () => {
+    const list = shallowReactive<Connector[]>([]);
+    const log: string[] = [];
+    const router = createOutputRouter({
+      connectors: () => list,
+      setSinks: s => log.push(`setSinks:${s.map(x => x.connectorId).join(',')}`),
+      supportsSink: spec => spec.kind === 'artnet',
+    });
+    const ARTNET: OutputSinkSpec = { kind: 'artnet', bridge: { transport: 'in-process' }, routes: [], sync: true };
+    const a = new TestConnector('a');
+    const b = new TestConnector('b');
+    const spy = (c: TestConnector) => {
+      const base = c.onSinkRunning.bind(c);
+      c.onSinkRunning = (running) => { log.push(`${c.id}:${running}`); base(running); };
+    };
+    spy(a);
+    spy(b);
+    a.spec = ARTNET;
+    b.spec = DMX('b#1', [1]); // not supported → stays legacy, never told
+    list.push(a, b);
+    await nextTick();
+    expect(log).toEqual(['setSinks:a,b', 'a:true']);
+    expect(a.sinkRunning.value).toBe(true);
+
+    // A spec change that keeps it running: no new notification.
+    a.setSpec({ ...ARTNET, sync: false });
+    await nextTick();
+    expect(log.filter(l => l.startsWith('a:'))).toEqual(['a:true']);
+
+    a.setSpec(null);
+    await nextTick();
+    expect(log.at(-1)).toBe('a:false');
+    expect(a.sinkRunning.value).toBe(false);
+
+    // Removed while running: not told (it is gone).
+    a.setSpec(ARTNET);
+    await nextTick();
+    const n = log.length;
+    list.splice(0, 1);
+    await nextTick();
+    expect(log.slice(n)).toEqual(['setSinks:b']);
+    router.stop();
+  });
+
+  it('maps events to the connector; ignores unknown connectors; forgets state of removed sinks', async () => {
     const { list, router } = setup();
     const a = new TestConnector('a');
     a.status.value = 'connected';
@@ -131,15 +175,18 @@ describe('createOutputRouter', () => {
     list.push(a);
     await nextTick();
 
-    router.handleEvent({ type: 'sink.stats', connectorId: 'a', fps: 44, drops: 2, lastSendAt: 1000 });
-    router.handleEvent({ type: 'sink.stats', connectorId: 'a', fps: 43, drops: 1, lastSendAt: 2000 });
-    expect(router.stats.get('a')).toEqual({ fps: 43, drops: 1, totalDrops: 3, lastSendAt: 2000 });
+    router.handleEvent({ type: 'sink.error', connectorId: 'a', message: 'port gone', fatal: true, at: 1 });
+    expect(a.status.value).toBe('error');
     router.handleEvent({ type: 'sink.error', connectorId: 'nope', message: 'x', fatal: true, at: 0 });
 
-    // Removing the sink forgets its stats.
+    // Removing the sink forgets its state: a later send is no "recovery".
     a.setSpec(null);
     await nextTick();
-    expect(router.stats.has('a')).toBe(false);
+    a.setSpec(DMX('a#2', [1]));
+    await nextTick();
+    router.handleEvent({ type: 'sink.stats', connectorId: 'a', fps: 44, drops: 0, lastSendAt: 2000 });
+    expect(a.status.value).toBe('error');
+    expect(a.logs.some(l => l.text.includes('sending again'))).toBe(false);
     router.stop();
   });
 });

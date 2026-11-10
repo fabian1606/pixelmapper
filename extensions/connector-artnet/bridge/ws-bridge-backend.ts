@@ -209,6 +209,15 @@ export class WsBridgeBackend implements ArtNetBackend {
     queueMicrotask(() => this.flush());
   }
 
+  releaseDmx(targets: readonly DmxTarget[]): void {
+    if (!this.router.release(targets)) return;
+    // Not connected: the next session starts with the (reduced) table anyway.
+    // Relayed: this backend never sent routes, the engine host owns them.
+    if (!this.handshaken || this.transport?.ownsDmx || this.flushScheduled) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => this.flush());
+  }
+
   // ── Socket ───────────────────────────────────
 
   /** Opens a transport; `quiet` keeps the unreachable/incompatible state during retries. */

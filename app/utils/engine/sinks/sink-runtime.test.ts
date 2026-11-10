@@ -174,6 +174,26 @@ describe('SinkRuntime with relays', () => {
     expect(ws2.binaries()).toHaveLength(1);
   });
 
+  it('empties the bridge route table when the last sink of a bridge goes (hand-over to legacy)', async () => {
+    const { runtime, relays, handlers } = setup();
+    runtime.setSinks([sink('a', [{ universe: 1, target: { nodeId: 'N1', portAddress: 0 } }])]);
+    const socket = relays.openSocket(URL, handlers);
+    await flush();
+    FakeWebSocket.all[0]!.open();
+    socket.setReady(true);
+    await flush();
+    runtime.frame(frame(1), 0);
+    const ws = FakeWebSocket.all[0]!;
+    expect(JSON.parse(ws.texts().at(-1)!).routes).toHaveLength(1);
+
+    // The relay stays open for the connector; the bridge must not keep refreshing the routes.
+    runtime.setSinks([]);
+    expect(JSON.parse(ws.texts().at(-1)!)).toMatchObject({ type: 'dmxRoutes', routes: [] });
+    const sent = ws.sent.length;
+    runtime.frame(frame(1), 16);
+    expect(ws.sent).toHaveLength(sent);
+  });
+
   it('drops frames under backpressure and reports fps / drops per connector', async () => {
     const { runtime, relays, handlers, events } = setup();
     runtime.setSinks([sink('a', [{ universe: 1, target: { nodeId: 'N1', portAddress: 0 } }])]);
