@@ -5,9 +5,12 @@ All outputs and hardware controllers are **extensions** (ADR 0001 D17). The core
 ## Architecture
 
 ```
-engine worker ──frame──► engine-store.onFrame(dmx)
+engine worker ──frame──► engine-store.onLegacyFrame(dmx)                 every rendered frame (legacy path, ADR 0005 D3)
                             ├── connectionsStore.sendFrame(dmx)          mapped universes → connector.sendFrame(universe, 512 B)
                             └── connectionsStore.notifyEngineState(s)    { bpm, elapsedMs, beatTime, dmxBuffer } → connector.onEngineState
+connectors ──outputSink()──► OutputRouter ──setSinks──► engine host       real-time output sinks (ADR 0005 D2; collected in P2, run from P3)
+                                 ▲
+                                 └── sink.error / sink.stats ──► connector status, logs
 ```
 
 | Piece | Where | Role |
@@ -54,6 +57,33 @@ export default defineExtension({
 - **Auto-connect:** return `true` from `canAutoConnect()` when the instance can connect without a user gesture (WebSocket/ArtNet with a URL). Web Serial/MIDI need a click.
 - **Always connected (API 1.2):** return `true` from `alwaysConnected()` when there is no connection for the user to manage (ArtNet over direct UDP in the desktop app). The host connects the instance when it is added or restored, and the card shows no Connect/Disconnect button, only Retry after an error.
 - **Platform I/O ([ADR 0003](adr/0003-native-platform-layer.md)):** never call `navigator.serial`, `navigator.requestMIDIAccess` or `@tauri-apps/*` directly. Use `getPlatform()` from the API: `serial` and `midi` are transport-shaped (bytes in/out) and `null` where the platform lacks them — show a message such as "needs Chrome/Edge or the desktop app". Protocol encoding stays in the extension. `artnetBridge` (desktop only) carries the Art-Net bridge contract messages; Art-Net in the browser uses `pmnet-bridge serve` instead.
+
+### Output sinks (ADR 0005 D2)
+
+A connector can describe its real-time output instead of (later: in place of) receiving `sendFrame` calls. `outputSink()` returns a serializable `OutputSinkSpec` (API 1.8, `packages/extension-api/src/output-sinks.ts`) or `null` (legacy path); `sinkRevision` (a `Ref<number>`, in `ConnectorBase` with `bumpSinkRevision()`) is bumped whenever the result may change. `ConnectorBase` bumps it on output mapping changes (`setOutputCount`, `setOutputUniverse`, `applyConfig`); connectors bump it for everything else (connection opened/closed, targets, slots). Return `null` while there is nothing to send to (not connected, flashing). Control traffic (discovery, RDM, configuration, firmware, logs, status) stays in the connector.
+
+```ts
+type OutputSinkSpec =
+  | { kind: 'artnet'; bridge: { transport: 'websocket'; url: string } | { transport: 'in-process' };
+      routes: { universe: number; target: { nodeId: string; portAddress: number } | { ip: string; portAddress: number } }[];
+      sync: boolean }
+  | { kind: 'ws-frames'; url: string; encoding: 'esp-pixels';
+      slots: { start: number; count: number; layout: { pin; chipType; ledCount; groupSize; ledsPerMeter } }[] }
+  | { kind: 'serial-esp'; encoding: 'esp-dmx'; portToken: string; universes: number[] }
+  | { kind: 'serial-esp'; encoding: 'esp-color'; portToken: string;
+      channels: { r: number; g: number; b: number; dimmer: number }; heartbeatMs: number };
+```
+
+| Kind | Connector | What the sink sends per frame |
+|---|---|---|
+| `artnet` | `artnet` (`ArtNetNodeConnector`) | One bridge frame set (contract §7) with one entry per route + ArtSync. Routes = output ports of the node mapped to a universe (output ports only, like `sendFrame`), or the manual target's Port-Addresses at `ip`. Sinks with the same `bridge` share one connection; the bridge limits the rate per node. The spec exists while the connector is connected (routes may be empty while the node is offline). |
+| `ws-frames` / `esp-pixels` | `websocket` (`WsStripConnector`) | `TYPE_STRIP_SLOTS` on slot changes / reopen, then one `TYPE_PIXEL_FRAME` per slot (DMX range `start`, `count`). |
+| `serial-esp` / `esp-dmx` | `serial` (`EspSerialConnector`) | `TYPE_UNIVERSE_MAP` on change / reopen, then one `TYPE_DMX_FRAME` per mapped universe. `null` while flashing. |
+| `serial-esp` / `esp-color` | `espnow-bridge` (`EspNowBridgeConnector`) | `TYPE_COLOR_CMD` from the fixture's R/G/B/dimmer indices (−1 = missing; missing dimmer = 255) on change and every `heartbeatMs`. |
+
+`portToken` identifies the serial connection the connector opened (`<connector id>#<open count>`, new on every reopen); in P3 the main thread binds it to the port's transferred writable (ADR 0005 D5, open point O1). Universes beyond the rendered frame are skipped and DMX indices are absolute and 0-based, as on the legacy path.
+
+The host's `OutputRouter` (see [engine.md](engine.md#output-sinks-adr-0005-d2)) collects the specs and hands changed sets to the engine host; sink events come back as log lines (`[sink] …`), a fatal `sink.error` sets `status = 'error'` until the sink sends again, and `router.stats` holds fps / drops / last send per connector. **P2 status:** the specs are collected and forwarded, but every connector is still fed through `sendFrame` / `onEngineState` at full rate; the worker runs the sinks from P3 (web) and the native engine from P5 (desktop).
 
 ### Persistence (D18)
 
