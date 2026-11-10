@@ -74,6 +74,8 @@ export function installSharedGlobals(overrides: HostOverrides = {}): void {
     // The user's connector instances and the user key (API 1.4).
     connectors: createHostConnectorSet(),
     getUserKey,
+    // WebSockets owned by the engine host (API 1.10, ADR 0005 D5).
+    sinkSockets: { open: (url, handlers) => useEngineStore().engine.openSinkSocket(url, handlers) },
   };
 
   globalThis.__PIXELMAPPER_SHARED__ = {

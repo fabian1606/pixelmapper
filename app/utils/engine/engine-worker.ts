@@ -8,6 +8,7 @@ import { WorkerPluginBridge } from '~/utils/plugins/worker-bridge';
 import { checkEngineModules, ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
 import { PreviewThrottle } from './preview-throttle';
 import type { SinkAssignment } from './engine-host';
+import { SinkRuntime } from './sinks/sink-runtime';
 
 // Modifier plugins run through this bridge (rs-engine-core's JS runtime).
 const bridge = new WorkerPluginBridge(event => (self as unknown as Worker).postMessage(event));
@@ -30,11 +31,13 @@ const reportedFailures = new Set<string>();
 /** Preview pacing (ADR 0005 D3): ack-driven, capped at ~60 Hz. */
 const previews = new PreviewThrottle();
 /**
- * Output sinks of the connectors (ADR 0005 D2). P2: collected only — the
- * frames still reach connectors through the legacy frame path; P3 runs
- * them here.
+ * Output sinks of the connectors (ADR 0005 D2/D5): executed here for every
+ * rendered frame, on worker-owned sockets; status events go to the host.
  */
-let sinks: SinkAssignment[] = [];
+const sinkRuntime = new SinkRuntime({ emit: event => (self as unknown as Worker).postMessage(event) });
+/** Interval of the low-rate heartbeat (watchdog liveness while no previews flow). */
+const HEARTBEAT_INTERVAL_MS = 250;
+let lastHeartbeat = 0;
 
 /** Reports a failure to the main thread (fatal ones also stop the engine). */
 function reportFailure(failure: EngineFailure): void {
@@ -57,7 +60,7 @@ function tick() {
   }
 }
 
-/** Renders one frame, draws the canvas and posts the DMX frame. */
+/** Renders one frame, runs the sinks, draws the canvas and posts the preview. */
 function renderFrame(engine: WasmEngine) {
   try { performance.mark('worker.tick.start'); } catch {}
   const now = Date.now();
@@ -79,14 +82,17 @@ function renderFrame(engine: WasmEngine) {
     speed: engine.speed(),
   };
 
-  // Draw directly into the OffscreenCanvas — no main-thread round-trip.
+  // Final output (overrides + highlight applied in the engine); the main
+  // thread never modifies it. 1) Real-time sinks, sent right here in the
+  // tick (D5) — independent of the main thread.
+  sinkRuntime.frame(view, now);
+
+  // Draw directly into the OffscreenCanvas (after the sinks, so output goes first).
   if (canvasReady && canvas) {
     try { canvas.draw(view, elapsed); } catch (e) { console.error('[worker] canvas.draw failed:', e); }
   }
 
-  // Final output (overrides + highlight applied in the engine); the main
-  // thread never modifies it. Two paths (ADR 0005 D3):
-  postLegacyFrame(view, elapsed);
+  // 2) Previews for the UI and the legacy connectors (D3).
   if (previews.due(now)) {
     postPreview(buildPreview(engine, view, elapsed, clock));
     previews.posted(now);
@@ -98,21 +104,17 @@ function renderFrame(engine: WasmEngine) {
     pendingPreview = buildPreview(engine, view, elapsed, clock);
   }
 
+  // 3) Heartbeat: cheap liveness signal for the watchdog, also while
+  //    previews wait for an ack from a busy main thread.
+  if (now - lastHeartbeat >= HEARTBEAT_INTERVAL_MS) {
+    lastHeartbeat = now;
+    (self as unknown as Worker).postMessage({ type: 'heartbeat' });
+  }
+
   try {
     performance.mark('worker.tick.end');
     performance.measure('worker.tick', 'worker.tick.start', 'worker.tick.end');
   } catch {}
-}
-
-/**
- * Legacy frame path: EVERY rendered frame, for connectors without an output
- * sink (`sendFrame` / `onEngineState` on the main thread). Kept at full rate
- * in P2 so output does not regress; from P3 on, sink connectors are served
- * here in the worker and legacy connectors read previews instead.
- */
-function postLegacyFrame(view: Uint8Array, elapsed: number) {
-  const dmx = view.slice();
-  (self as unknown as Worker).postMessage({ type: 'frame', dmx, elapsedMs: elapsed }, [dmx.buffer]);
 }
 
 /** A preview message ready to post, with its transferables. */
@@ -234,6 +236,8 @@ function handleMessage(e: MessageEvent) {
     generation?: number;
     // output sinks
     sinks?: SinkAssignment[];
+    url?: string;
+    port?: MessagePort;
     // canvas messages
     offscreen?: OffscreenCanvas;
     json?: string;
@@ -316,8 +320,11 @@ function handleMessage(e: MessageEvent) {
       }
       break;
     case 'sinks':
-      // P2: collected only (see `sinks`); P3 opens/updates the sinks here.
-      sinks = m.sinks ?? [];
+      sinkRuntime.setSinks(m.sinks ?? []);
+      break;
+    case 'socket.open':
+      // A connector's relay to a worker-owned WebSocket (API 1.10 `sinkSockets`).
+      if (m.url && m.port) sinkRuntime.openSocket(m.url, m.port);
       break;
     case 'signatures-request':
       signatureRequests = m.requests ?? new Uint32Array(0);

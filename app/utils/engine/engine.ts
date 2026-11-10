@@ -12,9 +12,9 @@
 import { reactive, ref, shallowRef, type Ref } from 'vue';
 import type { ModifierInstance } from './types';
 import type { SignatureFrame } from '~/utils/extensions/live-hub';
-import type { OutputSinkEvent } from '@pixelmapper/extension-api';
+import type { OutputSinkEvent, OutputSinkSpec, SinkSocket, SinkSocketHandlers } from '@pixelmapper/extension-api';
 import type { EngineFailure } from './engine-abi';
-import type { EngineHost, EngineLegacyFrame, EnginePreview, FrameClock, PluginEvent, SinkAssignment } from './engine-host';
+import type { EngineHost, EnginePreview, FrameClock, PluginEvent, SinkAssignment } from './engine-host';
 
 export type { FrameClock, PluginEvent } from './engine-host';
 
@@ -41,16 +41,10 @@ export class EffectEngine {
 
   /**
    * Called for every preview (D3: coalesced to display rate, latest wins).
-   * All UI readers (faders, live hub, live bus, agent screenshots) use it.
+   * All UI readers (faders, live hub, live bus, agent screenshots) and the
+   * legacy connector path (connectors without a running sink) use it.
    */
   public onPreview: ((dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => void) | null = null;
-
-  /**
-   * Called for EVERY rendered frame — the legacy output path for
-   * connectors without an output sink (`sendFrame` / `onEngineState`).
-   * Full rate in P2; from P3 on legacy connectors read previews instead.
-   */
-  public onLegacyFrame: ((dmx: Uint8Array, elapsedMs: number) => void) | null = null;
 
   /** Called for plugin errors/logs from the host. */
   public onPluginEvent: ((event: PluginEvent) => void) | null = null;
@@ -80,7 +74,6 @@ export class EffectEngine {
   constructor(private readonly host: EngineHost) {
     this.ready = host.ready;
     host.onPreview(p => this.handlePreview(p));
-    host.onLegacyFrame(f => this.handleLegacyFrame(f));
     host.onEvent((e) => {
       switch (e.type) {
         case 'plugin-error':
@@ -121,11 +114,6 @@ export class EffectEngine {
     this.lastFrameAt = Date.now();
     this.lastClock = p.clock;
     this.onPreview?.(p.dmx, p.elapsedMs, p.signatures);
-  }
-
-  /** Every rendered frame → legacy connectors (P2). */
-  private handleLegacyFrame(f: EngineLegacyFrame): void {
-    this.onLegacyFrame?.(f.dmx, f.elapsedMs);
   }
 
   /** Re-enables suspended plugins (one action from the UI). */
@@ -230,6 +218,16 @@ export class EffectEngine {
   /** Real-time output sinks of the connectors (`OutputRouter`, ADR 0005 D2). */
   public setSinks(sinks: readonly SinkAssignment[]): void {
     this.host.setSinks(sinks);
+  }
+
+  /** True when the host runs this sink (else its connector stays on the legacy path). */
+  public supportsSink(spec: OutputSinkSpec): boolean {
+    return this.host.supportsSink?.(spec) ?? false;
+  }
+
+  /** Opens a host-owned socket for a connector (`sinkSockets`, API 1.10); null when the host owns none. */
+  public openSinkSocket(url: string, handlers: SinkSocketHandlers): SinkSocket | null {
+    return this.host.openSinkSocket?.(url, handlers) ?? null;
   }
 
   /**

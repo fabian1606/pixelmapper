@@ -2,17 +2,24 @@
  * Web engine host (ADR 0005 D4): `rs-engine-core` as WASM in a Web Worker.
  *
  * Forwards packets, tempo, clock epoch, plugin modules, sinks and canvas
- * messages to the worker and receives previews, legacy frames and events.
+ * messages to the worker and receives previews, heartbeats and events
+ * (plugin, sink). The worker runs the supported output sinks itself
+ * (`sinks/sink-runtime.ts`, ADR 0005 P3) and owns their WebSockets;
+ * connectors reach those through relays (`openSinkSocket`).
  * Keeps the latest state of each so the watchdog (plan P3.10) can terminate
  * a hung worker, respawn it and replay everything — with non-trusted
- * plugins suspended.
+ * plugins suspended. Relays of a terminated worker are reported closed, so
+ * their connectors reconnect to the new one.
  */
+import type { OutputSinkEvent, OutputSinkSpec, SinkSocket, SinkSocketHandlers } from '@pixelmapper/extension-api';
 import { Watchdog } from '~/utils/plugins/watchdog';
 import type { SignatureFrame } from '~/utils/extensions/live-hub';
 import { ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
 import type {
-  EngineCanvasHost, EngineEvent, EngineHost, EngineLegacyFrame, EnginePreview, FrameClock, PluginEvent, SinkAssignment,
+  EngineCanvasHost, EngineEvent, EngineHost, EnginePreview, FrameClock, PluginEvent, SinkAssignment,
 } from './engine-host';
+import { SinkSocketRelays } from './sink-socket-relay';
+import { workerSupportsSink } from './sinks/support';
 
 /** Effects packet type (= `TYPE_EFFECTS_BIN` in binary-encoder.ts; kept local to avoid importing the encoder here). */
 const EFFECTS_PACKET_TYPE = 0x17;
@@ -37,10 +44,11 @@ class Listeners<T> {
 /** Messages the worker posts. */
 type WorkerMessage =
   | { type: 'ready' }
-  | { type: 'frame'; dmx: Uint8Array; elapsedMs: number }
+  | { type: 'heartbeat' }
   | { type: 'preview'; dmx: Uint8Array; elapsedMs: number; clock: FrameClock; signatures?: SignatureFrame }
   | { type: 'canvas.captured'; requestId: number; png?: ArrayBuffer; error?: string }
   | PluginEvent
+  | OutputSinkEvent
   | { type: 'engine-error'; failure: EngineFailure };
 
 export class WorkerEngineHost implements EngineHost {
@@ -55,7 +63,6 @@ export class WorkerEngineHost implements EngineHost {
   private failed = false;
 
   private readonly previews = new Listeners<EnginePreview>();
-  private readonly legacyFrames = new Listeners<EngineLegacyFrame>();
   private readonly events = new Listeners<EngineEvent>();
 
   // Replay state for respawns.
@@ -68,6 +75,10 @@ export class WorkerEngineHost implements EngineHost {
   private speed = 1;
   private sinks: SinkAssignment[] = [];
   private canvasState = new Map<string, Record<string, unknown>>();
+  /** Connector relays to worker-owned sink sockets (closed on respawn). */
+  private readonly relays = new SinkSocketRelays((url, port) => {
+    this.worker?.postMessage({ type: 'socket.open', url, port }, [port]);
+  });
   private signatureRequest: { requests: Uint32Array; generation: number } | null = null;
 
   /** Pending editor-canvas captures by request id. */
@@ -98,10 +109,6 @@ export class WorkerEngineHost implements EngineHost {
     return this.previews.add(cb);
   }
 
-  onLegacyFrame(cb: (frame: EngineLegacyFrame) => void): () => void {
-    return this.legacyFrames.add(cb);
-  }
-
   onEvent(cb: (event: EngineEvent) => void): () => void {
     return this.events.add(cb);
   }
@@ -111,7 +118,12 @@ export class WorkerEngineHost implements EngineHost {
   /** Creates the worker and wires its messages. */
   private spawn(): void {
     const worker = new Worker(new URL('./engine-worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent) => this.handleMessage(e.data as WorkerMessage);
+    worker.onmessage = (e: MessageEvent) => {
+      // Any message proves the worker alive (previews pause while the main
+      // thread is busy; the worker's low-rate heartbeat covers idle times).
+      if (this.worker === worker) this.watchdog?.beat();
+      this.handleMessage(e.data as WorkerMessage);
+    };
     // A worker that fails to load at all (module import/link error, e.g. a
     // missing or outdated `rs-engine-*` package) only reports here.
     worker.onerror = (e) => {
@@ -127,22 +139,18 @@ export class WorkerEngineHost implements EngineHost {
     switch (m.type) {
       case 'ready':
         this.readyResolve();
-        this.watchdog?.beat();
         break;
-      case 'frame':
-        // Legacy full-rate path (connectors without sinks, P2 only).
-        this.watchdog?.beat();
+      case 'heartbeat':
+        // Low-rate liveness signal (watchdog beat above).
+        break;
+      case 'preview':
+        // Preview path (D3): consumers run, then the ack lets the worker
+        // post the next (latest) frame — previews never queue up here.
         {
           // [DEBUG-midi] temporary: first frame after the first packet of a press.
           const dbg = (globalThis as any).__pmMidi;
           if (dbg?.packets?.length && dbg.frame === null) dbg.frame = Math.round(performance.now() - dbg.at);
         }
-        this.legacyFrames.emit({ dmx: m.dmx, elapsedMs: m.elapsedMs });
-        break;
-      case 'preview':
-        // Preview path (D3): consumers run, then the ack lets the worker
-        // post the next (latest) frame — previews never queue up here.
-        this.watchdog?.beat();
         try {
           this.previews.emit({ dmx: m.dmx, elapsedMs: m.elapsedMs, clock: m.clock, signatures: m.signatures });
         }
@@ -155,6 +163,8 @@ export class WorkerEngineHost implements EngineHost {
         break;
       case 'plugin-error':
       case 'plugin-log':
+      case 'sink.error':
+      case 'sink.stats':
         this.events.emit(m);
         break;
       case 'engine-error':
@@ -183,6 +193,8 @@ export class WorkerEngineHost implements EngineHost {
     console.warn('[engine] worker stalled — respawning');
     this.worker.terminate();
     this.watchdog?.disarm();
+    // The old worker's sockets died with it; connectors reconnect.
+    this.relays.closeAll();
     this.spawn();
     this.suspended = [...this.plugins.keys()].filter(h => !this.isTrustedPlugin(h));
     this.replay();
@@ -297,6 +309,15 @@ export class WorkerEngineHost implements EngineHost {
     // Plain JSON copies (structured clone; specs are serializable by contract).
     this.sinks = sinks.map(s => ({ connectorId: s.connectorId, spec: structuredClone(s.spec) }));
     this.worker?.postMessage({ type: 'sinks', sinks: this.sinks });
+  }
+
+  supportsSink(spec: OutputSinkSpec): boolean {
+    return workerSupportsSink(spec);
+  }
+
+  openSinkSocket(url: string, handlers: SinkSocketHandlers): SinkSocket | null {
+    if (!this.worker || this.failed || typeof MessageChannel === 'undefined') return null;
+    return this.relays.openSocket(url, handlers);
   }
 
   requestSignatures(flat: Uint32Array, generation: number): void {

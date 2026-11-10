@@ -1063,39 +1063,12 @@ export const useEngineStore = defineStore('engine', () => {
     // Group indexes change with the layout.
     watch(layoutRevision, () => liveHub.refreshSignatureRequests());
 
-    // Engine output reaches the main thread on two paths (ADR 0005 D3). Both
-    // are pure consumers: frames are final (overrides and highlight are
-    // applied in the engine, D1) and never modified here. `onmessage` runs
-    // on the main thread, so a busy main thread delays both.
-
-    // 1) Legacy frame path: EVERY rendered frame to connectors without an
-    //    output sink (`sendFrame`, `onEngineState`). Full rate in P2 so the
-    //    output does not regress; from P3 on, sink connectors are fed by the
-    //    engine host and legacy connectors read previews.
-    engine.onLegacyFrame = (dmx: Uint8Array, elapsedMs: number) => {
-      connectionsStore.sendFrame(dmx);
-      connectionsStore.notifyEngineState({
-        bpm: engine.globalBpm.value,
-        elapsedMs,
-        beatTime: engine.beatTimeAt(),
-        dmxBuffer: dmx,
-      });
-    };
-
-    // 2) Preview path: the latest frame, at most once per display frame
-    //    (dropped, not queued, while the main thread is busy). Every UI
-    //    reader uses it: faders / address grid (`bufferRevision` +
-    //    `getOutputBuffer`), live hub, live bus, agent screenshots.
-    engine.onPreview = (dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => {
-      bufferLength.value = dmx.length;
-      bufferRevision.value++;
-      currentElapsed.value = elapsedMs;
-      // dmx comes from a transferred ArrayBuffer — owned by us, safe to keep
-      // (a view on it, typed as ArrayBuffer-backed; no copy, no change).
-      outputBuffer = new Uint8Array(dmx.buffer as ArrayBuffer, dmx.byteOffset, dmx.byteLength);
-      // Extension live values (no-op without subscribers).
-      liveHub.ingest(outputBuffer, elapsedMs, Date.now(), signatures);
-    };
+    // Engine output (ADR 0005 D2/D3): connectors with a running sink are
+    // served by the engine host itself (web: in the worker, every frame,
+    // independent of this thread). Everything else reads previews: the
+    // latest frame, at most once per display frame (dropped, not queued,
+    // while the main thread is busy). Frames are final (overrides and
+    // highlight are applied in the engine, D1) and never modified here.
 
     // Connector output sinks → engine host; sink status back onto connectors.
     outputRouter?.stop();
@@ -1103,7 +1076,31 @@ export const useEngineStore = defineStore('engine', () => {
       // shallowReactive list: the instances are not unwrapped at runtime.
       connectors: () => connectionsStore.connectors as unknown as readonly Connector[],
       setSinks: sinks => engine.setSinks(sinks),
+      supportsSink: spec => engine.supportsSink(spec),
     });
+
+    // Preview consumers: faders / address grid (`bufferRevision` +
+    // `getOutputBuffer`), live hub, live bus, agent screenshots, and the
+    // legacy connectors (`sendFrame` / `onEngineState`, not real-time).
+    engine.onPreview = (dmx: Uint8Array, elapsedMs: number, signatures?: SignatureFrame) => {
+      bufferLength.value = dmx.length;
+      bufferRevision.value++;
+      currentElapsed.value = elapsedMs;
+      // dmx comes from a transferred ArrayBuffer — owned by us, safe to keep
+      // (a view on it, typed as ArrayBuffer-backed; no copy, no change).
+      outputBuffer = new Uint8Array(dmx.buffer as ArrayBuffer, dmx.byteOffset, dmx.byteLength);
+      // Legacy connectors (those without a running sink).
+      const running = outputRouter?.running();
+      connectionsStore.sendFrame(outputBuffer, running);
+      connectionsStore.notifyEngineState({
+        bpm: engine.globalBpm.value,
+        elapsedMs,
+        beatTime: engine.beatTimeAt(),
+        dmxBuffer: outputBuffer,
+      }, running);
+      // Extension live values (no-op without subscribers).
+      liveHub.ingest(outputBuffer, elapsedMs, Date.now(), signatures);
+    };
     engine.onSinkEvent = event => outputRouter?.handleEvent(event);
 
     // Packet dispatch without rAF (ADR 0005 D8): every change of a packet's

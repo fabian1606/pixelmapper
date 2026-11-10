@@ -38,7 +38,7 @@ import RdmInspectorSection from './inspector/RdmInspectorSection.vue';
 export default defineExtension({
   id: 'connector-artnet',
   version: EXTENSION_VERSION,
-  apiVersion: '^1.8.0',
+  apiVersion: '^1.10.0',
   displayName: 'Art-Net output',
   description: 'Sends DMX universes as Art-Net through the Art-Net bridge (built into the desktop app, pmnet-bridge in the browser): to devices found on the network, or to a device IP that does not answer ArtPoll.',
   contributes: {

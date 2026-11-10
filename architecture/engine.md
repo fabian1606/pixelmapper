@@ -21,43 +21,63 @@ engine-store.ts                              WasmEngine (rs-engine-core)
   buildModifiersBin ──modifiers-sync──────►    WorkerPluginBridge.setTable + dispatch_bin(0x16)
   plugin-store loadWasm ──plugin-load─────►    WorkerPluginBridge.load (PluginInstance per instance)
   overrides / highlight / intensity ──────►    dispatch_bin(0x19 / 0x1A / 0x18)
-  OutputRouter ──sinks────────────────────►    stored (P2); P3 runs them here
+  OutputRouter ──sinks────────────────────►    SinkRuntime.setSinks (artnet/websocket, ws-frames)
+  connector ──socket.open + MessagePort───►    RelaySocket: the WebSocket to the bridge / strip node
+     (sinkSockets, control traffic) ◄─port─►     (control relayed, sink frames sent here)
                                                setInterval(16 ms): set_wall_clock → render
-                                                 (final output incl. overrides + highlight) → canvas.draw
-  onLegacyFrame(dmx, elapsed)     ◄─frame───   EVERY frame (legacy connectors, until P3)
-  → sendFrame / notifyEngineState
+                                                 (final output incl. overrides + highlight)
+                                                 → SinkRuntime.frame (encode + send, every frame)
+                                                 → canvas.draw
   onPreview(dmx, elapsed, sigs)   ◄─preview─   latest frame + clock + signature tuples,
   → faders, live hub, agent           │        only after the previous preview was acked,
-    screenshots (outputBuffer)        │        ≤ ~60 Hz (PreviewThrottle)
-                                  ──preview-ack─►
-  Watchdog: no frame for 1 s → respawn worker, replay packets/plugins/sinks,
-            suspend non-built-in plugins (toast)
+    screenshots (outputBuffer),       │        ≤ ~60 Hz (PreviewThrottle)
+    legacy connectors (sendFrame /    │
+    notifyEngineState, no sink)   ──preview-ack─►
+  OutputRouter.handleEvent        ◄─sink.stats / sink.error─
+  Watchdog                        ◄─heartbeat── every 250 ms (any message counts)
+    silent 1 s → respawn worker, replay packets/plugins/sinks, close relays
+    (connectors reconnect), suspend non-built-in plugins (toast)
 ```
 
 ### Engine host (ADR 0005 D4)
 
-The engine is a platform capability. `EngineHost` (`app/utils/engine/engine-host.ts`) is the contract: packets (`dispatch`, `syncModifiers`, `syncEffects`, `reset`), plugins (`loadPlugin`, `unloadPlugin`, `hasPlugin`, `resumePlugins`, `isTrustedPlugin`), clock (`setBpm`, `setSpeed`, `setEpoch`, `alignBeat`), outputs (`setSinks`, `requestSignatures`, `onPreview`, `onLegacyFrame`, `onEvent`) and the editor canvas (`canvas.init` / `post` / `capture`). Events are `plugin-error` / `plugin-log`, `engine.failed` (`EngineFailure`), `engine.respawned` (suspended plugin hashes) and the sink events `sink.error` / `sink.stats`.
+The engine is a platform capability. `EngineHost` (`app/utils/engine/engine-host.ts`) is the contract: packets (`dispatch`, `syncModifiers`, `syncEffects`, `reset`), plugins (`loadPlugin`, `unloadPlugin`, `hasPlugin`, `resumePlugins`, `isTrustedPlugin`), clock (`setBpm`, `setSpeed`, `setEpoch`, `alignBeat`), outputs (`setSinks`, optional `supportsSink` / `openSinkSocket`, `requestSignatures`, `onPreview`, `onEvent`) and the editor canvas (`canvas.init` / `post` / `capture`). Events are `plugin-error` / `plugin-log`, `engine.failed` (`EngineFailure`), `engine.respawned` (suspended plugin hashes) and the sink events `sink.error` / `sink.stats`.
 
-- **Web host:** `WorkerEngineHost` (`app/utils/engine/worker-engine-host.ts`) owns the worker. It caches every packet, plugin module, the sink set, the signature request and canvas messages so a respawned worker is replayed to the same state, and reports the respawn as `engine.respawned`.
+- **Web host:** `WorkerEngineHost` (`app/utils/engine/worker-engine-host.ts`) owns the worker. It caches every packet, plugin module, the sink set, the signature request and canvas messages so a respawned worker is replayed to the same state, and reports the respawn as `engine.respawned`. It runs `artnet` sinks over a WebSocket bridge and `ws-frames` sinks in the worker (`supportsSink` = `workerSupportsSink`, `sinks/support.ts`) and hands out worker-owned sockets (`openSinkSocket`, see *Output sinks*); a respawn reports every open relay closed (1006), so its connector reconnects to the new worker.
 - **Selection:** host code calls `createEngineHost()` from `#platform` (`app/platform/web/engine.ts`; the Tauri platform re-exports the web host until P5 adds the native one). Only the engine store creates the host. It is a host-only export like `getAppShell()`, not a field of the extension-visible `Platform`: extensions never drive the engine.
 - **`EffectEngine`** (`app/utils/engine/engine.ts`) is the facade the app uses, independent of the host: the modifier list and selection, the latest preview (`dmxBuffer`, `lastFrameAt`), tempo layers extrapolated from it (`clockAt`, `beatTimeAt`), `failure` / `generation` / `suspendedPlugins` refs (`generation` bumps on `engine.respawned`, so `FixtureCanvas` re-transfers a fresh `OffscreenCanvas`) and the canvas helpers. Feature code never sees the host or branches on the target.
 
-### Previews and legacy frames (ADR 0005 D3)
+### Previews and the legacy path (ADR 0005 D3)
 
-The worker posts two kinds of output messages, and the code keeps the two paths separate:
+Real-time output leaves the worker through its sinks (*Output sinks* below). The main thread only gets **previews**:
 
-| Path | Message | Rate | Consumers |
-|---|---|---|---|
-| **Legacy frames** | `frame` `{ dmx, elapsedMs }` | every rendered frame | `connectionsStore.sendFrame` and `notifyEngineState` (connectors without an output sink) |
-| **Previews** | `preview` `{ dmx, elapsedMs, clock, signatures? }` | at most one per display frame, latest wins | `outputBuffer` / `bufferRevision` (faders, address grid, universe inspector, 3D viewport), `liveHub.ingest` (extension live values), `engine.dmxBuffer` / `lastFrameAt` (agent screenshots, serial store), clock extrapolation |
+| Message | Rate | Consumers |
+|---|---|---|
+| `preview` `{ dmx, elapsedMs, clock, signatures? }` | at most one per display frame, latest wins | `outputBuffer` / `bufferRevision` (faders, address grid, universe inspector, 3D viewport), `liveHub.ingest` (extension live values), `engine.dmxBuffer` / `lastFrameAt` (agent screenshots, serial store), clock extrapolation, and the **legacy connector path**: `connectionsStore.sendFrame` / `notifyEngineState` for every connector whose sink the host does not run (`OutputRouter.running()` is skipped) |
+| `heartbeat` | every 250 ms | watchdog liveness only |
 
 **Pacing (`PreviewThrottle`, `app/utils/engine/preview-throttle.ts`).** A preview goes out only when the main thread acknowledged the previous one (`preview-ack`, posted by `WorkerEngineHost` after the preview's consumers ran) and at least `PREVIEW_MIN_INTERVAL_MS` (10 ms: a cap above the 16 ms engine tick that tolerates timer jitter; the ack keeps the real rate at what the main thread consumes, i.e. at most the display rate) after the last one. A frame skipped while waiting for the ack is kept and posted as soon as the ack arrives (newest wins), so a slow ack costs one round trip, not a tick. While the main thread is busy no ack arrives, so the worker skips previews instead of queuing them, and posts the then-latest frame once the main thread is free. A preview without an ack for `PREVIEW_STALE_AFTER_MS` (1 s) counts as lost, so a missing ack cannot stop previews for good. The ack was chosen over a main-thread `requestAnimationFrame` because rAF stops in hidden windows, while agent screenshots, live collaboration and extensions read previews there too; message events are not throttled like timers. Signature tuples travel with previews only, so live values update at preview rate.
 
-**Legacy path in P2.** Connectors still get every frame (`frame` messages), so output does not regress while sinks are only collected. `notifyEngineState` stays on this path because `ws-strip` and the ESP-NOW bridge send their output from `onEngineState`. From P3 on, sink connectors are fed inside the worker and the legacy path reads previews (D2: legacy connectors are not real-time); P7 removes the `frame` message.
+**Legacy path (P3).** The full-rate `frame` message is gone (and `EngineHost.onLegacyFrame` with it). Connectors without a running sink — on the web the serial ones (`serial`, `espnow-bridge`, ADR 0005 O1), a `websocket` strip node in direct mode, third-party connectors; in the desktop app everything the native host does not run — get `sendFrame` / `onEngineState` once per preview. That is ~60 Hz while the main thread is idle and nothing while it is blocked: these connectors are documented as not real-time (D2).
 
-### Output sinks (ADR 0005 D2)
+**Watchdog.** Every worker message is a heartbeat (`WorkerEngineHost` beats on any message; previews pause while the main thread is busy, so the worker also posts `heartbeat` every 250 ms). A blocked main thread is not a stall: the first check after the block may run before the queued heartbeats, so a check that itself ran more than the timeout late only re-baselines (`app/utils/plugins/watchdog.ts`). A real stall respawns the worker; the sink set is replayed and the relays are reported closed, so connectors open new worker sockets.
 
-`OutputRouter` (`app/utils/engine/output-router.ts`, started by `initEngine`) watches the connector set, each connector's `sinkRevision` and the reactive state its `outputSink()` reads, builds `{ connectorId, spec }[]` (`collectSinks`; a throwing `outputSink()` counts as no sink and is logged once) and calls `engine.setSinks` only when the set changed by value. Specs are plain JSON (`OutputSinkSpec` in `packages/extension-api/src/output-sinks.ts`, see [connectors.md](connectors.md#output-sinks-adr-0005-d2)). In P2 the worker only stores them (and gets them replayed after a respawn); no sink runs and no sink event arrives yet.
+**Hidden tab (browser limit).** The worker's `setInterval(16)` is the output clock. Chromium does not throttle dedicated-worker timers in a visible tab, and a main-thread block no longer touches sink output; a hidden tab may still be throttled by the browser (intensive timer throttling, energy saving), which no architecture can avoid on the web. Use the desktop app (native engine thread, P5) for shows that must run in the background. There is no UI hint for this yet (no existing place for such hints).
+
+### Output sinks (ADR 0005 D2, D5)
+
+`OutputRouter` (`app/utils/engine/output-router.ts`, started by `initEngine`) watches the connector set, each connector's `sinkRevision` and the reactive state its `outputSink()` reads, builds `{ connectorId, spec }[]` (`collectSinks`; a throwing `outputSink()` counts as no sink and is logged once) and calls `engine.setSinks` only when the set changed by value. Specs are plain JSON (`OutputSinkSpec` in `packages/extension-api/src/output-sinks.ts`, see [connectors.md](connectors.md#output-sinks-adr-0005-d2)). `running()` = the connectors whose spec the host supports (`supportsSink`); they get no legacy output.
+
+**Web: sinks in the worker (P3, `app/utils/engine/sinks/`).**
+- `SinkRuntime` (`sink-runtime.ts`) groups the supported sinks by kind and socket URL into drivers and calls them for **every rendered frame**, synchronously inside the tick, before the canvas draw. Nothing waits: no socket, not ready, or more than `MAX_BUFFERED_BYTES` (256 KiB) in the socket's `bufferedAmount` → the frame is dropped (latest state wins with the next frame) and counted. `sink.stats` (fps, drops, last send) per connector about once per second, `sink.error` from the drivers.
+- **Worker-owned sockets** (`relay-socket.ts`, extension API 1.10 `sinkSockets`): a connector calls `sinkSockets.open(url, handlers)`; the host (`sink-socket-relay.ts`) creates a `MessageChannel` and posts `socket.open { url, port }` to the worker, which opens the WebSocket. The connector's control messages go out unchanged, everything the peer sends comes back over the port (protocol: `relay-protocol.ts`), and the drivers of that URL send their frames into the same socket once the connector called `setReady(true)` (after its handshake). The peer sees one client, and the order of control and frame messages is the order of one socket. One socket per URL; a second `open` replaces the first.
+- **`ArtNetDriver`** (`artnet-driver.ts`): all `artnet` sinks of one bridge URL → ONE frame set per frame (`frame-set.ts`, parity-tested against the connector's encoder). The driver owns the connection's `dmxRoutes` table (stable route ids, re-sent before the next frame set when it changed or the socket became ready), sends it with command ids from `0x80000000` (the backend counts from 1) and consumes the results of those ids (a rejection = non-fatal `sink.error` of every connector on that bridge). Targets the bridge would refuse (Port-Address range, missing node id, not IPv4, broadcast — interfaces read from `hello` / `bridgeStatus`) never enter the table. The bridge limits the rate per node (RefreshRate, keepalive).
+- **`WsFramesDriver`** (`ws-frames-driver.ts`): `TYPE_STRIP_SLOTS` when the layouts change or the socket becomes ready, then one `TYPE_PIXEL_FRAME` per slot (`esp-encoding.ts`, parity-tested against `connector-esp/protocol.ts`).
+- Not run in the worker: `serial-esp` (O1, below) and `artnet` over the in-process bridge (desktop; the native host runs it).
+
+**O1 — serial in the worker: not done.** A transferred `port.writable` does not help: the WHATWG transfer steps pipe the cross-realm stream into the original stream in the original realm, so the underlying serial write still runs on the main thread's event loop, and Chromium's serial writable has no transfer optimizer. Measured in headless Chromium 151 with a main-thread `WritableStream` transferred to a worker that writes every 16 ms: worker writes max 20 ms apart, sink writes stalled for the whole 500 ms block and then burst (max 517 ms gap). The main thread also loses direct writes (the original stream is locked). A worker-owned port (`navigator.serial.getPorts()` in the worker, exposed in dedicated workers since Chrome 89, with control traffic relayed like the sockets) is viable but needs port re-identification and hardware validation; it is left for later. Web serial connectors stay on the legacy path.
+
+**Measured (P3 exit criterion, headless Chromium, `dev:nuxt`, real `pmnet-bridge serve` + `pmnet sim` behind a UDP relay counting ArtDmx per Port-Address):** before P3 (P2 legacy path) 41 ArtDmx/s idle, 3.6–4.0/s while the main thread runs 500 ms busy loops (gaps of ~500 ms); with the worker sink 41/s idle and 40.8–41.2/s blocked, max gap 37 ms, no gap over 100 ms. 41 instead of 44 is the bridge's 44 Hz cap on a 16 ms tick (frames at 16/32 ms spacing). Opt-in e2e of the same path in Node: `extensions/connector-artnet/e2e/worker-sinks.e2e.test.ts`.
 
 Sink events map back onto the connector (`applySinkEvent`): a fatal `sink.error` appends `[sink] stopped: …` to `logs` and sets `status = 'error'` + `errorMessage`; a non-fatal one only logs (the same message at most once per 5 s); `sink.stats` updates the reactive `router.stats` per connector (fps, drops, total drops, last send), and the first send after a fatal sink error clears it again (`status = 'connected'`). A status the connector set itself (e.g. Art-Net node offline) is never touched.
 
@@ -121,7 +141,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 
 ### Signature readback (live values)
 
-`read_signatures(requests)` returns the normalized tuple of each requested `(group index, signature)` after the last render — 3 f32 per request, NaN when the fixture lacks the channels. `scalar` reads the DIMMER channel (else the first channel), `rgb`/`panTilt` the first matching head. The worker attaches the tuples to frame messages only while extensions subscribe to `signature` live targets (see [extensions.md](extensions.md)).
+`read_signatures(requests)` returns the normalized tuple of each requested `(group index, signature)` after the last render — 3 f32 per request, NaN when the fixture lacks the channels. `scalar` reads the DIMMER channel (else the first channel), `rgb`/`panTilt` the first matching head. The worker attaches the tuples to previews only while extensions subscribe to `signature` live targets (see [extensions.md](extensions.md)).
 
 `read_head_signatures(requests)` is the per-head variant used by observation previews ([observability.md](observability.md)): flat `(group index, head index, signature id, channel type id or 255)` quads, 3 f32 each (NaN = unavailable); scalar reads the head's channel of the given type (255 = DIMMER, else the head's first channel).
 
@@ -347,7 +367,7 @@ The store builds binary packets when the model changes and dispatches only chang
 
 **Dispatch without rAF (ADR 0005 D8, P1).** A `flush: 'sync'` watcher on every packet input (the revision refs, levels, `overrideMap`, `highlightedFixtureIds`) schedules `dispatchChanged()` through `createMicrotaskCoalescer` (`utils/engine/dispatch-scheduling.ts`): all changes of one task go to the worker together in a microtask at the end of that same task, once per packet type, whatever wrote the ref (store action, watcher, live op, MIDI handler, timer). `subarray(5)` strips the framing header. Before P1 a `requestAnimationFrame` loop did this, which stopped in a hidden window and waited behind long tasks. `flushEngineOutput()` keeps its semantics — rebuild + immediate dispatch, leading + trailing throttle over one 16 ms window — but the trailing flush is a `setTimeout` (`createFlushThrottle`), and a call after the window has passed runs at once even when the timer is late; the old rAF-based throttle stalled every flush after the first one while the window was hidden. After `engine.reset()` (project load) `invalidateDispatched()` makes the next dispatch re-send every packet, including intensity, overrides and highlight.
 
-**Pure consumers.** `engine.onLegacyFrame` (every frame → `sendFrame`, `notifyEngineState`) and `engine.onPreview` (latest frame → `outputBuffer`, `bufferRevision`, live hub) run on the main thread (`onmessage`, so a busy thread delays them) and never modify the frame. Overrides and the highlight are applied in the engine (D1). See *Previews and legacy frames*.
+**Pure consumer.** `engine.onPreview` (latest frame → `outputBuffer`, `bufferRevision`, live hub, and the legacy connectors via `sendFrame` / `notifyEngineState`, skipping `outputRouter.running()`) runs on the main thread (`onmessage`, so a busy thread delays it) and never modifies the frame. Overrides and the highlight are applied in the engine (D1). Real-time output does not pass through here (worker sinks). See *Previews and the legacy path*.
 
 **Long-task monitor (dev only).** `plugins/long-task-monitor.client.ts` → `utils/long-task-monitor.ts` logs main-thread tasks over 50 ms as `[perf] long task N ms (…)`, with the `trace()` measures (`utils/perf.ts`: packet builds, flushes) that overlap the task as a hint at the cause. It uses `PerformanceObserver` `longtask` where available (Chromium); WebKit / WKWebView has no `longtask`, so there a 20 ms `setTimeout` probe reports how late it fired (skipped while the document is hidden, where timers are throttled anyway). The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Frames come back on the two paths above (legacy frames → connectors, previews → live hub and UI), unchanged.
 
