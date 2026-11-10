@@ -62,7 +62,10 @@ export abstract class SerialPortConnector extends ConnectorBase {
         onData: chunk => this.handleChunk(chunk),
         onDrop: error => this.handleDrop(error),
       });
-      this.portToken = `${this.id}#${++this.openCount}`;
+      // The desktop app names the native connection (the engine writes to it
+      // directly, ADR 0005 P6); elsewhere the token only has to change per open.
+      const openCount = ++this.openCount;
+      this.portToken = this.connection.portToken ?? `${this.id}#${openCount}`;
       this.onOpen();
       await this.waitForLine(l => this.bootMarkers.some(m => l.startsWith(m)), 3000).catch(() => {
         this.pushLog(`[${this.tag}] boot wait timed out — proceeding`);

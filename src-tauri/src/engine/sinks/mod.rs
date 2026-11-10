@@ -12,16 +12,26 @@
 //! ```
 //!
 //! Each spec is parsed on its own, so one bad spec only fails its connector
-//! (`sink.error`, fatal). Supported natively: `artnet` over the in-process
-//! bridge. `ws-frames` and `serial-esp` follow in P6 and are reported as
-//! unsupported until then.
+//! (`sink.error`, fatal). Supported natively ([`NATIVE_SINK_KINDS`]):
+//!
+//! - `artnet` over the in-process bridge (`artnet.rs`, P5);
+//! - `serial-esp` with both encodings, `esp-dmx` and `esp-color`, on ports
+//!   the connector opened through the native serial API (`serial_esp.rs`, P6).
+//!
+//! `ws-frames` stays on the legacy path in the desktop app: the strip node
+//! firmware (`pio-ws`) feeds all WebSocket clients into one shared byte ring
+//! and parser and resets it when any client disconnects, so a second
+//! (native) client next to the connector's own socket could corrupt frames.
 //!
 //! The engine thread calls [`SinkSet::submit`] with every frame; sinks never
 //! block it (they hand the frame to a latest-wins slot that their own task
-//! drains, see `artnet.rs`).
+//! or thread drains, see `artnet.rs`, `serial_port_writer.rs`).
 
 pub mod artnet;
 pub mod artnet_link;
+pub mod esp_protocol;
+pub mod serial_esp;
+pub mod serial_port_writer;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,12 +42,26 @@ use serde_json::Value;
 use super::events::EngineEvent;
 use artnet::{ArtNetOutput, ArtNetSinkSpec, BridgeEndpoint};
 pub use artnet_link::ArtNetLink;
+use serial_esp::{SerialEspOutputs, SerialEspSinkSpec};
+pub use serial_esp::SerialResolver;
+
+/// Sink kinds the desktop engine runs natively, as `(kind, variant)`: the
+/// variant is the Art-Net bridge `transport` or the ESP `encoding`. Every
+/// other spec is answered with a fatal `sink.error`; the TypeScript host
+/// keeps those connectors on the legacy path (mirror:
+/// `app/platform/tauri/native-sinks.ts`, keep both in sync).
+pub const NATIVE_SINK_KINDS: &[(&str, &str)] = &[("artnet", "in-process"), ("serial-esp", "esp-dmx"), ("serial-esp", "esp-color")];
 
 /// Callback that delivers events to the UI from any thread.
 pub type Emit = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
 /// Interval of `sink.stats` events.
 pub const STATS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// [`NATIVE_SINK_KINDS`] as text for error messages (`artnet/in-process, …`).
+fn native_kinds_text() -> String {
+    NATIVE_SINK_KINDS.iter().map(|(k, v)| format!("{k}/{v}")).collect::<Vec<_>>().join(", ")
+}
 
 /// A connector's sink as handed to `engine_set_sinks` (`SinkAssignment` in `engine-host.ts`).
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -54,6 +78,8 @@ pub struct SinkAssignment {
 pub enum ParsedSpec {
     /// Art-Net through the bridge.
     ArtNet(ArtNetSinkSpec),
+    /// ESP over a native serial port.
+    SerialEsp(SerialEspSinkSpec),
     /// A kind the native host does not run (yet).
     Unsupported(String),
 }
@@ -65,6 +91,9 @@ pub fn parse_spec(spec: &Value) -> Result<ParsedSpec, String> {
         "artnet" => serde_json::from_value::<ArtNetSinkSpec>(spec.clone())
             .map(ParsedSpec::ArtNet)
             .map_err(|e| format!("invalid artnet sink spec: {e}")),
+        "serial-esp" => serde_json::from_value::<SerialEspSinkSpec>(spec.clone())
+            .map(ParsedSpec::SerialEsp)
+            .map_err(|e| format!("invalid serial-esp sink spec: {e}")),
         other => Ok(ParsedSpec::Unsupported(other.to_string())),
     }
 }
@@ -74,6 +103,8 @@ pub fn parse_spec(spec: &Value) -> Result<ParsedSpec, String> {
 pub struct SinkEnv {
     /// The in-process Art-Net bridge, if available.
     pub artnet: Option<Arc<dyn ArtNetLink>>,
+    /// Resolver of native serial port tokens (the app's `SerialPorts`), if available.
+    pub serial: Option<Arc<dyn SerialResolver>>,
     /// Event delivery (sink errors from transport tasks).
     pub emit: Emit,
 }
@@ -82,20 +113,19 @@ pub struct SinkEnv {
 pub struct SinkSet {
     env: SinkEnv,
     artnet: Option<ArtNetOutput>,
-    /// Connectors with a running sink (stats are sent for these).
-    active: Vec<String>,
+    serial: Option<SerialEspOutputs>,
     stats_at: Option<Instant>,
 }
 
 impl SinkSet {
     /// No sinks yet.
     pub fn new(env: SinkEnv) -> Self {
-        Self { env, artnet: None, active: Vec::new(), stats_at: None }
+        Self { env, artnet: None, serial: None, stats_at: None }
     }
 
     /// True while at least one sink runs (App Nap opt-out, `activity.rs`).
     pub fn is_active(&self) -> bool {
-        !self.active.is_empty()
+        self.artnet.as_ref().is_some_and(|a| !a.connectors().is_empty()) || self.serial.as_ref().is_some_and(SerialEspOutputs::is_active)
     }
 
 
@@ -105,6 +135,7 @@ impl SinkSet {
         let mut events = Vec::new();
         let error = |connector_id: &str, message: String| EngineEvent::SinkError { connector_id: connector_id.to_string(), message, fatal: true, at: wall_ms };
         let mut artnet_specs: Vec<(String, ArtNetSinkSpec)> = Vec::new();
+        let mut serial_specs: Vec<(String, SerialEspSinkSpec)> = Vec::new();
         for a in assignments {
             match parse_spec(&a.spec) {
                 Ok(ParsedSpec::ArtNet(spec)) => match &spec.bridge {
@@ -113,25 +144,28 @@ impl SinkSet {
                         events.push(error(&a.connector_id, format!("the desktop engine sends Art-Net through the built-in bridge, not {url}")))
                     }
                 },
-                Ok(ParsedSpec::Unsupported(kind)) => {
-                    events.push(error(&a.connector_id, format!("sink kind {kind:?} is not supported by the desktop engine yet (ADR 0005 P6)")))
-                }
+                Ok(ParsedSpec::SerialEsp(spec)) => serial_specs.push((a.connector_id.clone(), spec)),
+                Ok(ParsedSpec::Unsupported(kind)) if kind == "ws-frames" => events.push(error(
+                    &a.connector_id,
+                    "ws-frames sinks are not run by the desktop engine (the strip node accepts one data client); this connector stays on the legacy path".into(),
+                )),
+                Ok(ParsedSpec::Unsupported(kind)) => events.push(error(&a.connector_id, format!("sink kind {kind:?} is not supported by the desktop engine (native: {})", native_kinds_text()))),
                 Err(message) => events.push(error(&a.connector_id, message)),
             }
         }
 
-        self.active.clear();
+        self.apply_serial(&serial_specs, &mut events, wall_ms);
         if artnet_specs.is_empty() {
             // Dropping the output ends its bridge session (no orphaned refresh).
             self.artnet = None;
         } else if let Some(link) = &self.env.artnet {
             let out = self.artnet.get_or_insert_with(|| ArtNetOutput::start(link.as_ref(), Arc::clone(&self.env.emit)));
-            let (accepted, problems) = out.set_specs(&artnet_specs);
+            let (_, problems) = out.set_specs(&artnet_specs);
             for (connector_id, message) in problems {
                 events.push(EngineEvent::SinkError { connector_id, message, fatal: false, at: wall_ms });
             }
-            self.active.extend(accepted);
         } else {
+            self.artnet = None;
             for (id, _) in &artnet_specs {
                 events.push(error(id, "the built-in Art-Net bridge is not available".into()));
             }
@@ -139,9 +173,28 @@ impl SinkSet {
         events
     }
 
+    /// Applies the `serial-esp` specs (unresolvable tokens are fatal per connector).
+    fn apply_serial(&mut self, specs: &[(String, SerialEspSinkSpec)], events: &mut Vec<EngineEvent>, wall_ms: f64) {
+        let Some(resolver) = &self.env.serial else {
+            for (id, _) in specs {
+                events.push(EngineEvent::SinkError { connector_id: id.clone(), message: "native serial ports are not available".into(), fatal: true, at: wall_ms });
+            }
+            self.serial = None;
+            return;
+        };
+        let out = self.serial.get_or_insert_with(|| SerialEspOutputs::new(Arc::clone(resolver), Arc::clone(&self.env.emit)));
+        let (_, problems) = out.set_specs(specs);
+        for (connector_id, message) in problems {
+            events.push(EngineEvent::SinkError { connector_id, message, fatal: true, at: wall_ms });
+        }
+    }
+
     /// Hands one final frame to every sink (never blocks).
     pub fn submit(&mut self, dmx: &[u8]) {
         if let Some(out) = &mut self.artnet {
+            out.submit(dmx);
+        }
+        if let Some(out) = &mut self.serial {
             out.submit(dmx);
         }
     }
@@ -161,6 +214,11 @@ impl SinkSet {
             let s = a.take_stats(dt);
             for connector_id in a.connectors() {
                 out.push(EngineEvent::SinkStats { connector_id: connector_id.clone(), fps: s.fps, drops: s.drops, last_send_at: s.last_send_at });
+            }
+        }
+        if let Some(serial) = &mut self.serial {
+            for (connector_id, s) in serial.take_stats(dt) {
+                out.push(EngineEvent::SinkStats { connector_id, fps: s.fps, drops: s.drops, last_send_at: s.last_send_at });
             }
         }
     }
@@ -204,6 +262,19 @@ mod tests {
     }
 
     #[test]
+    fn every_native_kind_parses_to_a_supported_spec() {
+        for (kind, variant) in NATIVE_SINK_KINDS {
+            let spec = match *kind {
+                "artnet" => json!({"kind": kind, "bridge": {"transport": variant}, "routes": [], "sync": false}),
+                "serial-esp" if *variant == "esp-dmx" => json!({"kind": kind, "encoding": variant, "portToken": "native-serial:1", "universes": [1]}),
+                "serial-esp" => json!({"kind": kind, "encoding": variant, "portToken": "native-serial:1", "channels": {"r": 0, "g": 1, "b": 2, "dimmer": -1}, "heartbeatMs": 1000}),
+                other => panic!("no test spec for {other}"),
+            };
+            assert!(!matches!(parse_spec(&spec), Ok(ParsedSpec::Unsupported(_)) | Err(_)), "{kind}/{variant}");
+        }
+    }
+
+    #[test]
     fn assignments_deserialize_from_the_ipc_json() {
         let a: Vec<SinkAssignment> = serde_json::from_value(json!([{"connectorId": "c1", "spec": {"kind": "serial-esp"}}])).unwrap();
         assert_eq!(a[0].connector_id, "c1");
@@ -212,7 +283,7 @@ mod tests {
     #[test]
     fn unsupported_and_bad_specs_fail_only_their_connector() {
         let emit: Emit = Arc::new(|_| {});
-        let mut set = SinkSet::new(SinkEnv { artnet: None, emit });
+        let mut set = SinkSet::new(SinkEnv { artnet: None, serial: None, emit });
         let events = set.apply(
             &[
                 SinkAssignment { connector_id: "a".into(), spec: json!({"kind": "serial-esp", "encoding": "esp-dmx"}) },

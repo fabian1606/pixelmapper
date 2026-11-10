@@ -311,6 +311,8 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 
 `Connector.outputSink?(): OutputSinkSpec | null` and `Connector.sinkRevision?: Ref<number>` (both optional; `ConnectorBase` provides `sinkRevision`, a `null` default and `bumpSinkRevision()`) let a connector describe its real-time output for the engine host (ADR 0005 D2). The types live in `packages/extension-api/src/output-sinks.ts`: `OutputSinkSpec` (`artnet`, `ws-frames` / `esp-pixels`, `serial-esp` / `esp-dmx` and `esp-color`) and the status events `sink.error` (`SinkErrorEvent`) / `sink.stats` (`SinkStatsEvent`, union `OutputSinkEvent`), which the host maps onto the connector's `status` and `logs`. Details: [connectors.md](connectors.md#output-sinks-adr-0005-d2). Connectors that extend `ConnectorBase` and call `bumpSinkRevision()` need a host with API ≥ 1.8 (`connector-artnet` 2.2.0 and `connector-esp` 1.2.0 declare `^1.8.0`).
 
+**API 1.9:** optional `SerialConnection.portToken` — the platform's name for an open serial connection, under which the engine host writes to it without JavaScript (desktop: `native-serial:<handle>`, unique per open; absent on the web). `connector-esp` 1.3.0 puts it into its `serial-esp` specs when present and falls back to `<id>#<open count>`, so it still runs on 1.8 hosts (`apiVersion` stays `^1.8.0`).
+
 ## API versions
 
 `API_VERSION` (`packages/extension-api/src/manifest.ts`) is the semver of the API package; extensions declare a compatible range in `apiVersion`. Additive changes (new optional fields, new exports) are a minor bump; removals are also minor while there are no third-party extensions (ADR 0003 Status, API 1.6.0). The sections above are tagged with the version that introduced them.
@@ -325,3 +327,4 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 | 1.6 | `Platform.udp` removed |
 | 1.7 | `Platform.http`, `Platform.resources`; `saveCustomFixtureDefinition` async |
 | 1.8 | Output sinks: `OutputSinkSpec`, `Connector.outputSink()`, `Connector.sinkRevision`, `ConnectorBase.bumpSinkRevision()`, `sink.error` / `sink.stats` events (ADR 0005 D2) |
+| 1.9 | `SerialConnection.portToken` (native serial sink, ADR 0005 P6) |
