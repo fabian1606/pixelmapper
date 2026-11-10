@@ -229,4 +229,4 @@ defineController({
 })
 ```
 
-Drivers extend `ControllerDriverBase` (status, logs, `onInput`/`emitInput`, `sendFeedback`). The core keeps the instances (`controller-store.ts`), the per-project controller list (live mode), and the generic **controller-twin** live widget that renders any registered definition (amendment A18). Design sources of layouts live in `docs/controller-designs/`.
+Drivers extend `ControllerDriverBase` (status, logs, `onInput`/`emitInput`, `sendFeedback`). A driver's LED dedup cache must only hold writes that really reached an output and must be cleared whenever the device may have lost its LEDs (connect, unplug, disconnect); the twin resends every LED when the status becomes `connected` (ADR 0005 P0, APC Mini mk2 driver). The core keeps the instances (`controller-store.ts`), the per-project controller list (live mode), and the generic **controller-twin** live widget that renders any registered definition (amendment A18). Design sources of layouts live in `docs/controller-designs/`.
