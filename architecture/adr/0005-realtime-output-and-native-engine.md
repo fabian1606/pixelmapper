@@ -105,7 +105,7 @@ interface EngineHost {
 - A dedicated engine thread with deadline scheduling: absolute next-frame time, `sleep` until shortly before, then a short spin. It does not use JS timers.
 - `NSProcessInfo.beginActivity(.userInitiated | .latencyCritical)` while at least one sink is active, so App Nap does not throttle the process. After that, `backgroundThrottling: "disabled"` is only needed for UI smoothness, not for output.
 - **Art-Net sink:** calls the bridge core of `pmnet-bridge` directly. It already runs in-process in `src-tauri/src/artnet.rs`, including `DmxRouter` (RefreshRate limiting, 1 s keepalive).
-- **Serial sink:** native `serialport` (ADR 0003 step 3, still open), with the same ESP protocol encoding as `extensions/connector-esp/protocol.ts`, ported to Rust and tested against the TS encoder.
+- **Serial sink:** native `serialport` (ADR 0003 step 3, done: the sink writes through `SerialPorts::writer_by_path(portToken)` / `SerialWriter::write_all` of `src-tauri/src/serial.rs`, sharing the port the connector opened), with the same ESP protocol encoding as `extensions/connector-esp/protocol.ts`, ported to Rust and tested against the TS encoder.
 - **Canvas:** `rs-engine-canvas` stays in the webview worker and is fed by previews instead of the engine directly.
 
 ### D7 — Native `ModifierRuntime` with wasmtime
