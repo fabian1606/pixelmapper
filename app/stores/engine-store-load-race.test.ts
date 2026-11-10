@@ -17,6 +17,10 @@ import { FakeSyncServer } from '~/utils/sync/sync-test-server';
  * `Worker`); the test controls when the worker reports `ready`.
  */
 
+// Every test re-imports the engine module graph after `vi.resetModules()`;
+// under a fully parallel run that import alone has exceeded the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
 // ── Fakes ────────────────────────────────────────────────────────────────────
 
 /** Stubbed engine workers; `ready()` delivers the worker's ready message. */
