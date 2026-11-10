@@ -88,8 +88,14 @@ function renderFrame(engine: WasmEngine) {
   // thread never modifies it. Two paths (ADR 0005 D3):
   postLegacyFrame(view, elapsed);
   if (previews.due(now)) {
-    postPreview(engine, view, elapsed, clock);
+    postPreview(buildPreview(engine, view, elapsed, clock));
     previews.posted(now);
+    pendingPreview = null;
+  }
+  else if (previews.awaitingAck) {
+    // Latest wins: keep this frame and post it as soon as the ack arrives,
+    // instead of waiting for the next tick.
+    pendingPreview = buildPreview(engine, view, elapsed, clock);
   }
 
   try {
@@ -109,24 +115,41 @@ function postLegacyFrame(view: Uint8Array, elapsed: number) {
   (self as unknown as Worker).postMessage({ type: 'frame', dmx, elapsedMs: elapsed }, [dmx.buffer]);
 }
 
+/** A preview message ready to post, with its transferables. */
+interface PreviewMessage {
+  message: Record<string, unknown>;
+  transfer: Transferable[];
+}
+
 /**
- * Preview path (D3): the latest final frame with its clock and signature
- * tuples, at most once per display frame and only after the main thread
- * acknowledged the previous preview (`PreviewThrottle`).
+ * Newest frame skipped while the previous preview waited for its ack; it is
+ * posted when the ack arrives (latest wins, older ones are dropped).
  */
-function postPreview(engine: WasmEngine, view: Uint8Array, elapsed: number, clock: Record<string, number>) {
+let pendingPreview: PreviewMessage | null = null;
+
+/**
+ * Preview path (D3): the final frame with its clock and signature tuples
+ * (copied now, so it stays valid after later renders).
+ */
+function buildPreview(engine: WasmEngine, view: Uint8Array, elapsed: number, clock: Record<string, number>): PreviewMessage {
   const dmx = view.slice();
   if (signatureRequests.length > 0) {
     // Requested signature tuples (3 f32 each) travel with the preview.
     const values = engine.read_signatures(signatureRequests);
-    (self as unknown as Worker).postMessage(
-      { type: 'preview', dmx, elapsedMs: elapsed, clock, signatures: { generation: signatureGeneration, values } },
-      [dmx.buffer, values.buffer],
-    );
+    return {
+      message: { type: 'preview', dmx, elapsedMs: elapsed, clock, signatures: { generation: signatureGeneration, values } },
+      transfer: [dmx.buffer, values.buffer],
+    };
   }
-  else {
-    (self as unknown as Worker).postMessage({ type: 'preview', dmx, elapsedMs: elapsed, clock }, [dmx.buffer]);
-  }
+  return { message: { type: 'preview', dmx, elapsedMs: elapsed, clock }, transfer: [dmx.buffer] };
+}
+
+/**
+ * Posts a preview — at most once per display frame and only after the main
+ * thread acknowledged the previous one (`PreviewThrottle`).
+ */
+function postPreview(preview: PreviewMessage) {
+  (self as unknown as Worker).postMessage(preview.message, preview.transfer);
 }
 
 /**
@@ -283,6 +306,14 @@ function handleMessage(e: MessageEvent) {
     case 'preview-ack':
       // The main thread consumed the last preview; the next one may go out.
       previews.ack();
+      if (pendingPreview) {
+        const now = Date.now();
+        if (previews.due(now)) {
+          postPreview(pendingPreview);
+          previews.posted(now);
+          pendingPreview = null;
+        }
+      }
       break;
     case 'sinks':
       // P2: collected only (see `sinks`); P3 opens/updates the sinks here.
@@ -298,6 +329,7 @@ function handleMessage(e: MessageEvent) {
       engine.reset_clock(bpm);
       lastTime = Date.now();
       previews.reset();
+      pendingPreview = null;
       renderHandle = setInterval(tick, 16);
       break;
     case 'canvas.init':

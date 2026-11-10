@@ -9,10 +9,14 @@
  *   one (`preview-ack`, sent after its consumers ran). A busy main thread
  *   therefore never accumulates previews: the host skips them and posts the
  *   then-latest frame once the main thread is free again (latest wins).
- * - At most one preview per `minIntervalMs` (default ~60 Hz) even when the
- *   main thread acknowledges faster.
+ * - At most one preview per `minIntervalMs` (default 10 ms, a jitter-tolerant
+ *   cap above the 16 ms engine tick) even when the main thread acknowledges
+ *   faster.
  * - A preview unacknowledged for `staleAfterMs` counts as lost and the next
  *   one is posted anyway, so a missing ack can never stop previews for good.
+ * - The worker keeps the newest frame skipped while waiting (`awaitingAck`)
+ *   and posts it right when the ack arrives, so a slow ack costs latency of
+ *   at most one round trip, not a whole tick.
  *
  * Why not rAF on the main thread: rAF stops in hidden windows, but agent
  * screenshots, live collaboration and extensions read previews there too;
@@ -20,8 +24,13 @@
  * throttled like timers.
  */
 
-/** Default minimum spacing of previews (≈ one 60 Hz display frame, minus jitter). */
-export const PREVIEW_MIN_INTERVAL_MS = 15;
+/**
+ * Default minimum spacing of previews: caps them at 100 Hz. The engine
+ * ticks every 16 ms with timer jitter of a few ms, so a cap at exactly one
+ * 60 Hz frame (16.7 ms) would skip every jittery tick; the ack keeps the
+ * real rate at what the main thread consumes (≤ display rate).
+ */
+export const PREVIEW_MIN_INTERVAL_MS = 10;
 
 /** Default time after which an unacknowledged preview counts as lost. */
 export const PREVIEW_STALE_AFTER_MS = 1000;
@@ -70,6 +79,14 @@ export class PreviewThrottle {
   /** The main thread consumed the last preview. */
   ack(): void {
     this.inFlight = false;
+  }
+
+  /**
+   * True while the last preview waits for its ack (and is not yet stale):
+   * the caller may keep the newest frame and post it on `ack()`.
+   */
+  get awaitingAck(): boolean {
+    return this.inFlight;
   }
 
   /** Frames skipped since the last posted preview. */

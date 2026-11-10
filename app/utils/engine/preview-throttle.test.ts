@@ -26,7 +26,18 @@ describe('PreviewThrottle', () => {
     expect(posted).toEqual([0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160]);
   });
 
-  it('caps faster engines at the display rate', () => {
+  it('tolerates timer jitter of the 16 ms tick', () => {
+    const t = new PreviewThrottle();
+    const times = [0, 13, 31, 44, 63, 76, 95];
+    const posted = times.filter((now) => {
+      const ok = t.due(now);
+      if (ok) { t.posted(now); t.ack(); }
+      return ok;
+    });
+    expect(posted).toEqual(times);
+  });
+
+  it('caps faster engines', () => {
     // 4 ms frames (250 Hz): at most one preview per PREVIEW_MIN_INTERVAL_MS.
     const posted = run(new PreviewThrottle(), 4, 100, 0);
     for (let i = 1; i < posted.length; i++) expect(posted[i]! - posted[i - 1]!).toBeGreaterThanOrEqual(PREVIEW_MIN_INTERVAL_MS);
@@ -46,6 +57,18 @@ describe('PreviewThrottle', () => {
     t.posted(512);
     expect(t.skippedSinceLastPost).toBe(0);
     expect(t.due(528)).toBe(false);
+  });
+
+  it('reports while it waits for an ack (the worker keeps the newest frame meanwhile)', () => {
+    const t = new PreviewThrottle();
+    expect(t.awaitingAck).toBe(false);
+    t.posted(0);
+    expect(t.awaitingAck).toBe(true);
+    expect(t.due(16)).toBe(false);
+    t.ack();
+    expect(t.awaitingAck).toBe(false);
+    // Ack after the skipped tick: the kept frame may go out right away.
+    expect(t.due(20)).toBe(true);
   });
 
   it('treats a preview unacknowledged for too long as lost', () => {
