@@ -12,8 +12,9 @@
  *   previews as `ArrayBuffer`s (`engine-preview.ts`), events as JSON shaped
  *   like `EngineEvent`. Every preview is acked after its consumers ran
  *   (the engine keeps at most two in flight and drops newer frames, D3).
- * - **Legacy frames** (`onLegacyFrame`, connectors without a native sink)
- *   are fed from the previews: one per engine frame while the UI keeps up.
+ * - **Legacy connectors** (no native sink) are fed by the engine store from
+ *   these previews (`OutputRouter.running()` decides who is skipped); the
+ *   engine sends one per engine frame while the UI keeps up.
  * - **Sinks:** only kinds the engine runs natively reach `engine_set_sinks`
  *   (`isNativeSinkSpec`, `native-sinks.ts`: Art-Net over the built-in
  *   bridge, `serial-esp` on a native port). Everything else (`ws-frames`,
@@ -34,7 +35,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import type { OutputSinkSpec } from '@pixelmapper/extension-api';
 import { ENGINE_ABI_VERSION, type EngineFailure } from '../../utils/engine/engine-abi';
 import type {
-  EngineCanvasHost, EngineEvent, EngineHost, EngineLegacyFrame, EnginePreview, SinkAssignment,
+  EngineCanvasHost, EngineEvent, EngineHost, EnginePreview, SinkAssignment,
 } from '../../utils/engine/engine-host';
 import { CommandLane } from './engine-commands';
 import { decodePreview, isPreviewMessage } from './engine-preview';
@@ -110,7 +111,6 @@ export class TauriEngineHost implements EngineHost {
   private reportedBadPreview = false;
 
   private readonly previews = new Listeners<EnginePreview>();
-  private readonly legacyFrames = new Listeners<EngineLegacyFrame>();
   private readonly events = new Listeners<EngineEvent>();
 
   /** Plugin hashes this page sent (`hasPlugin`). */
@@ -197,7 +197,7 @@ export class TauriEngineHost implements EngineHost {
   }
 
   /**
-   * One preview: legacy connectors, then the UI consumers, then the canvas;
+   * One preview: the consumers (UI and legacy connectors), then the canvas;
    * the ack goes out last (also when a consumer threw), so the engine sends
    * the next preview only once this one was handled.
    */
@@ -210,7 +210,6 @@ export class TauriEngineHost implements EngineHost {
     }
     const { preview, seq } = decoded;
     try {
-      this.legacyFrames.emit({ dmx: preview.dmx, elapsedMs: preview.elapsedMs });
       this.previews.emit(preview);
       this.canvasHost.draw(preview.dmx, preview.elapsedMs);
     }
@@ -250,10 +249,6 @@ export class TauriEngineHost implements EngineHost {
 
   onPreview(cb: (preview: EnginePreview) => void): () => void {
     return this.previews.add(cb);
-  }
-
-  onLegacyFrame(cb: (frame: EngineLegacyFrame) => void): () => void {
-    return this.legacyFrames.add(cb);
   }
 
   onEvent(cb: (event: EngineEvent) => void): () => void {

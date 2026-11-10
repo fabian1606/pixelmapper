@@ -313,6 +313,8 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 
 **API 1.9:** optional `SerialConnection.portToken` — the platform's name for an open serial connection, under which the engine host writes to it without JavaScript (desktop: `native-serial:<handle>`, unique per open; absent on the web). `connector-esp` 1.3.0 puts it into its `serial-esp` specs when present and falls back to `<id>#<open count>`, so it still runs on 1.8 hosts (`apiVersion` stays `^1.8.0`).
 
+**API 1.10:** `sinkSockets.open(url, handlers): SinkSocket | null` (`packages/extension-api/src/output-sinks.ts`) — a WebSocket owned by the engine host (web: the engine worker). The connector keeps its control traffic (`send`, `onMessage`, `onOpen`, `onClose`) and calls `setReady(true)` once its handshake is done; the host then sends the frames of every sink whose URL equals the socket's URL (`ArtNetSinkSpec.bridge.url`, `WsFramesSinkSpec.url`) into the same socket, so the peer sees one client and one ordered stream. One socket per URL; a terminated worker reports `onClose(1006)` and the connector reconnects. `null` without a host, on hosts before 1.10 and where the host owns no sockets (the native desktop engine host, P5): open your own WebSocket and return no sink (legacy path). `connector-artnet` 2.3.0 (`worker-relay-transport.ts`) and `connector-esp` 1.4.0 (`node-socket.ts`) use it and declare `^1.10.0`. Hosts without a worker: `HostApi.sinkSockets` is optional.
+
 ## API versions
 
 `API_VERSION` (`packages/extension-api/src/manifest.ts`) is the semver of the API package; extensions declare a compatible range in `apiVersion`. Additive changes (new optional fields, new exports) are a minor bump; removals are also minor while there are no third-party extensions (ADR 0003 Status, API 1.6.0). The sections above are tagged with the version that introduced them.
@@ -328,3 +330,4 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 | 1.7 | `Platform.http`, `Platform.resources`; `saveCustomFixtureDefinition` async |
 | 1.8 | Output sinks: `OutputSinkSpec`, `Connector.outputSink()`, `Connector.sinkRevision`, `ConnectorBase.bumpSinkRevision()`, `sink.error` / `sink.stats` events (ADR 0005 D2) |
 | 1.9 | `SerialConnection.portToken` (native serial sink, ADR 0005 P6) |
+| 1.10 | `sinkSockets` (`SinkSocketApi`, `SinkSocket`, `SinkSocketHandlers`; `HostApi.sinkSockets`): WebSockets owned by the engine host, control traffic relayed, sink frames sent into the same socket (ADR 0005 D5, P3) |

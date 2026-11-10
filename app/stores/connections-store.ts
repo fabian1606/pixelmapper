@@ -127,9 +127,9 @@ export const useConnectionsStore = defineStore('connections', () => {
   }
 
   /**
-   * Legacy output path (ADR 0005 D2/D3), once per legacy frame: mapped
-   * universes to DMX-output connectors, except those in `skip` (their sink
-   * runs in the engine host).
+   * Legacy output path (ADR 0005 D2/D3), once per preview: mapped universes
+   * to DMX-output connectors, except those in `skip` (their sink runs in
+   * the engine host).
    */
   function sendFrame(dmxBuffer: Uint8Array, skip: ReadonlySet<string> = NO_SKIP) {
     const totalUniverses = Math.max(1, dmxBuffer.length / 512);
@@ -143,7 +143,7 @@ export const useConnectionsStore = defineStore('connections', () => {
     }
   }
 
-  /** Legacy path, once per legacy frame: rendered state to connectors that use it (except `skip`). */
+  /** Legacy path, once per preview: rendered state to connectors that use it (except `skip`). */
   function notifyEngineState(state: ConnectorEngineState, skip: ReadonlySet<string> = NO_SKIP) {
     for (const c of connectors) {
       if (c.status.value !== 'connected' || !c.onEngineState || skip.has(c.id)) continue;

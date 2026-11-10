@@ -35,7 +35,8 @@ describe('shared globals', () => {
     const shared = globalThis.__PIXELMAPPER_SHARED__!;
     expect(shared.vue).toBe(vue);
     expect(typeof shared.api.defineExtension).toBe('function');
-    expect(shared.api.apiVersion).toBe('1.9.0');
+    expect(shared.api.apiVersion).toBe('1.10.0');
+    expect(typeof shared.api.sinkSockets?.open).toBe('function');
     // Declared composables resolve through the globals.
     const scope = vue.effectScope();
     scope.run(() => {

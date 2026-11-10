@@ -6,8 +6,10 @@
  * binary frame sets (`architecture/artnet-bridge-ws-protocol.md`). One
  * transport is created per connect attempt by a `BridgeTransportFactory`.
  *
- * Implementations: `createWebSocketTransport` (`pmnet-bridge serve`, browser)
- * and `createInProcessTransport` (bridge embedded in the desktop app, through
+ * Implementations: `createWebSocketTransport` (`pmnet-bridge serve`),
+ * `createWorkerRelayTransport` (browser: the same socket owned by the engine
+ * worker, which sends the DMX itself — ADR 0005 D5) and
+ * `createInProcessTransport` (bridge embedded in the desktop app, through
  * the platform's `artnetBridge`).
  */
 
@@ -37,6 +39,14 @@ export interface BridgeTransport {
   sendBinary(data: Uint8Array): void;
   /** Ends the connection. Idempotent; no handler runs afterwards. */
   close(): void;
+  /**
+   * True when the engine host sends the DMX on this connection (worker
+   * relay, ADR 0005 D5): the backend then sends no `dmxRoutes` / frame sets
+   * itself. Optional; absent = false.
+   */
+  readonly ownsDmx?: boolean;
+  /** Called once the `hello` handshake is done (relay: frame sets may flow). Optional. */
+  markReady?(): void;
 }
 
 /**

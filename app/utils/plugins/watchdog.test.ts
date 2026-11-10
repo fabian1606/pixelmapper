@@ -1,6 +1,6 @@
 /**
- * Watchdog arming: start-up and respawns are not stalls; silence after a
- * heartbeat is.
+ * Watchdog arming: start-up, respawns and main-thread blocks are not
+ * stalls; silence after a heartbeat is.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { Watchdog } from './watchdog';
@@ -42,8 +42,29 @@ describe('Watchdog', () => {
     wd.check();
     expect(onStall).not.toHaveBeenCalled();
     wd.beat();
+    advance(750);
+    wd.check();
+    advance(750);
+    wd.check();
+    expect(onStall).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not fire when the MAIN thread was blocked (the check itself ran late)', () => {
+    const { wd, onStall, advance } = setup();
+    wd.beat();
+    advance(250);
+    wd.check();
+    // 1.5 s main-thread block: the next check runs late, heartbeats still queued.
     advance(1500);
     wd.check();
+    expect(onStall).not.toHaveBeenCalled();
+    // The queued heartbeats arrive.
+    wd.beat();
+    advance(250);
+    wd.check();
+    expect(onStall).not.toHaveBeenCalled();
+    // A worker that stays silent is still detected.
+    for (let i = 0; i < 5; i++) { advance(250); wd.check(); }
     expect(onStall).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,7 +1,7 @@
 /**
  * Native engine host of the desktop app over mocked `invoke` / `Channel`:
  * start-up (reset + clean state), ABI handshake, command encoding and
- * order, previews (decode, legacy frames, acks), events, sink filtering,
+ * order, previews (decode, acks), events, sink filtering,
  * plugins, canvas worker and unload.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -179,16 +179,18 @@ describe('TauriEngineHost', () => {
     expect([...call[1]]).toEqual([1, 2]);
   });
 
-  it('decodes previews, feeds legacy frames and acks after the consumers ran', async () => {
+  it('decodes previews and acks after the consumers ran', async () => {
     const { host, channel } = createHost();
     await host.ready;
-    const order: string[] = [];
     const previews: EnginePreview[] = [];
-    host.onLegacyFrame((f) => { order.push('legacy'); expect([...f.dmx]).toEqual([1, 2, 3]); expect(f.elapsedMs).toBe(16); });
-    host.onPreview((p) => { order.push('preview'); previews.push(p); });
+    host.onPreview((p) => {
+      previews.push(p);
+      expect(invoke).not.toHaveBeenCalledWith('engine_preview_ack', expect.anything());
+    });
     invoke.mockClear();
     channel().onmessage(encodePreview({ seq: 7, elapsedMs: 16, wallMs: NOW, clock: CLOCK, dmx: new Uint8Array([1, 2, 3]), signatures: { generation: 4, values: [0.5, 0.25, 1] } }));
-    expect(order).toEqual(['legacy', 'preview']);
+    expect([...previews[0]!.dmx]).toEqual([1, 2, 3]);
+    expect(previews[0]!.elapsedMs).toBe(16);
     expect(previews[0]!.clock).toEqual(CLOCK);
     expect(previews[0]!.signatures).toEqual({ generation: 4, values: new Float32Array([0.5, 0.25, 1]) });
     expect(invoke).toHaveBeenCalledWith('engine_preview_ack', { seq: 7 });

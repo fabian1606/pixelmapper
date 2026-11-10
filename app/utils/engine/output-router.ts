@@ -15,8 +15,8 @@
  *   (`supportsSink`); they get no `sendFrame` / `onEngineState` anymore.
  *   Every other connector stays on the legacy path, fed from previews.
  *
- * The desktop host (P5) runs `artnet` sinks over the built-in bridge
- * natively and emits their events; the web host runs sinks from P3 on.
+ * P3: the web host runs `artnet` (WebSocket bridge) and `ws-frames` sinks
+ * in its worker and emits their events; P5 (desktop) follows.
  */
 import { shallowReactive, watch, type WatchStopHandle } from 'vue';
 import type { Connector, OutputSinkEvent, OutputSinkSpec } from '@pixelmapper/extension-api';

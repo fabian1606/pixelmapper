@@ -2,25 +2,24 @@
  * `EngineHost` — the platform capability `engine` (ADR 0005 D4, ADR 0003 D7).
  *
  * One contract, two hosts: the web host runs `rs-engine-core` as WASM in a
- * Web Worker (`WorkerEngineHost`), the desktop host runs it natively in
- * `src-tauri` (`TauriEngineHost`, P5). Host code gets the host from `#platform`
+ * Web Worker (`WorkerEngineHost`), the desktop host (P5) will run it
+ * natively in `src-tauri`. Host code gets the host from `#platform`
  * (`createEngineHost()`); feature code talks to the `EffectEngine` facade
  * and never branches on the target.
  *
  * Two outputs leave a host:
+ * - **Sinks** (`setSinks`, D2): real-time output the host executes itself
+ *   for every rendered frame — no JavaScript on the UI thread in the frame
+ *   path (web: the engine worker, P3). `supportsSink` says which specs a
+ *   host runs; the others stay on the legacy path.
  * - **Previews** (`onPreview`, D3): final DMX + clock + signature tuples,
  *   coalesced to display rate (latest wins; a busy main thread drops them,
- *   nothing queues). All UI readers use them.
- * - **Legacy frames** (`onLegacyFrame`): every rendered frame, for
- *   connectors without a running output sink (`sendFrame` / `onEngineState`;
- *   desktop: fed from previews, one per engine frame while the UI keeps up). Kept
- *   at full rate only until P3 moves sink connectors into the host; after
- *   that legacy connectors read previews and this path is removed (P7).
- *
- * Real-time output goes to sinks (`setSinks`, D2), which the host executes
- * itself — no JavaScript on the UI thread in the frame path.
+ *   nothing queues). All UI readers use them, and so does the legacy
+ *   output path (`sendFrame` / `onEngineState` of connectors without a
+ *   running sink), which is therefore not real-time (P3; the per-frame
+ *   `frame` message is gone).
  */
-import type { OutputSinkEvent, OutputSinkSpec } from '@pixelmapper/extension-api';
+import type { OutputSinkEvent, OutputSinkSpec, SinkSocket, SinkSocketHandlers } from '@pixelmapper/extension-api';
 import type { SignatureFrame } from '~/utils/extensions/live-hub';
 import type { EngineFailure } from './engine-abi';
 
@@ -51,14 +50,6 @@ export interface EnginePreview {
   clock: FrameClock;
   /** Requested signature tuples (live values), when any are requested. */
   signatures?: SignatureFrame;
-}
-
-/** One rendered frame on the legacy full-rate path (P2 only, see file comment). */
-export interface EngineLegacyFrame {
-  /** Final DMX of all universes (owned by the receiver, never modified). */
-  dmx: Uint8Array;
-  /** Engine clock of the frame, ms since the epoch. */
-  elapsedMs: number;
 }
 
 // ── Sinks ─────────────────────────────────────────
@@ -144,17 +135,21 @@ export interface EngineHost {
   /** Real-time output sinks (D2); replaces the previous set. */
   setSinks(sinks: readonly SinkAssignment[]): void;
   /**
-   * True when this host executes `spec` (desktop: `artnet` over the
-   * built-in bridge, P5). Connectors whose sink is not supported stay on
-   * the legacy path. Optional; absent = the host runs no sinks.
+   * True when this host executes `spec` (P3). Connectors whose sink is
+   * not supported stay on the legacy path. Optional; absent = the host
+   * runs no sinks.
    */
   supportsSink?(spec: OutputSinkSpec): boolean;
+  /**
+   * Opens a WebSocket owned by the host for a connector's control traffic
+   * (`sinkSockets`, API 1.10); sinks with the same URL send into it.
+   * Optional; absent or null = the host owns no sockets.
+   */
+  openSinkSocket?(url: string, handlers: SinkSocketHandlers): SinkSocket | null;
   /** Live-value signature requests: flat (group index, signature id) pairs, echoed with `generation`. */
   requestSignatures(flat: Uint32Array, generation: number): void;
   /** Subscribes to previews (D3); returns the unsubscribe function. */
   onPreview(cb: (preview: EnginePreview) => void): () => void;
-  /** Subscribes to every rendered frame (legacy connectors, P2 only); returns the unsubscribe function. */
-  onLegacyFrame(cb: (frame: EngineLegacyFrame) => void): () => void;
   /** Subscribes to host events; returns the unsubscribe function. */
   onEvent(cb: (event: EngineEvent) => void): () => void;
 
