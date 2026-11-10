@@ -56,6 +56,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 | `runtime.rs` | `ModifierRuntime` trait, `FrameCtx` / `Sample` (16 f32 each), `NullRuntime` |
 | `runtime_js.rs` + `js/plugin-bridge.js` | Browser runtime: calls `globalThis.__pmPluginBridge` (the worker's `WorkerPluginBridge`) |
 | `output_layers.rs` | Output layers after the remap (ADR 0005 D1): fader overrides (0x19) and the highlight blink (0x1A) on the host wall clock; golden vectors `output_layers_vectors.json` shared with vitest |
+| `runtime_wasmtime/` | Native runtime (feature `native-runtime`, non-wasm32 only): `WasmtimeRuntime`, the wasmtime twin of `WorkerPluginBridge` (see *Native plugin runtime*) |
 | `wasm_bindings.rs` | `WasmEngine` for the worker |
 
 ### Render pipeline (`EffectEngine::render`)
@@ -177,6 +178,38 @@ Chasers: `stepLengths[i]` (in `stepDuration`'s unit; missing = `stepDuration`) g
 Plugins are content-addressed packages (`sha256:` over manifest ‖ wasm ‖ ui). The worker loads modules by hash (`plugin-load`); the modifiers packet references plugins by index into a per-packet plugin table sent alongside (`modifiers-sync`). `WorkerPluginBridge` keeps one `PluginInstance` (from `@pixelmapper/plugin-toolchain/runtime`) per modifier instance, calls `pm_prepare(params)` when params change and `pm_render(ctx, samples, count, out)` each frame.
 
 Safety (ADR §6.7): modules may only import `env.memory`, `env.abort`, `pm.budget`, `pm.log`; the toolchain instruments every loop and call with a budget counter (`pm.budget`), so an infinite loop traps instead of hanging; memory is capped at 256 pages. Traps, aborts and budget overruns post `plugin-error` to the main thread (toast) and disable that instance only. A worker that stops producing frames altogether is killed by the watchdog (above).
+
+### Native plugin runtime (`WasmtimeRuntime`, ADR 0005 D7)
+
+For the native engine host (desktop, ADR 0005 P5) `rs-engine-core` has a second `ModifierRuntime`: `runtime_wasmtime/` behind the cargo feature `native-runtime` (wasmtime 47, features `cranelift` + `runtime` + `std` only; the dependency is declared for non-wasm32 targets, so `bun run build:wasm` is unaffected). It mirrors `WorkerPluginBridge` + `PluginInstance` exactly:
+
+- **Imports / ABI:** only `env.memory`, `env.abort`, `pm.budget`, `pm.log`; `pm_abi_version() == 103`; buffers through `pm_alloc` with the same region growth (`max(16, slots, 2 × cap)`), order and f32 layout as the JS runtime. Any change to `packages/plugin-toolchain/src/runtime.ts` MUST be mirrored in `runtime_wasmtime/instance.rs`.
+- **Budget:** start code 1 000 000, `pm_prepare` 50 000, `pm_render` 50 000 + 2 000 × samples, `pm_alloc` unlimited (`RuntimeConfig`).
+- **Memory:** imported memory with the module's minimum and max 256 pages, plus a `ResourceLimiter` that refuses growth beyond the cap.
+- **Runaway guard:** epoch interruption (guard thread, 10 ms tick, 1 s per call by default) catches code that is not instrumented; it is defence in depth, the budget stays the primary limit.
+- **Failures:** trap / abort / budget / timeout → `RuntimeError::Trap`, the instance is dropped and `RuntimeEvent::PluginError { instance, hash, message, reason }` goes to the event sink (default: `eprintln!` with a `[pm-plugin]` prefix). `pm.log` becomes `RuntimeEvent::PluginLog` (10 per plugin per second). Events are delivered after the call, outside the runtime lock.
+
+Host API (P5 builds on it). `WasmtimeRuntime` is a cheap `Clone` handle: keep one, box another into the engine.
+
+```rust
+let rt = WasmtimeRuntime::new()?;                 // or with_config(RuntimeConfig { .. })
+rt.set_event_sink(|e: RuntimeEvent| { /* → plugin-error / plugin-log */ });
+let mut engine = EffectEngine::with_runtime(Box::new(rt.clone()));
+// modifiers sync: compile what is not cached (by hash), table = blobs in order
+rt.sync_plugins(&[PluginBlob { hash: "sha256:…".into(), wasm }]);
+engine.dispatch_bin(0x16, &modifiers_payload);
+// finer-grained, like the worker messages:
+rt.load(hash, &wasm)?; rt.unload(hash); rt.set_table(&hashes); rt.set_suspended(&hashes);
+engine.retry_disabled();                           // after late loads / un-suspending
+```
+
+**Parity (ADR 0005 D9):** `rs-engine/core/tests/parity.rs` replays the golden fixtures in `rs-engine/core/tests/fixtures/parity/` (one scenario per built-in plugin plus a stack of all six with a mid-sequence param change, removal and plugin swap; 120 frames at a fixed 16 ms clock) through `EffectEngine` + `WasmtimeRuntime` and requires every DMX frame to match byte for byte. The fixtures (packets, expected DMX, and the plugin wasm they ran) are produced by the WASM engine + JS bridge in `app/utils/engine/parity-fixtures.test.ts`, which also re-verifies them on every `bunx vitest run`. Regenerate after packet-format, engine or built-in plugin changes:
+
+```bash
+bun run build:wasm && bun run build:plugins   # inputs
+bun run gen:parity                            # rewrites tests/fixtures/parity/
+cd rs-engine && cargo test --features native-runtime
+```
 
 ## ABI v1 … v1.3
 
