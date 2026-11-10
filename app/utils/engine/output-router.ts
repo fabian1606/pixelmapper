@@ -11,9 +11,12 @@
  *   connector `logs` / `status` / `errorMessage` (`applySinkEvent`) and
  *   reactive per-connector stats for the UI.
  *
- * P2: specs are collected and forwarded, but the web host does not run
- * sinks yet (legacy `sendFrame` still feeds every connector), so no sink
- * events arrive. P3 (web) / P5 (desktop) start emitting them.
+ * - **Legacy split:** `running()` = connectors whose sink the host runs
+ *   (`supportsSink`); they get no `sendFrame` / `onEngineState` anymore.
+ *   Every other connector stays on the legacy path, fed from previews.
+ *
+ * The desktop host (P5) runs `artnet` sinks over the built-in bridge
+ * natively and emits their events; the web host runs sinks from P3 on.
  */
 import { shallowReactive, watch, type WatchStopHandle } from 'vue';
 import type { Connector, OutputSinkEvent, OutputSinkSpec } from '@pixelmapper/extension-api';
@@ -143,6 +146,8 @@ export interface OutputRouterOptions {
   connectors: () => readonly Connector[];
   /** Hands the sink set to the engine host. */
   setSinks: (sinks: SinkAssignment[]) => void;
+  /** True when the host executes a spec (default: none → everything legacy). */
+  supportsSink?: (spec: OutputSinkSpec) => boolean;
   /** Clock (tests). */
   now?: () => number;
 }
@@ -155,6 +160,8 @@ export interface OutputRouter {
   readonly stats: ReadonlyMap<string, SinkStats>;
   /** The sink set last handed to the host. */
   current(): readonly SinkAssignment[];
+  /** Ids of connectors whose sink the host runs (no legacy output for them). */
+  running(): ReadonlySet<string>;
   /** Stops watching (the host keeps the last set). */
   stop(): void;
 }
@@ -168,6 +175,8 @@ export function createOutputRouter(options: OutputRouterOptions): OutputRouter {
   const reportedErrors = new Set<string>();
   let current: SinkAssignment[] = [];
   let currentKey = sinkSetKey(current);
+  let running: ReadonlySet<string> = new Set();
+  const supports = options.supportsSink ?? (() => false);
 
   const onError = (c: Connector, err: unknown) => {
     if (reportedErrors.has(c.id)) return;
@@ -182,6 +191,7 @@ export function createOutputRouter(options: OutputRouterOptions): OutputRouter {
       if (key === currentKey) return;
       current = sinks;
       currentKey = key;
+      running = new Set(sinks.filter(s => supports(s.spec)).map(s => s.connectorId));
       // Forget bookkeeping of connectors that no longer have a sink.
       const ids = new Set(sinks.map(s => s.connectorId));
       for (const id of [...states.keys()]) {
@@ -203,6 +213,7 @@ export function createOutputRouter(options: OutputRouterOptions): OutputRouter {
     },
     stats,
     current: () => current,
+    running: () => running,
     stop: stopWatch,
   };
 }

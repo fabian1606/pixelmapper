@@ -2,8 +2,8 @@
  * `EngineHost` — the platform capability `engine` (ADR 0005 D4, ADR 0003 D7).
  *
  * One contract, two hosts: the web host runs `rs-engine-core` as WASM in a
- * Web Worker (`WorkerEngineHost`), the desktop host (P5) will run it
- * natively in `src-tauri`. Host code gets the host from `#platform`
+ * Web Worker (`WorkerEngineHost`), the desktop host runs it natively in
+ * `src-tauri` (`TauriEngineHost`, P5). Host code gets the host from `#platform`
  * (`createEngineHost()`); feature code talks to the `EffectEngine` facade
  * and never branches on the target.
  *
@@ -12,7 +12,8 @@
  *   coalesced to display rate (latest wins; a busy main thread drops them,
  *   nothing queues). All UI readers use them.
  * - **Legacy frames** (`onLegacyFrame`): every rendered frame, for
- *   connectors without an output sink (`sendFrame` / `onEngineState`). Kept
+ *   connectors without a running output sink (`sendFrame` / `onEngineState`;
+ *   desktop: fed from previews, one per engine frame while the UI keeps up). Kept
  *   at full rate only until P3 moves sink connectors into the host; after
  *   that legacy connectors read previews and this path is removed (P7).
  *
@@ -142,6 +143,12 @@ export interface EngineHost {
   // Outputs
   /** Real-time output sinks (D2); replaces the previous set. */
   setSinks(sinks: readonly SinkAssignment[]): void;
+  /**
+   * True when this host executes `spec` (desktop: `artnet` over the
+   * built-in bridge, P5). Connectors whose sink is not supported stay on
+   * the legacy path. Optional; absent = the host runs no sinks.
+   */
+  supportsSink?(spec: OutputSinkSpec): boolean;
   /** Live-value signature requests: flat (group index, signature id) pairs, echoed with `generation`. */
   requestSignatures(flat: Uint32Array, generation: number): void;
   /** Subscribes to previews (D3); returns the unsubscribe function. */

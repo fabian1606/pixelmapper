@@ -103,6 +103,26 @@ describe('createOutputRouter', () => {
     router.stop();
   });
 
+  it('running() lists connectors whose sink the host supports (the rest stay legacy)', async () => {
+    const list = shallowReactive<Connector[]>([]);
+    const router = createOutputRouter({
+      connectors: () => list,
+      setSinks: () => {},
+      supportsSink: spec => spec.kind === 'artnet',
+    });
+    const a = new TestConnector('a');
+    const b = new TestConnector('b');
+    a.spec = { kind: 'artnet', bridge: { transport: 'in-process' }, routes: [], sync: true };
+    b.spec = DMX('b#1', [1]);
+    list.push(a, b);
+    await nextTick();
+    expect([...router.running()]).toEqual(['a']);
+    a.setSpec(null);
+    await nextTick();
+    expect([...router.running()]).toEqual([]);
+    router.stop();
+  });
+
   it('maps events to the connector and keeps reactive stats; ignores unknown connectors', async () => {
     const { list, router } = setup();
     const a = new TestConnector('a');

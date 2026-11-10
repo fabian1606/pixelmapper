@@ -1072,14 +1072,17 @@ export const useEngineStore = defineStore('engine', () => {
     //    output sink (`sendFrame`, `onEngineState`). Full rate in P2 so the
     //    output does not regress; from P3 on, sink connectors are fed by the
     //    engine host and legacy connectors read previews.
+    //    Connectors whose sink the host runs (desktop: Art-Net, natively)
+    //    are skipped, so their frames never go out twice.
     engine.onLegacyFrame = (dmx: Uint8Array, elapsedMs: number) => {
-      connectionsStore.sendFrame(dmx);
+      const running = outputRouter?.running();
+      connectionsStore.sendFrame(dmx, running);
       connectionsStore.notifyEngineState({
         bpm: engine.globalBpm.value,
         elapsedMs,
         beatTime: engine.beatTimeAt(),
         dmxBuffer: dmx,
-      });
+      }, running);
     };
 
     // 2) Preview path: the latest frame, at most once per display frame
@@ -1103,6 +1106,7 @@ export const useEngineStore = defineStore('engine', () => {
       // shallowReactive list: the instances are not unwrapped at runtime.
       connectors: () => connectionsStore.connectors as unknown as readonly Connector[],
       setSinks: sinks => engine.setSinks(sinks),
+      supportsSink: spec => engine.supportsSink(spec),
     });
     engine.onSinkEvent = event => outputRouter?.handleEvent(event);
 

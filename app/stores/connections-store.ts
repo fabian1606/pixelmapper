@@ -46,6 +46,9 @@ export function writeStoredConnectors(userId: string | null, list: StoredConnect
   }
 }
 
+/** Empty skip set of the legacy output path. */
+const NO_SKIP: ReadonlySet<string> = new Set();
+
 export const useConnectionsStore = defineStore('connections', () => {
   const connectors = shallowReactive<Connector[]>([]);
   /** Owner of the loaded set (null = signed out / local). */
@@ -123,11 +126,15 @@ export const useConnectionsStore = defineStore('connections', () => {
     return offset + 512 > dmxBuffer.length ? new Uint8Array(512) : dmxBuffer.subarray(offset, offset + 512);
   }
 
-  /** Every frame: mapped universes to DMX-output connectors. */
-  function sendFrame(dmxBuffer: Uint8Array) {
+  /**
+   * Legacy output path (ADR 0005 D2/D3), once per legacy frame: mapped
+   * universes to DMX-output connectors, except those in `skip` (their sink
+   * runs in the engine host).
+   */
+  function sendFrame(dmxBuffer: Uint8Array, skip: ReadonlySet<string> = NO_SKIP) {
     const totalUniverses = Math.max(1, dmxBuffer.length / 512);
     for (const c of connectors) {
-      if (c.status.value !== 'connected' || c.outputCount === 0) continue;
+      if (c.status.value !== 'connected' || c.outputCount === 0 || skip.has(c.id)) continue;
       for (let i = 0; i < c.outputCount; i++) {
         const universe = c.outputMapping.value[i];
         if (!universe || universe < 1 || universe > totalUniverses) continue;
@@ -136,10 +143,10 @@ export const useConnectionsStore = defineStore('connections', () => {
     }
   }
 
-  /** Every frame: rendered state to connectors that use it. */
-  function notifyEngineState(state: ConnectorEngineState) {
+  /** Legacy path, once per legacy frame: rendered state to connectors that use it (except `skip`). */
+  function notifyEngineState(state: ConnectorEngineState, skip: ReadonlySet<string> = NO_SKIP) {
     for (const c of connectors) {
-      if (c.status.value !== 'connected' || !c.onEngineState) continue;
+      if (c.status.value !== 'connected' || !c.onEngineState || skip.has(c.id)) continue;
       try {
         c.onEngineState(state);
       }

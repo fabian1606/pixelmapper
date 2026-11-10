@@ -12,7 +12,7 @@
 import { reactive, ref, shallowRef, type Ref } from 'vue';
 import type { ModifierInstance } from './types';
 import type { SignatureFrame } from '~/utils/extensions/live-hub';
-import type { OutputSinkEvent } from '@pixelmapper/extension-api';
+import type { OutputSinkEvent, OutputSinkSpec } from '@pixelmapper/extension-api';
 import type { EngineFailure } from './engine-abi';
 import type { EngineHost, EngineLegacyFrame, EnginePreview, FrameClock, PluginEvent, SinkAssignment } from './engine-host';
 
@@ -230,6 +230,11 @@ export class EffectEngine {
   /** Real-time output sinks of the connectors (`OutputRouter`, ADR 0005 D2). */
   public setSinks(sinks: readonly SinkAssignment[]): void {
     this.host.setSinks(sinks);
+  }
+
+  /** True when the host runs this sink (else its connector stays on the legacy path). */
+  public supportsSink(spec: OutputSinkSpec): boolean {
+    return this.host.supportsSink?.(spec) ?? false;
   }
 
   /**
