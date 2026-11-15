@@ -418,8 +418,13 @@ pub fn draw_frame(canvas: &mut Canvas<OpenGl>, state: &RenderState, fixtures: &[
         while gx <= end_x {
             let mut gy = start_y;
             while gy <= end_y {
-                let sx = gx * state.scale + state.cam_x;
-                let sy = gy * state.scale + state.cam_y;
+                // Snap every dot centre onto a pixel centre. The dots are only
+                // ~1–2 px wide, so an unsnapped centre rasterizes differently
+                // depending on its sub-pixel phase; with a non-integer screen
+                // spacing that phase drifts across the viewport and produces
+                // large bands of dimmer dots (only the AA fringe gets drawn).
+                let sx = (gx * state.scale + state.cam_x).floor() + 0.5;
+                let sy = (gy * state.scale + state.cam_y).floor() + 0.5;
                 path.circle(sx, sy, 1.2 * state.scale);
                 gy += dot_spacing;
             }
