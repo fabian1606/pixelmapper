@@ -6,6 +6,7 @@
  * objects, so freezing them never affects core state.
  */
 import { toRaw } from 'vue';
+import { FIXTURE_RADIUS, WORLD_HEIGHT, WORLD_WIDTH } from '~/utils/engine/constants';
 import type {
   BeamView,
   ChannelView,
@@ -147,7 +148,8 @@ export function fixtureView(fixture: Fixture): FixtureView {
     universe: fixture.universe,
     localAddress: fixture.localAddress,
     position: { x: fixture.fixturePosition.x, y: fixture.fixturePosition.y },
-    size: { x: fixture.fixtureSize.x, y: fixture.fixtureSize.y },
+    // `fixtureSize` is in fixture units (1 = 2 × FIXTURE_RADIUS world px); the API promises normalized space like `position`.
+    size: { x: (fixture.fixtureSize.x * 2 * FIXTURE_RADIUS) / WORLD_WIDTH, y: (fixture.fixtureSize.y * 2 * FIXTURE_RADIUS) / WORLD_HEIGHT },
     rotation: fixture.rotation,
     positionZ: fixture.positionZ,
     manufacturer: fixture.manufacturer,

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /**
  * RDM status of a linked fixture in the scene list (plan D15, M6.7; slot
- * `scene/fixture:badges`, only for fixtures with an RDM link): Connected,
- * Mismatch (click → *Write to device* / *Take from device*), Offline,
- * Unlinked. Tooltip: why, UID, firmware, last seen.
+ * `scene/fixture:badges`, only for fixtures with an RDM link). The normal
+ * state is quiet, problems are loud: Connected is a small greyed-out link
+ * icon; Mismatch (click → *Write to device* / *Take from device*), Offline
+ * and Unlinked are text badges. Tooltip: why, UID, firmware, last seen.
  */
 import { computed, ref } from 'vue';
 import { useScope } from '@pixelmapper/extension-api';
@@ -24,9 +25,9 @@ const runtime = props.runtime ?? getDeviceRuntime();
 /** Link, device and status of the row's fixture (null without link or runtime). */
 const state = computed(() => (runtime && fixture.value ? fixtureLinkState(runtime, fixture.value) : null));
 
-/** Text and classes per status (theme tokens only). */
-const STYLE: Record<LinkStatusKind, { text: string; cls: string }> = {
-  connected: { text: 'Connected', cls: 'bg-primary/15 text-primary' },
+/** Text and classes per status (theme tokens only); `icon` = drawn as the link icon instead of text. */
+const STYLE: Record<LinkStatusKind, { text: string; cls: string; icon?: boolean }> = {
+  connected: { text: 'Connected', cls: 'text-muted-foreground/50', icon: true },
   mismatch: { text: 'Mismatch', cls: 'bg-destructive/15 text-destructive hover:bg-destructive/25 cursor-pointer' },
   offline: { text: 'Offline', cls: 'bg-muted text-muted-foreground' },
   unlinked: { text: 'Unlinked', cls: 'border border-dashed border-border text-muted-foreground' },
@@ -66,10 +67,24 @@ const take = () => (runtime && fixture.value ? takeFromDevice(runtime, fixture.v
 
 <template>
   <span
-    v-if="state && style"
+    v-if="state && style?.icon"
     ref="badge"
     data-rdm-badge
-    class="shrink-0 px-1 rounded text-[10px] leading-4 select-none"
+    :data-rdm-state="state.status.kind"
+    class="grid size-4 shrink-0 select-none place-items-center"
+    :class="style.cls"
+    :title="tooltip"
+    :aria-label="`RDM: ${style.text}`"
+  >
+    <!-- Link (lucide "link-2"), 12 px -->
+    <svg class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17H7A5 5 0 0 1 7 7h2" /><path d="M15 7h2a5 5 0 1 1 0 10h-2" /><line x1="8" x2="16" y1="12" y2="12" /></svg>
+  </span>
+  <span
+    v-else-if="state && style"
+    ref="badge"
+    data-rdm-badge
+    :data-rdm-state="state.status.kind"
+    class="shrink-0 px-1 rounded text-[10px] leading-4 select-none whitespace-nowrap"
     :class="style.cls"
     :title="tooltip"
     @click="onClick"

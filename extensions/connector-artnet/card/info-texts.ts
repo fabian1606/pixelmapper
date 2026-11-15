@@ -22,8 +22,7 @@ export type InfoTopic =
   | 'identifyDevice'
   | 'deviceStates'
   | 'rediscover'
-  | 'autoAddress'
-  | 'addDevices'
+  | 'setupDevices'
   | 'networkMode'
   | 'networkApply'
   | 'firmwareUpdate'
@@ -89,19 +88,15 @@ export const INFO_TEXTS: Readonly<Record<InfoTopic, { title: string; text: strin
   },
   deviceStates: {
     title: 'Device states',
-    text: 'New: found but not on the canvas yet. Linked: on the canvas, changes go to the device. Conflict: its channels overlap another fixture. Mismatch: the device reports another address or mode than its fixture. Unlinked: the fixture was moved out of the port\'s universe, so changes are not sent. Offline: not found on the port any more.',
+    text: 'New: found but not placed yet (Set up devices…). Linked: placed on a fixture, changes go to the device. Conflict: its channels overlap another fixture. Mismatch: the device reports another address or mode than its fixture. Unlinked: the fixture was moved out of the port\'s universe, so changes are not sent. Offline: not found on the port any more.',
   },
   rediscover: {
     title: 'Rediscover',
     text: 'Clears the port\'s list of RDM fixtures and searches again — use it after plugging fixtures in or out.',
   },
-  autoAddress: {
-    title: 'Auto-address',
-    text: 'Gives all linked fixtures of this node new DMX addresses, gap-free in canvas order, and writes them to the devices.',
-  },
-  addDevices: {
-    title: 'Add',
-    text: 'Puts the device on the canvas as a fixture with its current address and mode. Add all does it for every new device in one undo step.',
+  setupDevices: {
+    title: 'Set up devices',
+    text: 'Brings the RDM fixtures of all nodes into the project: each one blinks and you click its fixture on the canvas, then you set modes and addresses. Fixtures without RDM keep their address.',
   },
   networkMode: {
     title: 'DHCP / static',

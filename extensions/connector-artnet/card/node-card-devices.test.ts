@@ -1,16 +1,16 @@
 /**
  * RDM devices in the Art-Net card's port blocks (WP13; logic of plan M6.1):
  * each port lists its own devices, the header line counts them and flags
- * conflicts, Add all on this port / Add all as one undo step each, Assign
- * free address, the TodNak hint, the list hidden while RDM is off on the
- * port, Identify (flashlight) switched off when the card closes, Rediscover
- * of one port, and a row click opening the device dialog.
+ * conflicts, "Set up devices…" (Place: blink → click → Next; Patch: Fix
+ * overlaps), the TodNak hint, the list hidden while RDM is off on the port,
+ * Identify (flashlight) switched off when the card closes, Rediscover of
+ * one port, and a row click opening the device dialog.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { nextTick } from 'vue';
+import { defineComponent, h as render, nextTick, type PropType } from 'vue';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { listFixtures } from '@pixelmapper/extension-api';
-import { useHistory } from '~/components/engine/composables/use-history';
+import { listFixtures, type FixtureId } from '@pixelmapper/extension-api';
+import { installSharedGlobals } from '~/utils/extensions/shared-globals';
 import { bumpModelTick } from '~/utils/extensions/model-tick';
 import { RDM_PID } from '../bridge/rdm-constants';
 import { makeTodNak } from '../bridge/testing/fixtures';
@@ -27,6 +27,31 @@ beforeAll(stubEngineGlobals);
 afterEach(async () => {
   document.body.innerHTML = '';
   await h.dispose();
+});
+
+/**
+ * Host views without WebGL (jsdom): the canvas renders one button per
+ * fixture that picks it when pickable; the grid lists its universes.
+ */
+const SceneCanvasStub = defineComponent({
+  props: {
+    highlight: { type: Array as PropType<FixtureId[]>, default: () => [] },
+    pickable: { type: Function as PropType<(id: FixtureId) => boolean>, default: undefined },
+    marks: { type: Function as PropType<(id: FixtureId) => string | null>, default: undefined },
+  },
+  emits: ['pick'],
+  setup(props, { emit }) {
+    return () => render('div', listFixtures().map(f => render('button', {
+      'data-map-fixture': f.id,
+      'data-highlight': props.highlight.includes(f.id) ? '' : undefined,
+      'data-mark': props.marks?.(f.id) ?? undefined,
+      'onClick': () => { if (props.pickable?.(f.id)) emit('pick', f.id); },
+    }, f.name)));
+  },
+});
+const AddressGridStub = defineComponent({
+  props: { universes: { type: Array as PropType<number[]>, default: () => [] } },
+  setup: props => () => render('div', { 'data-grid-stub': props.universes.join(',') }),
 });
 
 /** Mounts the card of the harness node. */
@@ -55,7 +80,7 @@ async function click(el: { trigger: (e: string) => Promise<void> }) {
 }
 
 describe('NodeCard devices', () => {
-  it('lists the devices per port and adds them per port or all at once', async () => {
+  it('lists the devices per port without adding them', async () => {
     h = await createHarness((t) => {
       t.add(A, 1, { dmxStartAddress: 1 }, 'Left');
       t.add(B, 2, { dmxStartAddress: 7, currentPersonality: 3 });
@@ -71,68 +96,75 @@ describe('NodeCard devices', () => {
     expect(list.text()).toContain('U1.1');
     expect(list.text()).toContain('Left · XBAR500 LED Tube');
     expect(list.findAll('[data-device]')).toHaveLength(1);
-    await click(list.find('[data-add-port]'));
-    expect(listFixtures()).toHaveLength(1);
-    expect(port(w, 1).find('[data-device-state]').text()).toBe('linked');
-
-    // The toolbar adds what is left on every port, as one undo step.
-    await click(w.find('[data-add-all]'));
-    expect(listFixtures()).toHaveLength(3);
-    expect(useHistory().lastDescription.value).toBe('Add 2 devices');
-    expect(w.text()).toContain('2 of 2 devices added');
+    expect(list.find('[data-device-state]').text()).toBe('new');
+    // Devices come into the project only through Set up devices….
+    expect(w.find('[data-add-all]').exists()).toBe(false);
+    expect(list.find('[data-add]').exists()).toBe(false);
+    expect(w.find('[data-setup-devices]').exists()).toBe(true);
     w.unmount();
   });
 
-  it('flags a conflict and resolves it in the Assign Devices dialog', async () => {
+  it('places the blinking device with a click, moves on with Next and fixes overlaps in Patch', async () => {
     h = await createHarness((t) => {
       t.add(A, 1, { dmxStartAddress: 1 });
-      t.add(B, 1, { dmxStartAddress: 5 });
+      t.add(B, 1, { dmxStartAddress: 5 }); // overlaps A
     });
+    installSharedGlobals({ hostViews: { sceneCanvas: SceneCanvasStub, addressGrid: AddressGridStub } });
     const w = mountCard();
     await refresh();
     expect(port(w, 1).find('[data-port-problems]').text()).toBe('2 conflicts');
-    await openPort(w, 1);
-    // The conflict row's Assign… opens the dialog with that device selected (blinking).
-    await click(port(w, 1).findAll('[data-assign]')[1]!);
-    const dialog = () => document.body.querySelector('[data-assign-dialog]');
-    expect(dialog()).not.toBeNull();
-    expect(document.body.querySelector(`[data-assign-device="${B}"]`)!.className).toContain('bg-accent');
+    await click(w.find('[data-setup-devices]'));
+    await refresh();
+    const $ = (selector: string) => document.body.querySelector(selector) as HTMLElement | null;
+    expect($('[data-setup-dialog]')).not.toBeNull();
+
+    // First the confirmation: two devices without a fixture; nothing exists yet.
+    expect($('[data-placeholder-confirm]')!.textContent).toContain('XBAR500 LED Tube');
+    expect(listFixtures()).toHaveLength(0);
+    $('[data-placeholder-add]')!.click();
+    await refresh();
+    expect($('[data-placeholder-confirm]')).toBeNull();
+    // Two placeholders were created; A blinks first.
+    const ids = listFixtures().map(f => f.id);
+    expect(ids).toHaveLength(2);
+    expect(h.tubes.devices.get(A)!.identify).toBe(true);
+    expect($('[data-place-next]')!.textContent).toContain('Skip');
+
+    // Click → placed immediately, A keeps blinking with its fixture until Next.
+    $(`[data-map-fixture="${ids[1]}"]`)!.click();
+    await refresh();
+    expect(h.runtime.fixturesOfUid(A).map(f => f.fixtureId)).toEqual([ids[1]]);
+    expect($(`[data-map-fixture="${ids[1]}"]`)!.hasAttribute('data-highlight')).toBe(true); // drawn selected
+    expect(h.tubes.devices.get(A)!.identify).toBe(true);
+    expect($('[data-setup-hint]')!.textContent).toContain('blink together');
+    $('[data-place-next]')!.click();
+    await refresh();
+    expect(h.tubes.devices.get(A)!.identify).toBe(false);
     expect(h.tubes.devices.get(B)!.identify).toBe(true);
+    // B blinks: both are candidates; the one with A on it is marked taken.
+    expect($(`[data-map-fixture="${ids[0]}"]`)!.getAttribute('data-mark')).toBe('available');
+    expect($(`[data-map-fixture="${ids[1]}"]`)!.getAttribute('data-mark')).toBe('taken');
+    $(`[data-map-fixture="${ids[0]}"]`)!.click();
+    await refresh();
+    expect($('[data-place-progress]')!.textContent).toBe('2 of 2 placed'); // all placed: the footer offers Patch
+    $('[data-place-to-patch]')!.click();
+    await refresh();
 
-    // New fixture: B's address is taken → next free one; Save writes it to the device.
-    (document.body.querySelector('[data-assign-new]') as HTMLButtonElement).click();
-    await refresh();
-    const save = document.body.querySelector('[data-assign-save]') as HTMLButtonElement;
-    expect(save.textContent!.trim()).toBe('Save 1');
-    save.click();
+    // Patch: the app's grid shows the universe of the placed devices; the overlap shows; Fix overlaps moves only B (left of A on the canvas: B keeps 5, A moves).
+    expect($('[data-grid-stub]')!.getAttribute('data-grid-stub')).toBe('1');
+    expect($('[data-patch-overlaps]')!.textContent).toBe('2 fixtures overlap');
+    $('[data-fix-overlaps]')!.click();
     await refresh();
     await refresh();
-    expect(dialog()).toBeNull();
-    expect(h.runtime.fixturesOfUid(B)).toHaveLength(1);
-    expect(h.tubes.devices.get(B)!.info.dmxStartAddress).toBe(13);
+    expect($('[data-patch-overlaps]')).toBeNull();
+    expect([h.tubes.devices.get(B)!.info.dmxStartAddress, h.tubes.devices.get(A)!.info.dmxStartAddress]).toEqual([5, 17]);
+
+    // Closing keeps everything and switches Identify off.
+    $('[data-setup-dialog] [data-close]')!.click();
+    await refresh();
+    expect($('[data-setup-dialog]')).toBeNull();
+    expect(h.runtime.linkedFixtures()).toHaveLength(2);
     expect(h.tubes.devices.get(B)!.identify).toBe(false);
-    expect(useHistory().lastDescription.value).toBe('Assign device');
-    w.unmount();
-  });
-
-  it('assigns a device to an existing fixture with one click in the dialog', async () => {
-    h = await createHarness(t => t.add(A, 1, { dmxStartAddress: 1 }));
-    const add = await h.runtime.api.commands.addFixtures([{ definition: h.xbarKey, startAddress: 40, name: 'Tube 7' }]);
-    h.runAsUser(add);
-    const w = mountCard();
-    await refresh();
-    await openPort(w, 1);
-    await click(port(w, 1).find('[data-assign-port]'));
-    await refresh();
-    const row = document.body.querySelector(`[data-assign-fixture="${add.fixtureIds[0]}"]`) as HTMLButtonElement;
-    expect(row.textContent).toContain('Tube 7');
-    row.click();
-    await refresh();
-    (document.body.querySelector('[data-assign-save]') as HTMLButtonElement).click();
-    await refresh();
-    await refresh();
-    expect(h.runtime.fixturesOfUid(A).map(f => f.fixtureId)).toEqual([add.fixtureIds[0]]);
-    expect(h.tubes.devices.get(A)!.info.dmxStartAddress).toBe(40);
     w.unmount();
   });
 

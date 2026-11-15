@@ -64,7 +64,8 @@ describe('RdmStatusBadge', () => {
     const wrapper = mountBadge(id);
     await refresh();
     const badge = wrapper.find('[data-rdm-badge]');
-    expect(badge.text()).toBe('Connected');
+    expect(badge.attributes('data-rdm-state')).toBe('connected'); // a quiet icon, no text
+    expect(badge.text()).toBe('');
     expect(badge.attributes('title')).toMatch(/UID 7FF0:00000001 · PM Node port 1/);
     expect(badge.attributes('title')).toMatch(/Firmware 0\.5\.0/);
     expect(badge.attributes('title')).toMatch(/Last seen /);
@@ -90,7 +91,7 @@ describe('RdmStatusBadge', () => {
     await refresh();
     expect(getFixture(id)!.localAddress).toBe(50);
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    expect(wrapper.find('[data-rdm-badge]').text()).toBe('Connected');
+    expect(wrapper.find('[data-rdm-badge]').attributes('data-rdm-state')).toBe('connected');
 
     h.tubes.changeFromPanel(A, { dmxStartAddress: 7 });
     await refresh();
@@ -99,7 +100,7 @@ describe('RdmStatusBadge', () => {
     write.click();
     await refresh();
     expect(h.tubes.devices.get(A)!.info.dmxStartAddress).toBe(50);
-    expect(wrapper.find('[data-rdm-badge]').text()).toBe('Connected');
+    expect(wrapper.find('[data-rdm-badge]').attributes('data-rdm-state')).toBe('connected');
     wrapper.unmount();
   });
 

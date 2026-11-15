@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import type { SelectionGestures } from '../canvas-features';
 import type { Json } from '@pixelmapper/extension-api';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Point } from './use-camera';
@@ -112,6 +113,9 @@ function isAdditiveClick(event: MouseEvent): boolean {
   return isAdditiveModifier(event);
 }
 
+/** Every gesture (the editor). */
+const ALL_GESTURES: SelectionGestures = { select: true, multi: true, move: true, rotate: true, kindHandles: true };
+
 export function useSelection(
   getFixtures: () => Fixture[],
   getWidth: () => number,
@@ -126,7 +130,13 @@ export function useSelection(
   getScale?: () => number,
   getSceneNodes?: () => SceneNode[],
   getViewportSize?: () => { width: number; height: number },
+  /**
+   * Which gestures the canvas offers (`canvas-features.ts`); default all.
+   * Gestures that are off do nothing (no selection change, no drag).
+   */
+  getGestures?: () => SelectionGestures,
 ) {
+  const gestures = (): SelectionGestures => getGestures?.() ?? ALL_GESTURES;
   const engineStore = useEngineStore();
   const canvasView = useCanvasViewStore();
   /** Face the canvas currently shows (view faces); `top` is the classic 2D view. */
@@ -221,6 +231,8 @@ export function useSelection(
   }
 
   function onViewportMouseDown(event: MouseEvent, rect: DOMRect) {
+    const g = gestures();
+    if (!g.select) return;
     if (event.button === 2) {
       const vx = event.clientX - rect.left;
       const vy = event.clientY - rect.top;
@@ -247,7 +259,7 @@ export function useSelection(
     //   • barely moved → list-style range select (anchor → clicked fixture)
     //   • dragged      → line-select (fixtures the drawn line crosses)
     // The fixture under the cursor at press time is the range target.
-    if (event.shiftKey) {
+    if (event.shiftKey && g.multi) {
       const world = toWorld(vx, vy);
       const hitId = getCanvas?.()?.hitTest(vx, vy);
       shiftDownFixtureId = hitId ? (getFixtures().find(f => String(f.id) === hitId)?.id ?? null) : null;
@@ -257,7 +269,7 @@ export function useSelection(
 
     // Kind handles take priority (gated in WASM: anchors when selected,
     // everything in edit mode).
-    const handleHit = getCanvas?.()?.hitTestHandle?.(vx, vy);
+    const handleHit = g.kindHandles ? getCanvas?.()?.hitTestHandle?.(vx, vy) : undefined;
     if (handleHit && event.button !== 2) {
       const fixture = getFixtures().find(f => String(f.id) === handleHit.fixtureId);
       if (fixture) {
@@ -266,7 +278,7 @@ export function useSelection(
       }
     }
 
-    const rotationHitId = getCanvas?.()?.hitTestRotationZone(vx, vy);
+    const rotationHitId = g.rotate ? getCanvas?.()?.hitTestRotationZone(vx, vy) : undefined;
     if (rotationHitId) {
       const fixture = getFixtures().find(f => String(f.id) === rotationHitId);
       if (fixture) { onRotateStart(event, fixture, rect); return; }
@@ -281,12 +293,13 @@ export function useSelection(
     }
 
     const world = toWorld(vx, vy);
-    if (!isAdditiveClick(event)) {
+    if (!(g.multi && isAdditiveClick(event))) {
       selectedIds.value = new Set();
       editingId.value = null;
       focusedHandle.value = null;
     }
-    interaction.value = { type: 'marquee', start: { ...world }, end: { ...world } };
+    // Marquee only with multi-selection.
+    if (g.multi) interaction.value = { type: 'marquee', start: { ...world }, end: { ...world } };
   }
 
   function onDragStart(event: MouseEvent, fixture: Fixture, rect: DOMRect) {
@@ -295,9 +308,10 @@ export function useSelection(
     // Remember this fixture as the anchor for the next Shift range-select.
     rangeAnchorId = fixture.id;
 
+    const g = gestures();
     const isDoubleClick = doubleClickTracker.check(fixture.id, performance.now());
     const path = buildSelectionPath(fixture as unknown as SceneNode, selectedIds.value);
-    const additive = isAdditiveClick(event);
+    const additive = g.multi && isAdditiveClick(event);
     const { nextSelected, wasAlreadySelected, drilled } =
       resolveClickSelection(path, selectedIds.value, isDoubleClick, additive);
     if (drilled) doubleClickTracker.reset();
@@ -307,7 +321,7 @@ export function useSelection(
 
     // Two-click model for kind fixtures: 1st click selects, 2nd click enters
     // edit mode — only when the kind has non-anchor handles.
-    if (hasEditHandles(fixture) && wasAlreadySelected && !additive) {
+    if (g.kindHandles && hasEditHandles(fixture) && wasAlreadySelected && !additive) {
       editingId.value = fixture.id;
     } else if (editingId.value !== null && editingId.value !== fixture.id) {
       editingId.value = null;
@@ -316,7 +330,7 @@ export function useSelection(
     // doesn't remove one by accident.
     focusedHandle.value = null;
 
-    if (event.button === 2) return;
+    if (event.button === 2 || !g.move) return;
 
     // Every fixture moves by its origin (kind geometry is origin-relative).
     // Canvas positions are projections of the current face; side faces also

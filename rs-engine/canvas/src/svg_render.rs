@@ -26,8 +26,8 @@ pub fn parse_svg(svg_data: &str, beams: &[FixtureBeam]) -> Option<SvgCachedFixtu
     Some(SvgCachedFixture { tree, element_to_beam })
 }
 
-fn beam_color(beam: &FixtureBeam, dmx: &[u8], t_sec: f64) -> Color {
-    crate::render::resolve_color(&crate::render::PhotoRefs::from_beam(beam), dmx, t_sec)
+fn beam_color(fixture: &FixtureCanvasData, beam: &FixtureBeam, dmx: &[u8], t_sec: f64) -> Color {
+    crate::render::fixture_color(fixture, &crate::render::PhotoRefs::from_beam(beam), dmx, t_sec)
 }
 
 fn usvg_color_to_femto(paint: &usvg::Paint, opacity: f32) -> Option<Color> {
@@ -101,7 +101,7 @@ fn draw_node(
             // Fill
             if let Some(fill) = p.fill() {
                 let color = if let Some(beam) = mapped_beam {
-                    beam_color(beam, dmx, t_sec)
+                    beam_color(fixture, beam, dmx, t_sec)
                 } else if let Some(c) = usvg_color_to_femto(fill.paint(), fill.opacity().get()) {
                     c
                 } else {
@@ -111,7 +111,7 @@ fn draw_node(
             } else if mapped_beam.is_some() {
                 // No fill defined but beam is mapped — render DMX color anyway
                 let beam = mapped_beam.unwrap();
-                let color = beam_color(beam, dmx, t_sec);
+                let color = beam_color(fixture, beam, dmx, t_sec);
                 canvas.fill_path(&mut fem_path, &Paint::color(color));
             }
 

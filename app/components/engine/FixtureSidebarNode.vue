@@ -281,8 +281,8 @@ useShortcuts([
         @blur="onInputBlur"
         @click.stop
       />
-      <span v-else @dblclick="startEditing">{{ node.name }}</span>
-      <span class="ml-auto flex items-center gap-1 empty:hidden"><component :is="Badges" /><component :is="Actions" /></span>
+      <span v-else class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" :title="node.name" @dblclick="startEditing">{{ node.name }}</span>
+      <span class="ml-auto flex shrink-0 items-center gap-1 empty:hidden"><component :is="Badges" /><component :is="Actions" /></span>
     </SidebarMenuButton>
   </PmListItem>
 
@@ -325,8 +325,8 @@ useShortcuts([
           @blur="saveRename"
           @click.stop
         />
-        <span v-else @dblclick="startEditing">{{ node.name }}</span>
-        <span class="ml-auto flex items-center gap-1 empty:hidden"><component :is="Badges" /><component :is="Actions" /></span>
+        <span v-else class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" :title="node.name" @dblclick="startEditing">{{ node.name }}</span>
+        <span class="ml-auto flex shrink-0 items-center gap-1 empty:hidden"><component :is="Badges" /><component :is="Actions" /></span>
       </SidebarMenuButton>
 
       <CollapsibleContent>

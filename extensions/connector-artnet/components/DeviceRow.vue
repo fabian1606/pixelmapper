@@ -2,7 +2,7 @@
 /**
  * One RDM device in a port's device list (plan M6.1, WP13): address ·
  * label · model · state, personality and firmware, and its quick actions
- * Identify (flashlight), Add, Assign… (opens the Assign Devices dialog). The whole row is
+ * Identify (flashlight). The whole row is
  * clickable (and keyboard-operable) and opens the device dialog with all
  * of the device's settings. Emits the actions; the card runs them.
  */
@@ -17,7 +17,7 @@ const props = defineProps<{
   /** Result or error of the last action on this device. */
   message: { text: string; error: boolean } | null;
 }>();
-const emit = defineEmits<{ identify: [on: boolean]; add: []; assign: []; open: [] }>();
+const emit = defineEmits<{ identify: [on: boolean]; open: [] }>();
 
 /** Badge text and classes per state (theme tokens only). */
 const STATE_STYLE: Record<DeviceRow['state'], { text: string; cls: string }> = {
@@ -36,17 +36,15 @@ const stateTitle = computed(() => {
   const r = props.row;
   if (r.state === 'conflict') return `Overlaps ${r.conflicts.join(', ')}`;
   if (r.state === 'offline') return 'Not in the last device list of the port';
-  if (r.state === 'linked') return 'On the canvas as a fixture';
+  if (r.state === 'linked') return 'Placed on a fixture';
   if (r.state === 'mismatch') return 'The device reports another address or mode than its fixture';
   if (r.state === 'unlinked') return 'The fixture was moved out of the port\'s universe: changes are not sent';
-  return 'Not on the canvas yet';
+  return 'Not placed yet: use Set up devices…';
 });
 
 /** Last action message, else the device's last read/write error. */
 const note = computed(() => props.message ?? (props.row.entry.error ? { text: props.row.entry.error, error: true } : null));
 
-/** Classes of the small buttons. */
-const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors disabled:opacity-50';
 </script>
 
 <template>
@@ -75,28 +73,6 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors disabled:opacity-
       <span v-if="row.entry.loading">reading…</span>
       <span class="ml-auto flex items-center gap-1 text-[11px]">
         <IdentifyButton small :on="row.entry.identifying" :disabled="busy || !row.entry.present" @toggle="emit('identify', $event)" />
-        <button
-          v-if="row.canAdd"
-          type="button"
-          :class="[BUTTON, 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/20']"
-          :disabled="busy"
-          title="Add the device to the canvas with its current address and mode"
-          data-add
-          @click.stop="emit('add')"
-        >
-          Add
-        </button>
-        <button
-          v-if="row.canAssign && row.state === 'conflict'"
-          type="button"
-          :class="[BUTTON, 'border-border hover:bg-accent']"
-          :disabled="busy"
-          title="Assign the device to a fixture or add it at a free address"
-          data-assign
-          @click.stop="emit('assign')"
-        >
-          Assign…
-        </button>
       </span>
     </div>
     <p v-if="note" class="pl-14 text-[10px]" :class="note.error ? 'text-destructive' : 'text-muted-foreground'">{{ note.text }}</p>

@@ -12,14 +12,38 @@ const CELL_H = 32;
 const CELLS = 512;
 const DRAG_THRESHOLD = 3; // px — movement below this counts as click, not drag
 
-const props = defineProps<{ active?: boolean }>();
+/**
+ * Raw-mode address grid: one strip of 512 channel cells per universe,
+ * fixtures dragged to new addresses (through the history, so fixture change
+ * guards and the RDM patch sync see a normal user change). Overlapping
+ * channels are marked red.
+ *
+ * Embedded (extension API 1.12, `useHostView('addressGrid')`, e.g. the RDM
+ * setup dialog): `universes` limits the strips, and with `selectedIds` the
+ * selection is the caller's — clicks emit `select` instead of changing the
+ * editor's selection.
+ */
+const props = defineProps<{
+  active?: boolean;
+  /** Only these universes (embedded); default every universe with fixtures. */
+  universes?: readonly number[];
+  /** Caller-owned selection (embedded); default the editor's selection. */
+  selectedIds?: ReadonlySet<string | number>;
+}>();
 
 const engineStore = useEngineStore();
 const history = useHistory();
 
 const emit = defineEmits<{
   (e: 'update:visibleUniverse', universe: number): void;
+  /** A fixture was clicked while the selection is caller-owned (`selectedIds`). */
+  (e: 'select', id: string | number): void;
 }>();
+
+/** The selection shown: the caller's (embedded) or the editor's. */
+const selection = computed<ReadonlySet<string | number>>(() => props.selectedIds ?? engineStore.selectedIds);
+/** Embedded: clicks are reported, the editor's selection stays untouched. */
+const ownsSelection = computed(() => props.selectedIds === undefined);
 
 // ─── Cells per row via ResizeObserver ─────────────────────────────────────────
 const cellsPerRow = ref<Record<number, number>>({});
@@ -49,6 +73,7 @@ onUnmounted(() => {
 
 // ─── Universes ────────────────────────────────────────────────────────────────
 const usedUniverses = computed(() => {
+  if (props.universes) return [...props.universes].sort((a, b) => a - b);
   const set = new Set<number>();
   for (const f of engineStore.flatFixtures) set.add(f.universe);
   if (set.size === 0) set.add(1);
@@ -64,15 +89,19 @@ interface CellData {
   isLastInFixture: boolean;
   isLabelCell: boolean;
   labelSpan: number;
+  /** Two or more fixtures use this channel. */
+  overlap: boolean;
 }
 
 function buildCells(universe: number, perRow: number): CellData[] {
   const fixtures = engineStore.flatFixtures.filter(f => f.universe === universe);
 
   const lookup = new Map<number, Fixture>();
+  const owners = new Map<number, number>();
   for (const f of fixtures) {
     for (let i = 0; i < f.channels.length; i++) {
       lookup.set(f.localAddress + i, f);
+      owners.set(f.localAddress + i, (owners.get(f.localAddress + i) ?? 0) + 1);
     }
   }
 
@@ -90,7 +119,7 @@ function buildCells(universe: number, perRow: number): CellData[] {
       const rowEnd = localAddr + (perRow - colInRow) - 1;
       labelSpan = Math.min(fixtureEnd, rowEnd) - localAddr + 1;
     }
-    return { localAddr, bufIdx, fixture, isFirstInFixture, isLastInFixture, isLabelCell, labelSpan };
+    return { localAddr, bufIdx, fixture, isFirstInFixture, isLastInFixture, isLabelCell, labelSpan, overlap: (owners.get(localAddr) ?? 0) > 1 };
   });
 }
 
@@ -202,8 +231,8 @@ function onStripPointerMove(e: PointerEvent, universe: number) {
 
 function onStripPointerUp(e: PointerEvent, universe: number) {
   if (!dragFixture.value || dragUniverse.value !== universe) {
-    // Click on empty cell — clear selection
-    if (!didDrag.value && !(e.shiftKey || e.metaKey || e.ctrlKey)) {
+    // Click on empty cell — clear selection (the editor's only)
+    if (ownsSelection.value && !didDrag.value && !(e.shiftKey || e.metaKey || e.ctrlKey)) {
       engineStore.selectedIds = new Set();
     }
     return;
@@ -213,6 +242,10 @@ function onStripPointerUp(e: PointerEvent, universe: number) {
   if (!didDrag.value) {
     // This was a click, not a drag — handle selection
     dragFixture.value = null;
+    if (!ownsSelection.value) {
+      emit('select', fixture.id);
+      return;
+    }
     const multiple = e.shiftKey || e.metaKey || e.ctrlKey;
     if (multiple) {
       const next = new Set(engineStore.selectedIds);
@@ -359,7 +392,7 @@ const ghostIsConflict = computed(() => {
                   :style="{
                     top: '1px',
                     bottom: '1px',
-                    background: engineStore.selectedIds.has(cell.fixture.id)
+                    background: selection.has(cell.fixture.id)
                       ? 'rgba(251, 191, 36, 0.25)'
                       : '#2a2a2a',
                   }"
@@ -367,7 +400,7 @@ const ghostIsConflict = computed(() => {
 
                 <!-- Selection border -->
                 <div
-                  v-if="cell.fixture && engineStore.selectedIds.has(cell.fixture.id)"
+                  v-if="cell.fixture && selection.has(cell.fixture.id)"
                   class="absolute z-10 pointer-events-none"
                   :class="[
                     cell.isFirstInFixture ? 'rounded-l-sm' : '',
@@ -421,6 +454,13 @@ const ghostIsConflict = computed(() => {
                 />
               </div>
 
+              <!-- Overlapping channels -->
+              <div
+                v-if="cell.overlap"
+                class="absolute inset-x-0 z-20 pointer-events-none border-y border-destructive bg-destructive/40"
+                style="top: 1px; bottom: 1px"
+                data-grid-overlap
+              />
               <!-- Drag Ghost Overlay (NOT dimmed) -->
               <div
                 v-if="isGhostCell(cell, universe)"

@@ -11,6 +11,7 @@
 export * from './model';
 export * from './params';
 export * from './canvas-hints';
+export * from './host-views';
 export * from './curves';
 export * from './distribution';
 export * from './scopes';

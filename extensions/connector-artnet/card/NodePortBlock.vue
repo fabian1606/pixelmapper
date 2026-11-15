@@ -47,7 +47,7 @@ const props = defineProps<{
   /** Open until the user toggles it. */
   defaultOpen: boolean;
 }>();
-const emit = defineEmits<{ universe: [universe: number]; open: [uid: RdmUid]; assign: [uid: RdmUid | null] }>();
+const emit = defineEmits<{ universe: [universe: number]; open: [uid: RdmUid] }>();
 
 const state = computed(() => props.entry.state);
 const mode = computed(() => (state.value ? currentPortMode(state.value, props.enable) : null));
@@ -108,7 +108,6 @@ const problemText = computed(() => {
         :online="online"
         :actions="actions"
         @open="emit('open', $event)"
-        @assign="emit('assign', $event)"
       />
       <CardSection v-if="node && state && outputs" :section-id="`port:${entry.key}:advanced`" title="Advanced" info="portAdvanced" variant="sub">
         <PortAdvanced :node="node" :port="state" :label="entry.label" :backend="backend" :online="online" :rdm="mode === 'output' ? rdm : null" :reread-on="rereadOn" />

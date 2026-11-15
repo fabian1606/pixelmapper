@@ -366,6 +366,12 @@ impl WasmCanvas {
         self.render_state.face = face_id;
     }
 
+    /// Fixture names at every zoom level (true) or only when zoomed in (false, default).
+    #[wasm_bindgen]
+    pub fn set_always_labels(&mut self, on: bool) {
+        self.render_state.always_labels = on;
+    }
+
     #[wasm_bindgen]
     pub fn set_marquee(&mut self, is_active: bool, sx: f32, sy: f32, ex: f32, ey: f32) {
         self.render_state.is_marquee = is_active;

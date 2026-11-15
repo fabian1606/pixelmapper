@@ -1,15 +1,12 @@
 /**
  * Pure display helpers of the RDM device panel (`RdmDevicePanel.vue`, used
  * by the inspector's RDM section and the device dialog): firmware text,
- * node port text, personality choices, address range and whether a device
- * can be added to the canvas. Reactive when called inside a `computed`
+ * node port text, personality choices and address range. Reactive when called inside a `computed`
  * (reads the node connectors through `node-ports`).
  */
-import type { FixtureId, SelectOption } from '@pixelmapper/extension-api';
+import type { SelectOption } from '@pixelmapper/extension-api';
 import type { RdmDeviceDescription, RdmDeviceInfo } from '../bridge/protocol-model';
 import type { DeviceEntry } from '../devices/device-store';
-import { deviceLabel } from '../devices/addressing';
-import { deviceSpanOf } from '../devices/conflicts';
 import { UNIVERSE_SIZE } from '../devices/link';
 import { nodeDisplayName, portDisplayName, portUniverse } from '../devices/node-ports';
 import { readingFromDevice } from '../firmware/device-store-reader';
@@ -59,10 +56,4 @@ export function maxStartAddress(footprint: number): number {
 /** True when the device reports a usable start address (65535 = none). */
 export function hasStartAddress(info: RdmDeviceInfo | null): info is RdmDeviceInfo {
   return !!info && info.dmxStartAddress >= 1 && info.dmxStartAddress <= UNIVERSE_SIZE;
-}
-
-/** A present device without fixture whose address, footprint and port universe are known (same rule as the device list). */
-export function canAddDevice(d: DeviceEntry | undefined, fixtureId: FixtureId | null): boolean {
-  if (!d?.present || fixtureId !== null) return false;
-  return !!deviceSpanOf(d.uid, deviceLabel(d), portUniverse(d.nodeId, d.port), d.info);
 }

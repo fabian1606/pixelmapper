@@ -41,10 +41,6 @@ export interface DeviceRow {
   conflicts: string[];
   /** The fixture linked to the device (any link state). */
   fixtureId: FixtureId | null;
-  /** A new device that can be added. */
-  canAdd: boolean;
-  /** The device has an address and footprint (Assign free address possible). */
-  canAssign: boolean;
   entry: DeviceEntry;
 }
 
@@ -109,8 +105,6 @@ export function useDeviceList(runtime: DeviceRuntime, nodeId: () => NodeId | nul
         state,
         conflicts,
         fixtureId,
-        canAdd: d.present && fixtureId === null && !!span,
-        canAssign: d.present && !!span,
         entry: d,
       };
     });

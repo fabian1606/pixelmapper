@@ -75,7 +75,7 @@ describe('RdmInspectorSection', () => {
     const { wrapper } = mountSection(a);
     await refresh();
     expect(artNetDiscoveryDemand()).toBe(demand + 1);
-    expect(wrapper.find('[data-rdm-badge]').text()).toBe('Connected');
+    expect(wrapper.find('[data-rdm-badge]').attributes('data-rdm-state')).toBe('connected');
     expect(wrapper.find('[data-rdm-status]').text()).toBe('Address and mode changes are sent to the device.');
     expect(wrapper.find('[data-rdm-uid]').text()).toBe(A);
     expect(wrapper.find('[data-rdm-port]').text()).toBe('PM Node port 1 · U1');

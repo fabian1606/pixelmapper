@@ -144,6 +144,27 @@ pub enum EffectRole {
     Dimmed,
 }
 
+// ── Pick marks ───────────────────────────────────────────────
+
+/// Mark of a fixture in a pick view (e.g. "which fixture is this RDM
+/// device?"). Every mark is the same ring — only its colour differs:
+/// yellow = the current one, white = pickable; the badge adds "already
+/// taken" (a taken fixture stays clearly pickable).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PickMark {
+    /// No mark.
+    #[default]
+    None,
+    /// Pickable and free: bright ring.
+    Available,
+    /// Pickable but already taken: bright ring + check badge.
+    Taken,
+    /// The current one (e.g. the fixture the blinking device is on): the
+    /// same ring in the selection yellow.
+    Current,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FixtureCanvasData {
     pub id: String,
@@ -177,6 +198,21 @@ pub struct FixtureCanvasData {
 
     #[serde(default)]
     pub selected: bool,
+
+    /// Greyed out (embedded views: e.g. fixtures that cannot be picked):
+    /// the whole fixture, light and label, is drawn faint.
+    #[serde(default)]
+    pub muted: bool,
+
+    /// Blinks white like the engine's Highlight (2 Hz, 50 % duty), drawn by
+    /// the canvas per fixture — independent of DMX, so fixtures sharing
+    /// addresses do not blink along (embedded views).
+    #[serde(default)]
+    pub highlighted: bool,
+
+    /// Pick mark (ring / ring + badge), see `PickMark`.
+    #[serde(default)]
+    pub mark: PickMark,
 
     /// Generic edit mode (second click on a selected kind fixture with
     /// non-anchor handles): all handles are drawn and hit-testable.

@@ -50,7 +50,7 @@ async function prepare(runtime: DeviceRuntime, uid: RdmUid, linked: ReadonlySet<
 /**
  * Matches one device to a definition (lookup, else a generated one), or the
  * reason it cannot become a fixture. Does not check for an existing link,
- * so the Assign Devices dialog can add a linked device as a new fixture.
+ * so a caller can match a device that is already linked.
  */
 export async function matchDevice(runtime: DeviceRuntime, uid: RdmUid): Promise<Prepared | string> {
   const device = runtime.store.get(uid);
