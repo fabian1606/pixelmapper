@@ -150,6 +150,29 @@ impl<B: NetBackend> Sessions<B> {
     }
 }
 
+// ── Backend configuration ────────────────────────────
+
+/// Env var of dev builds: `ip:port` of the dev Art-Net simulator (`artnet4-node-simulator/`, `bun run dev:tauri --simulate`).
+const SIMULATOR_ENV: &str = "PIXELMAPPER_ARTNET_SIMULATOR";
+
+/// Backend configuration: `serve`'s defaults (UDP 6454 on all interfaces, shared with other Art-Net programs),
+/// or — in debug builds with [`SIMULATOR_ENV`] set — a localhost socket on a free port that polls only the
+/// simulator (like `pmnet-bridge serve --udp-port 0 --broadcast <sim>`; real nodes stay unreachable).
+fn backend_config() -> BackendConfig {
+    if cfg!(debug_assertions) {
+        if let Ok(value) = std::env::var(SIMULATOR_ENV) {
+            match value.trim().parse::<std::net::SocketAddr>() {
+                Ok(addr) => {
+                    eprintln!("[artnet] polling only the dev simulator at {addr} ({SIMULATOR_ENV})");
+                    return BackendConfig::local(vec![addr]);
+                }
+                Err(e) => eprintln!("[artnet] ignoring {SIMULATOR_ENV}={value:?}: {e}"),
+            }
+        }
+    }
+    BackendConfig::default()
+}
+
 // ── State ────────────────────────────────────────────
 
 /// App state: the bridge (created on first use) and its sessions.
@@ -165,8 +188,7 @@ impl ArtNetBridge {
     pub(crate) async fn bridge(&self) -> &Bridge<PixelmapperNetBackend> {
         self.bridge
             .get_or_init(|| async {
-                // `serve`'s defaults: UDP 6454 on all interfaces, shared with other Art-Net programs.
-                let backend = Arc::new(PixelmapperNetBackend::start(BackendConfig::default()).await);
+                let backend = Arc::new(PixelmapperNetBackend::start(backend_config()).await);
                 let udp = backend.status().udp;
                 if !udp.bound {
                     eprintln!(

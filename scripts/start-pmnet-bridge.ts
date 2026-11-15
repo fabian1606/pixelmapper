@@ -5,6 +5,7 @@
  * Usage:
  *   bun run pmnet-bridge              # serve on ws://127.0.0.1:7777 (the app's default)
  *   bun run pmnet-bridge --mock       # extra arguments go to `serve` (--mock, --offline, -v, --port …)
+ *   bun run pmnet-bridge --simulate   # poll only the dev Art-Net simulator (`bun run simulator`)
  *
  * Lookup: `pmnet-bridge` on `PATH`, else
  * `$PIXELMAPPER_HARDWARE_DIR/target/{release,debug}/pmnet-bridge` (a
@@ -48,13 +49,26 @@ export function findPmnetBridge({ which, exists, hardwareDir }: BridgeLookup): s
   return null;
 }
 
+/** UDP address of the dev Art-Net simulator (`artnet4-node-simulator/main.ts`, `SIM_LISTEN`). */
+export const SIMULATOR_ADDRESS = '127.0.0.1:6455';
+
 /**
  * Arguments of the bridge: `serve`, the default port unless the caller
- * passes `--port`, then the caller's arguments.
+ * passes `--port`, then the caller's arguments. `--simulate` is ours, not
+ * the bridge's: it becomes `--udp-port 0 --broadcast <simulator>`, so the
+ * bridge polls only the local simulator (its own socket on a free port,
+ * since the simulator shares the host).
  */
 export function serveArgs(extra: string[]): string[] {
-  const hasPort = extra.some(a => a === '--port' || a.startsWith('--port='));
-  return ['serve', ...(hasPort ? [] : ['--port', PMNET_BRIDGE_PORT]), ...extra];
+  const simulate = extra.includes('--simulate');
+  const rest = extra.filter(a => a !== '--simulate');
+  const hasPort = rest.some(a => a === '--port' || a.startsWith('--port='));
+  return [
+    'serve',
+    ...(hasPort ? [] : ['--port', PMNET_BRIDGE_PORT]),
+    ...(simulate ? ['--udp-port', '0', '--broadcast', SIMULATOR_ADDRESS] : []),
+    ...rest,
+  ];
 }
 
 /**

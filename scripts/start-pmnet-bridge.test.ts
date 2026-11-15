@@ -37,6 +37,10 @@ describe('serveArgs', () => {
     expect(serveArgs(['--mock', '-v'])).toEqual(['serve', '--port', '7777', '--mock', '-v']);
   });
 
+  it('turns --simulate into a free UDP port and the simulator as only poll target', () => {
+    expect(serveArgs(['--simulate', '-v'])).toEqual(['serve', '--port', '7777', '--udp-port', '0', '--broadcast', '127.0.0.1:6455', '-v']);
+  });
+
   it('keeps a port given by the caller', () => {
     expect(serveArgs(['--port', '7790'])).toEqual(['serve', '--port', '7790']);
     expect(serveArgs(['--port=7790'])).toEqual(['serve', '--port=7790']);
