@@ -2,7 +2,8 @@ import type { SerializedChannel } from '~/utils/engine/serialize';
 import type { EntityId, MergeConflict } from '../types';
 import { deepClone } from '../values';
 import { registerRebaseAdapter, type RebaseAdapter, type RebaseState } from './registry';
-import { findFixture, mergeField, ok, skip } from './helpers';
+import { mergeField, ok, skip } from './helpers';
+import { fixtureFromIndex, indexSceneNodes, type SceneNodeIndex } from './node-index';
 
 /**
  * Rebase adapters for per-channel commands and live-ops. Each change carries
@@ -17,9 +18,9 @@ interface ChannelChange<T> { fixtureId: EntityId; channelIndex: number; before: 
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-/** Channel of a fixture, if both exist. */
-function findChannel(state: RebaseState, fixtureId: EntityId, index: number): SerializedChannel | undefined {
-  return findFixture(state, fixtureId)?.channels?.[index];
+/** Channel of a fixture, if both exist (`nodes` = id index of the state's scene tree). */
+function findChannel(nodes: SceneNodeIndex, fixtureId: EntityId, index: number): SerializedChannel | undefined {
+  return fixtureFromIndex(nodes, fixtureId)?.channels?.[index];
 }
 
 /**
@@ -33,8 +34,10 @@ function rebasePerChannel<T>(
 ): ReturnType<RebaseAdapter> {
   const conflicts: MergeConflict[] = [];
   const changes: ChannelChange<T>[] = [];
+  // One tree walk per call instead of one per changed channel.
+  const nodes = indexSceneNodes(state.sceneNodes);
   for (const change of payload.changes ?? []) {
-    const ch = findChannel(state, change.fixtureId, change.channelIndex);
+    const ch = findChannel(nodes, change.fixtureId, change.channelIndex);
     if (!ch) continue;
     const remote = read(ch, change);
     const path = [change.fixtureId, 'channels', change.channelIndex];
@@ -81,7 +84,8 @@ export const setChannelRangeAdapter: RebaseAdapter = (payload, { current }) =>
 
 /** `channel.update` live-op (absolute values per channel). */
 export const channelUpdateAdapter: RebaseAdapter = (payload: { channels: Array<{ fixtureId: EntityId; channelIndex: number }> }, { current }) => {
-  const channels = (payload.channels ?? []).filter(c => findChannel(current, c.fixtureId, c.channelIndex));
+  const nodes = indexSceneNodes(current.sceneNodes);
+  const channels = (payload.channels ?? []).filter(c => findChannel(nodes, c.fixtureId, c.channelIndex));
   return channels.length ? ok({ ...payload, channels }) : skip(payload, 'target channels no longer exist');
 };
 

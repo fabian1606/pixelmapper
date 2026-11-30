@@ -32,17 +32,47 @@ function sameSequence(a: EntityId[], b: EntityId[]): boolean {
  * Processing in source order keeps consecutive insertions in sequence.
  */
 function insertMissing(result: EntityId[], source: EntityId[], kept: Set<EntityId>): void {
+  // Linked list over `result` instead of `indexOf` + `splice` per insertion
+  // (O(n) each → quadratic for many offline additions). "Insert right after
+  // the nearest placed source predecessor" only needs that predecessor's
+  // node, never its numeric position.
+  const HEAD = -1;
+  const next: number[] = [];
+  const values: EntityId[] = [];
+  const nodeOf = new Map<EntityId, number>();
+  let tail = HEAD;
+  let first = HEAD;
+  /** Appends `id` as a new node after `after` (HEAD = at the front). */
+  const insertAfter = (after: number, id: EntityId): number => {
+    const node = values.length;
+    values.push(id);
+    if (after === HEAD) { next.push(first); first = node; }
+    else { next.push(next[after]!); next[after] = node; }
+    if (next[node] === HEAD) tail = node;
+    return node;
+  };
+  // `indexOf` finds the FIRST occurrence: keep the first node per id.
+  for (const id of result) {
+    const node = insertAfter(tail, id);
+    if (!nodeOf.has(id)) nodeOf.set(id, node);
+  }
   const placed = new Set(result);
-  source.forEach((id, index) => {
-    if (!kept.has(id) || placed.has(id)) return;
-    let at = 0;
-    for (let i = index - 1; i >= 0; i--) {
-      const pos = result.indexOf(source[i]!);
-      if (pos !== -1) { at = pos + 1; break; }
+  // Nearest predecessor of the current source index already in the list.
+  // Membership only grows and only `source[index]` can join at step
+  // `index`, so a running "last placed" node equals the backward scan.
+  let lastPlaced = HEAD;
+  source.forEach((id) => {
+    if (kept.has(id) && !placed.has(id)) {
+      const node = insertAfter(lastPlaced, id);
+      if (!nodeOf.has(id)) nodeOf.set(id, node);
+      placed.add(id);
     }
-    result.splice(at, 0, id);
-    placed.add(id);
+    const node = nodeOf.get(id);
+    if (node !== undefined) lastPlaced = node;
   });
+  // Write the list back into `result` in place.
+  result.length = 0;
+  for (let n = first; n !== HEAD; n = next[n]!) result.push(values[n]!);
 }
 
 // ── Public (module) API ──────────────────────────────────────────────────────
