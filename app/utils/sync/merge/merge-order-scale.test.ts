@@ -83,8 +83,8 @@ describe('mergeOrder', () => {
       const local = r() < 0.3 ? [...base] : shuffledSubset(r, universe);
       const remote = r() < 0.3 ? [...base] : shuffledSubset(r, universe);
       const kept = new Set([...local, ...remote].filter(() => r() < 0.85));
-      const a = rootContext();
-      const b = rootContext();
+      const a = rootContext({});
+      const b = rootContext({});
       expect(mergeOrder(base, local, remote, kept, a), `seed ${seed}`).toEqual(oldMergeOrder(base, local, remote, kept, b));
       expect(a.conflicts).toEqual(b.conflicts);
     }
@@ -101,11 +101,11 @@ describe('mergeOrder', () => {
     const base = remote.slice(0, 300_000);
     const kept = new Set([...remote, ...local]);
     const t0 = performance.now();
-    const out = mergeOrder(base, local, remote, kept, rootContext());
+    const out = mergeOrder(base, local, remote, kept, rootContext({}));
     const tNew = performance.now() - t0;
     // Old code on a 1/10 problem (quadratic: ~100× more at full size).
     const t1 = performance.now();
-    oldMergeOrder(base.slice(0, 30_000), local.slice(0, 40_000), remote.slice(0, 34_000), new Set([...remote.slice(0, 34_000), ...local.slice(0, 40_000)]), rootContext());
+    oldMergeOrder(base.slice(0, 30_000), local.slice(0, 40_000), remote.slice(0, 34_000), new Set([...remote.slice(0, 34_000), ...local.slice(0, 40_000)]), rootContext({}));
     const tOld = performance.now() - t1;
     console.info(`[mergeOrder 340k remote + 100k local additions] new ${tNew.toFixed(0)} ms; old on 1/10 size ${tOld.toFixed(0)} ms`);
     expect(out.length).toBe(kept.size);
