@@ -1,6 +1,6 @@
 // ── Render benchmark ─────────────────────────────
 //
-// Measures `EffectEngine::render` (mean / p99 / max per frame, warm-up frames
+// Measures `EffectEngine::render` (mean / p50 / p99 / max per frame, warm-up frames
 // excluded) for scale scenarios of up to 1,000,000 DMX channels
 // (`tests/support/scale.rs`), plus the `sync_layout` / `sync_channels` times.
 // Baseline numbers: architecture/performance-baseline.md.
@@ -158,7 +158,7 @@ fn plugin_case(name: &str) -> PluginCase {
 /// Result of one case at one size.
 enum Outcome {
     /// Frame times in ms.
-    Timed { mean: f64, p99: f64, max: f64, frames: usize },
+    Timed { mean: f64, p50: f64, p99: f64, max: f64, frames: usize },
     /// One-off duration (syncs).
     Once(f64),
     /// The runtime disabled an instance.
@@ -171,7 +171,7 @@ impl Outcome {
     /// Table cell text.
     fn cell(&self) -> String {
         match self {
-            Outcome::Timed { mean, p99, max, .. } => format!("{mean:.2} / {p99:.2} / {max:.2}"),
+            Outcome::Timed { mean, p50, p99, max, .. } => format!("{mean:.2} / {p50:.2} / {p99:.2} / {max:.2}"),
             Outcome::Once(ms) => format!("{ms:.1}"),
             Outcome::Trap(m) => format!("TRAP ({m})"),
             Outcome::Skip(m) => format!("n/a ({m})"),
@@ -189,7 +189,14 @@ fn trap_reason(e: &EffectEngine, events: &Events) -> Option<String> {
     }
     let events = events.lock().unwrap();
     let last = events.iter().rev().find_map(|ev| match ev {
-        RuntimeEvent::PluginError { message, .. } => Some(message.clone()),
+        // Drop the repeated "trap: wasm trap: wasm" prefixes of wasmtime messages.
+        RuntimeEvent::PluginError { message, .. } => {
+            let mut m = message.as_str();
+            while let Some(rest) = m.strip_prefix("trap: ").or_else(|| m.strip_prefix("wasm trap: ")) {
+                m = rest;
+            }
+            Some(m.to_string())
+        }
         _ => None,
     });
     let msg = last.unwrap_or_else(|| "instance disabled".to_string());
@@ -227,8 +234,9 @@ fn measure(e: &mut EffectEngine, max_frames: usize, events: &Events) -> Outcome 
     }
     ms.sort_by(|a, b| a.total_cmp(b));
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
-    let p99 = ms[((ms.len() as f64 * 0.99).ceil() as usize).clamp(1, ms.len()) - 1];
-    Outcome::Timed { mean, p99, max: ms[ms.len() - 1], frames }
+    // Nearest-rank percentiles.
+    let pct = |q: f64| ms[((ms.len() as f64 * q).ceil() as usize).clamp(1, ms.len()) - 1];
+    Outcome::Timed { mean, p50: pct(0.5), p99: pct(0.99), max: ms[ms.len() - 1], frames }
 }
 
 // ── Cases ────────────────────────────────────────
@@ -373,10 +381,10 @@ fn print_table(res: &Results, sizes: &[usize], markdown: bool) {
         println!("| case | {} |", head.join(" | "));
         println!("|---|{}", "---|".repeat(sizes.len()));
     } else {
-        println!("\nrender ms: mean / p99 / max (sync rows: ms once)");
+        println!("\nrender ms: mean / p50 / p99 / max (sync rows: ms once)");
         print!("{:<24}", "case");
         for h in &head {
-            print!(" | {h:<26}");
+            print!(" | {h:<34}");
         }
         println!();
     }
@@ -388,7 +396,7 @@ fn print_table(res: &Results, sizes: &[usize], markdown: bool) {
         } else {
             print!("{case:<24}");
             for c in &cells {
-                print!(" | {c:<26}");
+                print!(" | {c:<34}");
             }
             println!();
         }
