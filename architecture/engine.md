@@ -113,6 +113,8 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 
 ### Render pipeline (`EffectEngine::render`)
 
+Benchmark and baseline numbers at 10k–1M channels: [performance-baseline.md](performance-baseline.md).
+
 1. **Base values** — every target's chaser value (0–255) into `base_buffer` and `render_buffer` (step at the layer clock, see Effect timing; a step fades in from the previous step in play order over `fadeDuration`).
 2. **Effects** (packet 0x17, `effects.rs`) — for each effect, every coarse channel of its category types on its fixtures that is an *intensity* channel (color types RED…INDIGO and DIMMER, ids 0–13; others pass through, plan D7) is multiplied by:
    - positions are the targets' projection onto the **view face of each element** (every segment and texture reads its own face, see *View faces*; `top` = world x/y);
