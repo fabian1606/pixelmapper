@@ -3,7 +3,7 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Preset } from '~/utils/engine/preset-types';
 import type { Effect } from '~/utils/effects/types';
 import type { SceneNode } from '~/utils/engine/core/group';
-import { extractCategories } from './preset-diff';
+import { extractCategories, hasCategoryChanges } from './preset-diff';
 import { resolvePreset } from './preset-resolve';
 import { newPrefixedId } from '~/utils/ids';
 
@@ -41,6 +41,11 @@ export function usePresets() {
     return extractCategories(fixtures, effects, getActivePresetResolved(), nodes);
   }
 
+  /** Same as `getUnsavedChanges(...).length > 0`, without building row labels. */
+  function hasUnsavedChanges(fixtures: Fixture[], effects: readonly Effect[] = []): boolean {
+    return hasCategoryChanges(fixtures, effects, getActivePresetResolved());
+  }
+
 
   function savePreset(name: string, fixtures: Fixture[], effects: readonly Effect[], nodes?: SceneNode[]): Preset {
     // UUID so presets created on different (offline) clients never collide (ADR 0004 D6).
@@ -75,6 +80,7 @@ export function usePresets() {
     getActivePreset,
     getActivePresetResolved,
     getUnsavedChanges,
+    hasUnsavedChanges,
     savePreset,
     overwritePreset,
     deletePreset,

@@ -6,14 +6,21 @@
  * scaled down) or 2,000 groups × 170 heads, and assert generous time limits
  * that a linear path meets easily while a quadratic one cannot.
  */
+import { toRaw } from 'vue';
 import { Fixture } from './core/fixture';
 import { FixtureGroup, type SceneNode } from './core/group';
 
-/** `n` DRGB fixtures with ids `${prefix}${i}` at distinct positions. */
-export function makeFixtures(n: number, prefix = 'f'): Fixture[] {
+/**
+ * `n` DRGB fixtures with ids `${prefix}${i}` at distinct positions. With
+ * `plain`, chaser configs are the raw objects instead of reactive proxies:
+ * same data and algorithms, without the proxy constant factor that would
+ * drown the asymptotic difference a scaling test looks for.
+ */
+export function makeFixtures(n: number, prefix = 'f', plain = false): Fixture[] {
   const out: Fixture[] = new Array(n);
   for (let i = 0; i < n; i++) {
     const f = Fixture.createRGBFixture(`${prefix}${i}`);
+    if (plain) for (const ch of f.channels) ch.chaserConfig = toRaw(ch.chaserConfig);
     f.name = `Fixture ${i}`;
     f.fixturePosition = { x: (i % 1000) / 1000, y: Math.floor(i / 1000) / 1000 };
     f.startAddress = 1 + i * 4;

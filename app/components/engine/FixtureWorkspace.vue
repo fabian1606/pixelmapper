@@ -36,14 +36,15 @@ const {
   handleAlign
 } = useWorkspaceOperations(sceneNodes, selectedIds, flatFixtures);
 
-const { selectedPresetId, getUnsavedChanges } = usePresets();
+const { selectedPresetId, hasUnsavedChanges: presetHasUnsavedChanges } = usePresets();
 // One-shot toolbar tools of the effect editor (Noise: added over the whole section).
 const { handleOneShotTool } = useCanvasEffectActions();
 const history = useHistory();
 
 const hasUnsavedChanges = computed(() => {
   history.version.value; // Force reactivity hook based on undo/redo command execution
-  return getUnsavedChanges(flatFixtures.value, engineStore.effects, sceneNodes.value).length > 0;
+  // Only "any row?" matters here: no row labels, stops at the first difference.
+  return presetHasUnsavedChanges(flatFixtures.value, engineStore.effects);
 });
 
 const hasSelectedGroup = computed(() => {

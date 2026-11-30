@@ -97,7 +97,7 @@ describe('SetChannelValues replay', () => {
   });
 
   it('replays, executes and undoes 400k channel changes over 100k fixtures quickly', () => {
-    const fixtures = makeFixtures(100_000);
+    const fixtures = makeFixtures(100_000, 'f', true);
     const changes = fixtures.flatMap(f => f.channels.map((ch, channelIndex) => ({
       fixtureId: f.id,
       channelIndex,
@@ -116,7 +116,7 @@ describe('SetChannelValues replay', () => {
   }, 60_000);
 
   it('replays 400k range changes over 100k fixtures quickly', () => {
-    const fixtures = makeFixtures(100_000);
+    const fixtures = makeFixtures(100_000, 'f', true);
     const changes = fixtures.flatMap(f => f.channels.map((_, channelIndex) => ({
       fixtureId: f.id,
       channelIndex,

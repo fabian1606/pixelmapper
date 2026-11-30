@@ -43,23 +43,61 @@ function allGroups(nodes: readonly SceneNode[]): FixtureGroup[] {
 }
 
 /**
+ * Group membership of a scene, built once and reused for many
+ * `describeFixtureSet` calls (e.g. one per preset row): a per-call rebuild
+ * walked every group for every row, O(rows · members).
+ */
+export interface FixtureSetIndex {
+  /** Groups in sidebar order (`allGroups`). */
+  groups: FixtureGroup[];
+  /** Member ids (as strings) of `groups[i]`. */
+  members: Set<string>[];
+  /** Fixture id (as string) → indexes of the groups containing it. */
+  groupsOf: Map<string, number[]>;
+}
+
+/** Builds the membership index of `nodes` (O(total group membership)). */
+export function createFixtureSetIndex(nodes: readonly SceneNode[] = []): FixtureSetIndex {
+  const groups = allGroups(nodes);
+  const members = groups.map(g => new Set(g.getAllFixtures().map(f => String(f.id))));
+  const groupsOf = new Map<string, number[]>();
+  members.forEach((set, gi) => {
+    for (const id of set) {
+      const list = groupsOf.get(id);
+      if (list) list.push(gi);
+      else groupsOf.set(id, [gi]);
+    }
+  });
+  return { groups, members, groupsOf };
+}
+
+/**
  * Classifies `fixtureIds` against the sidebar groups of `nodes`.
  * `nameOf` gives a fixture's display name (missing → "Fixture").
+ * Pass a prebuilt `index` (of the same `nodes`) when classifying many sets.
  */
 export function describeFixtureSet(
   fixtureIds: readonly FixtureId[],
   nameOf: (id: FixtureId) => string | undefined,
   nodes: readonly SceneNode[] = [],
+  index: FixtureSetIndex = createFixtureSetIndex(nodes),
 ): FixtureSetDescription {
   const ids = [...new Set(fixtureIds)];
   const set = new Set(ids.map(String));
   const firstName = (ids.length > 0 ? nameOf(ids[0]!) : undefined) ?? 'Fixture';
 
-  // Groups whose every member is in the set, largest first.
-  const contained = allGroups(nodes)
-    .map(g => ({ g, members: new Set(g.getAllFixtures().map(f => String(f.id))) }))
-    .filter(c => c.members.size > 0 && [...c.members].every(id => set.has(id)))
-    .sort((a, b) => b.members.size - a.members.size);
+  // Groups whose every member is in the set, largest first (ties in sidebar
+  // order). Only groups sharing a fixture with the set can qualify: count
+  // the set's ids per group and keep the groups that are fully hit.
+  const hits = new Map<number, number>();
+  for (const id of set) {
+    for (const gi of index.groupsOf.get(id) ?? []) hits.set(gi, (hits.get(gi) ?? 0) + 1);
+  }
+  const contained = [...hits]
+    .filter(([gi, n]) => n === index.members[gi]!.size)
+    .map(([gi]) => gi)
+    .sort((a, b) => index.members[b]!.size - index.members[a]!.size || a - b)
+    .map(gi => ({ g: index.groups[gi]!, members: index.members[gi]! }));
 
   // Greedy cover by disjoint whole groups (a nested group inside a chosen one is skipped).
   const chosen: typeof contained = [];
