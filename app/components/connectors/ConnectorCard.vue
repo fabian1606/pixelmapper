@@ -6,18 +6,18 @@
  * the type sets `ownsOutputMapping`) and logs.
  */
 import { computed, ref } from 'vue';
-import { storeToRefs } from 'pinia';
 import { CircleDot, ChevronDown, ChevronRight, Trash2 } from 'lucide-vue-next';
 import type { Connector } from '@pixelmapper/extension-api';
 import { useConnectionsStore } from '~/stores/connections-store';
-import { useEngineStore } from '~/stores/engine-store';
+import { useUniverseOptions } from '~/composables/use-universe-options';
 import { getConnectorType } from '~/utils/connectors/connector-registry';
 import ExtensionContributionHost from '~/components/extension-host/ExtensionContributionHost.vue';
 
 const props = defineProps<{ connector: Connector }>();
 
 const store = useConnectionsStore();
-const { usedUniverses, totalUniverses } = storeToRefs(useEngineStore());
+/** Universe options of the output selects, built once per change (not per output). */
+const { universeOptions } = useUniverseOptions();
 
 const registered = computed(() => getConnectorType(props.connector.meta.type));
 /** Generic output mapping, unless the type's settings component renders its own (API 1.4). */
@@ -127,7 +127,7 @@ function setOutput(index: number, universe: number) {
             @change="setOutput(i, Number(($event.target as HTMLSelectElement).value))"
           >
             <option :value="0">— none —</option>
-            <option v-for="u in Math.max(totalUniverses, 1)" :key="u" :value="u">U{{ u }}{{ usedUniverses.includes(u) ? '' : ' (unused)' }}</option>
+            <option v-for="opt in universeOptions" :key="opt.universe" :value="opt.universe">{{ opt.label }}</option>
           </select>
         </div>
       </div>
