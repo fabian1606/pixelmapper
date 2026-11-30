@@ -1,17 +1,18 @@
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { captureLinks, pruneRedundantLinks, restoreLinks, type LinkSnapshot } from '~/utils/engine/scene-tree';
 import { type SerializableCommand, registerCommand } from './serializable-command';
+import {
+  insertAscending,
+  positionsInContainers,
+  removeFromContainers,
+  type InsertMode,
+} from '~/utils/engine/scene-tree-batch';
 
 /** Original location of a moved node, recorded on execute for undo. */
 interface RestorePoint {
   node: SceneNode;
   parent: FixtureGroup | null;
   index: number;
-}
-
-/** Sibling list a node lives in: its parent's children or the scene root. */
-function siblingsOf(rootNodes: SceneNode[], parent: FixtureGroup | null): SceneNode[] {
-  return parent ? parent.children : rootNodes;
 }
 
 /** Removes a node from wherever it currently sits (group or scene root). */
@@ -24,16 +25,23 @@ function detach(rootNodes: SceneNode[], node: SceneNode) {
   if (idx !== -1) rootNodes.splice(idx, 1);
 }
 
-/** Inserts a node into `parent` (or the scene root) at a clamped index. */
-function attach(rootNodes: SceneNode[], node: SceneNode, parent: FixtureGroup | null, index: number) {
-  const list = siblingsOf(rootNodes, parent);
-  const safeIndex = Math.max(0, Math.min(index, list.length));
-  if (parent) {
-    parent.insertChildAt(node, safeIndex);
-  } else {
-    rootNodes.splice(safeIndex, 0, node);
-    node.parent = null;
+/**
+ * `attach` semantics: insert into `parent` (or the scene root) at an index
+ * clamped to [0, length], groups via `insertChildAt`.
+ */
+const ATTACH: InsertMode = { insertChildAt: true, clampRoot: true, clampGroup: true, clampZero: true };
+
+/**
+ * Removes every node from wherever it currently sits (the per-node `detach`
+ * loop), in bulk when the nodes are distinct — then each node's list at the
+ * start is the list it is removed from, independent of the others.
+ */
+function detachAll(rootNodes: SceneNode[], nodes: readonly SceneNode[]) {
+  if (new Set(nodes).size !== nodes.length) {
+    for (const node of nodes) detach(rootNodes, node);
+    return;
   }
+  removeFromContainers(rootNodes, nodes.map(node => ({ node, parent: node.parent })));
 }
 
 /** True when `node` is `ancestor` itself or nested somewhere inside it. */
@@ -79,37 +87,41 @@ export class MoveNodesCommand implements SerializableCommand {
 
   execute() {
     this.linkSnapshot = captureLinks(this.rootNodes);
-    // 1. Record original locations before anything is removed.
-    this.restorePoints = this.nodes.map(node => ({
-      node,
-      parent: node.parent,
-      index: siblingsOf(this.rootNodes, node.parent).indexOf(node),
-    }));
+    // 1. Record original locations before anything is removed (one pass per
+    //    sibling list, same result as an `indexOf` per node).
+    const placed = this.nodes.map(node => ({ node, parent: node.parent }));
+    const indexes = positionsInContainers(this.rootNodes, placed);
+    this.restorePoints = placed.map((p, i) => ({ ...p, index: indexes[i]! }));
 
     // 2. Take all nodes out, then insert them as one contiguous block.
-    for (const node of this.nodes) detach(this.rootNodes, node);
-    this.nodes.forEach((node, i) => attach(this.rootNodes, node, this.targetParent, this.targetIndex + i));
+    detachAll(this.rootNodes, this.nodes);
+    insertAscending(
+      this.rootNodes,
+      this.nodes.map((node, i) => ({ node, parent: this.targetParent, index: this.targetIndex + i })),
+      ATTACH,
+    );
     // 3. A fixture now living in (or below) a group it was linked into drops that link.
     pruneRedundantLinks(this.nodes);
   }
 
   undo() {
-    for (const node of this.nodes) detach(this.rootNodes, node);
+    detachAll(this.rootNodes, this.nodes);
     // Ascending index order rebuilds each original sibling list correctly.
     const sorted = [...this.restorePoints].sort((a, b) => a.index - b.index);
-    for (const pt of sorted) attach(this.rootNodes, pt.node, pt.parent, pt.index);
+    insertAscending(this.rootNodes, sorted, ATTACH);
     restoreLinks(this.linkSnapshot);
   }
 }
 
 registerCommand('MoveNodes', (payload, ctx) => {
   const ids: (string | number)[] = payload.nodeIds ?? [];
+  const wanted = new Set(ids);
   const found = new Map<string | number, SceneNode>();
   let parent: FixtureGroup | null = null;
   // Single walk collects the moved nodes and the target group.
   function walk(list: SceneNode[]) {
     for (const n of list) {
-      if (ids.includes(n.id)) found.set(n.id, n);
+      if (wanted.has(n.id)) found.set(n.id, n);
       if (n instanceof FixtureGroup) {
         if (n.id === payload.parentId) parent = n;
         walk(n.children);
