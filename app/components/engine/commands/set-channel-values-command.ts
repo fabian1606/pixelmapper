@@ -4,6 +4,8 @@ import type { Channel } from '~/utils/engine/core/channel';
 import { type SerializableCommand, registerCommand } from './serializable-command';
 import { reactive } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
+import { indexById } from '~/utils/engine/id-index';
+import { jsonRoundTrip } from '~/utils/json-clone';
 
 export interface ChannelSnapshot {
   stepValues: number[];
@@ -26,8 +28,9 @@ export function createSnapshot(channel: Channel): ChannelSnapshot {
   return {
     stepValues: [...channel.chaserConfig.stepValues],
     colorValue: channel.colorValue,
-    // Snapshot the full chaserConfig (includes stepValues, timing, etc.)
-    chaserConfig: JSON.parse(JSON.stringify(channel.chaserConfig))
+    // Snapshot the full chaserConfig (includes stepValues, timing, etc.);
+    // same copy as a JSON round trip, without the string (hot per channel).
+    chaserConfig: jsonRoundTrip(channel.chaserConfig)
   };
 }
 
@@ -67,7 +70,7 @@ export class SetChannelValuesCommand implements SerializableCommand {
       const channel = ref.fixture.channels[ref.channelIndex];
       if (!channel) continue;
 
-      Object.assign(channel.chaserConfig, JSON.parse(JSON.stringify(state.after.chaserConfig)));
+      Object.assign(channel.chaserConfig, jsonRoundTrip(state.after.chaserConfig));
       channel.colorValue = state.after.colorValue;
     }
     // Rebuild + dispatch the channels packet so the render worker (and any DMX
@@ -81,7 +84,7 @@ export class SetChannelValuesCommand implements SerializableCommand {
       const channel = ref.fixture.channels[ref.channelIndex];
       if (!channel) continue;
 
-      Object.assign(channel.chaserConfig, JSON.parse(JSON.stringify(state.before.chaserConfig)));
+      Object.assign(channel.chaserConfig, jsonRoundTrip(state.before.chaserConfig));
       channel.colorValue = state.before.colorValue;
     }
     useEngineStore().markChannelsDirty();
@@ -90,8 +93,10 @@ export class SetChannelValuesCommand implements SerializableCommand {
 
 registerCommand('SetChannelValues', (payload, ctx) => {
   const snapshots: SnapshotMap = new Map();
+  // One id index per replay instead of a fixture scan per changed channel.
+  const byId = indexById(ctx.flatFixtures);
   for (const change of payload.changes) {
-    const fixture = ctx.flatFixtures.find(f => f.id === change.fixtureId);
+    const fixture = byId.get(change.fixtureId);
     if (!fixture) continue;
     snapshots.set(
       { fixture, channelIndex: change.channelIndex },
