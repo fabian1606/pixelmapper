@@ -10,6 +10,8 @@ import { setEffectTrigger } from './effect-trigger';
 import { setEffectParam } from './effect-param';
 import { faderToSpeed } from '~/utils/live/speed-fader';
 import { INSTANT_GLOBAL_FUNCTIONS } from '~/utils/live/button-actions';
+import { createIdLookup } from '~/utils/engine/id-index';
+import type { Fixture } from '~/utils/engine/core/fixture';
 
 /**
  * Shared runtime dispatcher for a {@link LiveMapping}. Used by canvas buttons,
@@ -196,8 +198,10 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
   } else if (mapping.type === 'position-recall' && mapping.positionId && active) {
     const position = store.savedPositions.find((p: any) => p.id === mapping.positionId);
     if (position) {
+      // One id index per recall (was a fixture scan per snapshot channel).
+      const byId = createIdLookup(engineStore.flatFixtures as Fixture[], position.snapshot.length);
       for (const snap of position.snapshot) {
-        const fixture = engineStore.flatFixtures.find((f: any) => f.id === snap.fixtureId);
+        const fixture = byId(snap.fixtureId);
         const ch = fixture?.channels[snap.channelOffset];
         if (ch) {
           ch.chaserConfig.stepValues = [snap.value];

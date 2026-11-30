@@ -21,6 +21,7 @@ import {
   createDoubleClickTracker,
 } from '~/utils/engine/selection-logic';
 import { isCoveredBySelection } from '~/utils/engine/scene-tree';
+import { indexById } from '~/utils/engine/id-index';
 import {
   resolveAlignmentContext,
   buildAlignmentSession,
@@ -150,6 +151,21 @@ let dragRotationsBefore: FixtureRotationSnapshot[] | null = null;
 /** Yaw start state: members of a selected group orbit the group center. */
 let dragRotationTargets: Map<string | number, RotationTarget> | null = null;
 
+/**
+ * id → fixture of the current `flatFixtures` array, rebuilt only when the
+ * computed hands out a new array (a drag move used to scan all fixtures per
+ * dragged fixture on every pointer move).
+ */
+let fixtureIndexSource: Fixture[] | null = null;
+let fixtureIndex: Map<string | number, Fixture> = new Map();
+function fixturesById(): Map<string | number, Fixture> {
+  if (fixtureIndexSource !== flatFixtures.value) {
+    fixtureIndexSource = flatFixtures.value;
+    fixtureIndex = indexById(fixtureIndexSource);
+  }
+  return fixtureIndex;
+}
+
 // ── Alignment guides (shared core with the 2D editor, 3 axes in meters) ───────
 
 /** Per-axis sorted candidate centers, built once per translate drag. */
@@ -262,8 +278,9 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
     }
 
     const dragged: Array<{ id: string | number; x: number; y: number; z: number }> = [];
+    const byId = fixturesById();
     for (const snap of dragPositionsBefore) {
-      const f = flatFixtures.value.find(x => x.id === snap.id);
+      const f = byId.get(snap.id);
       if (!f) continue;
       // World meters → normalized stage fractions (x→X, y→Z, height→Y).
       f.fixturePosition.x = snap.x + applied[0]! / STAGE_SIZE_METERS;
@@ -278,8 +295,9 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
     return applied;
   }
   if (mode === 'rotate' && dragRotationsBefore) {
+    const byId = fixturesById();
     for (const snap of dragRotationsBefore) {
-      const f = flatFixtures.value.find(x => x.id === snap.id);
+      const f = byId.get(snap.id);
       if (!f) continue;
       const target = dragRotationTargets?.get(f.id);
       if (target) applyRotationDelta(f, target, delta.rotationDeg);
@@ -296,16 +314,19 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
 function handleDragEnd(mode: GizmoMode) {
   const all = flatFixtures.value;
   if (mode === 'translate' && dragPositionsBefore) {
+    // Set / first-snapshot index instead of a snapshot scan per fixture.
+    const draggedIds = new Set(dragPositionsBefore.map(s => s.id));
     const after: FixturePositionSnapshot[] = all
-      .filter(f => dragPositionsBefore!.some(s => s.id === f.id))
+      .filter(f => draggedIds.has(f.id))
       .map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z: f.positionZ || 0 }));
     history.execute(new MoveFixtureCommand(all, dragPositionsBefore, after));
   } else if (mode === 'rotate' && dragRotationsBefore) {
+    const beforeById = indexById(dragRotationsBefore);
     const after: FixtureRotationSnapshot[] = all
-      .filter(f => dragRotationsBefore!.some(s => s.id === f.id))
+      .filter(f => beforeById.has(f.id))
       .map((f) => {
         const snap: FixtureRotationSnapshot = { id: f.id, rotation: f.rotation || 0, tiltX: f.tiltX || 0, rollZ: f.rollZ || 0 };
-        if (dragRotationsBefore!.find(s => s.id === f.id)?.x !== undefined) {
+        if (beforeById.get(f.id)?.x !== undefined) {
           snap.x = f.fixturePosition.x;
           snap.y = f.fixturePosition.y;
         }

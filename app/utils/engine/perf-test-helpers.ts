@@ -59,3 +59,22 @@ export function seededRandom(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+/**
+ * Time budget for an O(n) editing path over `n` items on the current
+ * machine: 200× a reference linear pass (an id → object map of `n` objects,
+ * best of three), at least one second. Shared test machines are often
+ * heavily loaded; the calibration scales with that load, while a quadratic
+ * path over 100k items is thousands of times the reference and still fails.
+ */
+export function linearBudgetMs(n: number): number {
+  const items = Array.from({ length: n }, (_, i) => ({ id: `c${i}`, v: i }));
+  let best = Infinity;
+  for (let k = 0; k < 3; k++) {
+    best = Math.min(best, timeMs(() => {
+      const map = new Map<string, { id: string; v: number }>();
+      for (const item of items) map.set(item.id, item);
+    }));
+  }
+  return Math.max(1_000, best * 200);
+}

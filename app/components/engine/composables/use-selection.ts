@@ -42,6 +42,7 @@ import {
   CLICK_MOVE_THRESHOLD_PX,
 } from '~/utils/engine/selection-logic';
 import { isCoveredBySelection } from '~/utils/engine/scene-tree';
+import { createIdLookup } from '~/utils/engine/id-index';
 import {
   resolveAlignmentContext,
   buildAlignmentSession,
@@ -562,8 +563,10 @@ export function useSelection(
       // Moves → MoveFixtureCommand.
       if (beforeSnapshot.length > 0 && onDragComplete) {
         // Height is part of the snapshot only for side-face drags.
+        // One id index per gesture end (was a fixture scan per snapshot).
+        const byId = createIdLookup(getFixtures(), beforeSnapshot.length);
         const afterSnapshot: FixturePositionSnapshot[] = beforeSnapshot.map((snap) => {
-          const f = getFixtures().find(f => f.id === snap.id);
+          const f = byId(snap.id);
           const after: FixturePositionSnapshot = { id: snap.id, x: f ? f.fixturePosition.x : snap.x, y: f ? f.fixturePosition.y : snap.y };
           if (snap.z !== undefined) after.z = f ? f.positionZ : snap.z;
           return after;
@@ -577,8 +580,9 @@ export function useSelection(
       beforeSnapshot = [];
     } else if (iv.type === 'rotate' && beforeRotationSnapshot.length > 0 && onRotateComplete) {
       // Same snapshot shape as the before state (tilt/roll/height only in non-top faces).
+      const byId = createIdLookup(getFixtures(), beforeRotationSnapshot.length);
       const afterSnapshot = beforeRotationSnapshot.map((snap) => {
-        const f = getFixtures().find(f => f.id === snap.id);
+        const f = byId(snap.id);
         if (!f) return snap;
         const after: FixtureRotationSnapshot = { id: snap.id, rotation: f.rotation || 0 };
         if (snap.tiltX !== undefined) after.tiltX = f.tiltX || 0;

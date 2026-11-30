@@ -1,5 +1,7 @@
 import { registerLiveOp } from '~/stores/live-bus-store';
 import { channelUpdateKey } from './coalesce-keys';
+import { createIdLookup } from '~/utils/engine/id-index';
+import type { Fixture } from '~/utils/engine/core/fixture';
 
 interface ChannelUpdateEntry {
   fixtureId: string | number;
@@ -20,9 +22,10 @@ registerLiveOp<ChannelUpdatePayload>('channel.update', {
   // Per (fixture, channel) set — edits on different channels never collapse (ADR 0004 D8).
   coalesceKey: channelUpdateKey,
   apply: ({ channels }, _userId, ctx) => {
-    const fixtures = ctx.engineStore.flatFixtures;
+    // One id index per frame (was a fixture scan per channel entry).
+    const byId = createIdLookup(ctx.engineStore.flatFixtures as Fixture[], channels.length);
     for (const entry of channels) {
-      const fixture = fixtures.find((f: any) => f.id === entry.fixtureId);
+      const fixture = byId(entry.fixtureId);
       if (!fixture) continue;
       const channel = fixture.channels[entry.channelIndex];
       if (!channel) continue;

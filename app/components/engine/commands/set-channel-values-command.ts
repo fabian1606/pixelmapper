@@ -4,7 +4,7 @@ import type { Channel } from '~/utils/engine/core/channel';
 import { type SerializableCommand, registerCommand } from './serializable-command';
 import { reactive } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
-import { indexById } from '~/utils/engine/id-index';
+import { createIdLookup } from '~/utils/engine/id-index';
 import { jsonRoundTrip } from '~/utils/json-clone';
 
 export interface ChannelSnapshot {
@@ -94,9 +94,9 @@ export class SetChannelValuesCommand implements SerializableCommand {
 registerCommand('SetChannelValues', (payload, ctx) => {
   const snapshots: SnapshotMap = new Map();
   // One id index per replay instead of a fixture scan per changed channel.
-  const byId = indexById(ctx.flatFixtures);
+  const byId = createIdLookup(ctx.flatFixtures, payload.changes.length);
   for (const change of payload.changes) {
-    const fixture = byId.get(change.fixtureId);
+    const fixture = byId(change.fixtureId);
     if (!fixture) continue;
     snapshots.set(
       { fixture, channelIndex: change.channelIndex },

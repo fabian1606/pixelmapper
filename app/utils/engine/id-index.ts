@@ -44,3 +44,17 @@ export function indexPositions<T>(list: readonly T[], only?: ReadonlySet<T>): Ma
   }
   return map;
 }
+
+/** Up to this many lookups a plain scan beats building an index. */
+const SCAN_LOOKUP_LIMIT = 8;
+
+/**
+ * id → first item lookup for `lookups` expected calls: a plain `find` for a
+ * handful (no O(list) index build for a single nudged fixture), an
+ * `indexById` map otherwise. Both give the same answers.
+ */
+export function createIdLookup<T extends HasId>(items: readonly T[], lookups: number): (id: T['id']) => T | undefined {
+  if (lookups <= SCAN_LOOKUP_LIMIT) return id => items.find(item => item.id === id);
+  const map = indexById(items);
+  return id => map.get(id);
+}
