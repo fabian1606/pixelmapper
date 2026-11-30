@@ -8,7 +8,6 @@
  */
 import { z } from 'zod';
 import type { Json } from '@pixelmapper/extension-api';
-import { useEngineStore } from '~/stores/engine-store';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { MoveFixtureCommand, type FixturePositionSnapshot } from '~/components/engine/commands/move-fixture-command';
 import { RotateFixtureCommand, type FixtureRotationSnapshot } from '~/components/engine/commands/rotate-fixture-command';
@@ -18,6 +17,7 @@ import { defineCoreOperation } from '../define';
 import type { CoreReadApi, FixtureInfo } from '../read-api';
 import { FixtureIdSchema, FixtureInfoSchema, SignatureSchema, Unit, fixtureNotFound } from './shared';
 import { OrientationSchema, ROTATION_CONVENTION, fixtureOrientation, orientationField, rotationToAlign } from './orientation';
+import { createIdResolver, createLiveFixtureLookup } from './fixture-lookup';
 
 // ── Filter ──────────────────────────────────────
 
@@ -50,15 +50,6 @@ export function findFixtures(read: CoreReadApi, filter: FixtureFilter): FixtureI
     && (!filter.bbox || (f.x >= filter.bbox.minX && f.x <= filter.bbox.maxX && f.y >= filter.bbox.minY && f.y <= filter.bbox.maxY)));
 }
 
-/** Live fixture model by id (for command construction). */
-function liveFixture(id: string | number): Fixture | undefined {
-  return (useEngineStore().flatFixtures as Fixture[]).find(f => String(f.id) === String(id));
-}
-
-/** Resolves the stored id (string vs. numeric legacy ids) of a fixture. */
-function resolveId(read: CoreReadApi, id: string | number): string | number | null {
-  return read.fixtures().find(f => String(f.id) === String(id))?.id ?? null;
-}
 
 // ── Queries ─────────────────────────────────────
 
@@ -78,7 +69,11 @@ export const fixturesFind = defineCoreOperation({
     { input: { signature: 'rgb' }, note: 'All color-capable fixtures.' },
     { input: { bbox: { minX: 0, minY: 0, maxX: 0.5, maxY: 1 } }, note: 'Fixtures on the left half of the stage.' },
   ],
-  run: (ctx, input) => ({ kind: 'query', value: { fixtures: findFixtures(ctx.read, input).map(f => ({ ...f, ...orientationField(f.id) })) } }),
+  run: (ctx, input) => {
+    // One live-fixture index per call (was a `flatFixtures` scan per result).
+    const live = createLiveFixtureLookup();
+    return { kind: 'query', value: { fixtures: findFixtures(ctx.read, input).map(f => ({ ...f, ...orientationField(f.id, live) })) } };
+  },
 });
 
 /** True 3D world position of one engine head (normalized, as plugin `Sample.x/y/z`). */
@@ -98,9 +93,11 @@ interface HeadPosition {
  * fixture-level heads at the fixture position).
  */
 function headPositions(f: Fixture): HeadPosition[] {
+  // Beam ids that own channels, collected once (was a channel scan per head).
+  const owning = new Set(f.channels.map(c => c.beamId));
   return headSamples([f], [f], () => []).map((h) => {
     const beam = f.beams[h.head];
-    const owns = !!beam && f.channels.some(c => c.beamId === beam.id);
+    const owns = !!beam && owning.has(beam.id);
     return { head: h.head, ...(owns ? { beamId: beam.id } : {}), x: Number(h.x.toFixed(4)), y: Number(h.y.toFixed(4)), z: Number(h.z.toFixed(4)) };
   });
 }
@@ -122,11 +119,14 @@ export const fixturesGet = defineCoreOperation({
   run(ctx, input) {
     const fixtures: unknown[] = [];
     const missing: Array<string | number> = [];
+    // Per-call indexes instead of a fixture scan per requested id.
+    const resolveId = createIdResolver(ctx.read);
+    const liveFixture = createLiveFixtureLookup();
     for (const raw of input.ids) {
-      const id = resolveId(ctx.read, raw);
+      const id = resolveId(raw);
       const detail = id === null ? null : ctx.read.fixtureDetail(id);
       const live = id === null ? undefined : liveFixture(id);
-      if (detail && id !== null) fixtures.push({ ...ctx.read.fixture(id), ...orientationField(id), detail: { ...detail, heads: live ? headPositions(live) : [] } });
+      if (detail && id !== null) fixtures.push({ ...ctx.read.fixture(id), ...orientationField(id, liveFixture), detail: { ...detail, heads: live ? headPositions(live) : [] } });
       else missing.push(raw);
     }
     return { kind: 'query', value: { fixtures, missing } };
@@ -158,6 +158,7 @@ export const fixturesMove = defineCoreOperation({
     const fixtures: Fixture[] = [];
     const before: FixturePositionSnapshot[] = [];
     const after: FixturePositionSnapshot[] = [];
+    const liveFixture = createLiveFixtureLookup();
     for (const m of input.moves) {
       const f = liveFixture(m.fixtureId);
       if (!f) throw new Error(fixtureNotFound(m.fixtureId));
@@ -168,8 +169,9 @@ export const fixturesMove = defineCoreOperation({
     return { kind: 'mutation', commands: [new MoveFixtureCommand(fixtures, before, after)], value: { moved: fixtures.map(f => f.id) } };
   },
   verify(ctx, input) {
+    const resolveId = createIdResolver(ctx.read);
     return input.moves.flatMap((m) => {
-      const f = ctx.read.fixture(resolveId(ctx.read, m.fixtureId) ?? m.fixtureId);
+      const f = ctx.read.fixture(resolveId(m.fixtureId) ?? m.fixtureId);
       const ok = f && (m.x === undefined || Math.abs(f.x - m.x) < 1e-9) && (m.y === undefined || Math.abs(f.y - m.y) < 1e-9);
       return ok ? [] : [{ level: 'error' as const, code: 'move-not-applied', message: `fixture ${m.fixtureId} did not reach its target position`, entityIds: [`fixture:${m.fixtureId}`] }];
     });
@@ -214,6 +216,7 @@ export const fixturesRotate = defineCoreOperation({
     const fixtures: Fixture[] = [];
     const before: FixtureRotationSnapshot[] = [];
     const after: FixtureRotationSnapshot[] = [];
+    const liveFixture = createLiveFixtureLookup();
     for (const r of input.rotations) {
       const f = liveFixture(r.fixtureId);
       if (!f) throw new Error(fixtureNotFound(r.fixtureId));
@@ -241,6 +244,7 @@ export const fixturesRotate = defineCoreOperation({
   },
   verify(ctx, input) {
     // Report the measured direction after the change (informational).
+    const liveFixture = createLiveFixtureLookup();
     return input.rotations.flatMap((r) => {
       const f = liveFixture(r.fixtureId);
       const o = f ? fixtureOrientation(f) : null;
@@ -263,7 +267,7 @@ export const fixturesSetKindConfig = defineCoreOperation({
   output: z.object({ fixtureId: FixtureIdSchema }),
   produces: ['SetFixtureKindConfig'],
   run(ctx, input) {
-    const id = resolveId(ctx.read, input.fixtureId);
+    const id = createIdResolver(ctx.read)(input.fixtureId);
     if (id === null) throw new Error(fixtureNotFound(input.fixtureId));
     const cmd = createCoreCommandFactory().setFixtureKindConfig({ fixtureId: id, config: input.config as Json });
     return { kind: 'mutation', commands: [cmd], value: { fixtureId: id } };

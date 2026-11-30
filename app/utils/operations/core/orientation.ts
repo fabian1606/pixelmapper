@@ -117,8 +117,12 @@ export function fixtureOrientation(f: Fixture): FixtureOrientation | null {
  * `{ orientation }` of a live fixture by id for operation views (empty for
  * single-head or unknown fixtures, so the key is simply absent).
  */
-export function orientationField(id: string | number): { orientation?: FixtureOrientation } {
-  const live = (useEngineStore().flatFixtures as Fixture[]).find(f => String(f.id) === String(id));
+export function orientationField(
+  id: string | number,
+  // Callers looking up many ids pass one per-call lookup (see `fixture-lookup.ts`).
+  lookup: (id: string | number) => Fixture | undefined = x => (useEngineStore().flatFixtures as Fixture[]).find(f => String(f.id) === String(x)),
+): { orientation?: FixtureOrientation } {
+  const live = lookup(id);
   const orientation = live ? fixtureOrientation(live) : null;
   return orientation ? { orientation } : {};
 }

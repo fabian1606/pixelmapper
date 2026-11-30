@@ -13,15 +13,15 @@
  */
 import { z } from 'zod';
 import type { Finding } from '@pixelmapper/agent-kit';
-import { useEngineStore } from '~/stores/engine-store';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { MoveFixtureCommand, type FixturePositionSnapshot } from '~/components/engine/commands/move-fixture-command';
 import { RotateFixtureCommand, type FixtureRotationSnapshot } from '~/components/engine/commands/rotate-fixture-command';
 import type { Command } from '~/components/engine/composables/use-history';
 import { defineCoreOperation } from '../define';
-import type { CoreReadApi } from '../read-api';
+import type { CoreReadApi, FixtureInfo } from '../read-api';
 import { LayoutSchema, distanceFromShape, layoutTargets, orderByPosition, type Layout, type LayoutItem, type LayoutTarget } from './arrange-layout';
-import { findFixtures } from './fixtures';
+import { closePairs, createFarFromAll } from './arrange-overlap';
+import { createLiveFixtureLookup, indexByStringId } from './fixture-lookup';
 import { FixtureIdSchema, fixtureNotFound } from './shared';
 
 // ── Constants ───────────────────────────────────
@@ -77,18 +77,16 @@ const ArrangeOutputSchema = z.object({
 
 // ── Helpers ─────────────────────────────────────
 
-/** Live fixture model by id. */
-function liveFixture(id: string | number): Fixture | undefined {
-  return (useEngineStore().flatFixtures as Fixture[]).find(f => String(f.id) === String(id));
-}
-
-/** The fixtures to arrange (deduplicated, fixtureIds first, then groups in order). */
-function resolveItems(read: CoreReadApi, input: { fixtureIds?: (string | number)[]; groupIds?: (string | number)[] }): LayoutItem[] {
+/** The fixtures to arrange (deduplicated, fixtureIds first, then groups in order). Exported for tests. */
+export function resolveItems(read: CoreReadApi, input: { fixtureIds?: (string | number)[]; groupIds?: (string | number)[] }): LayoutItem[] {
   const all = read.fixtures();
+  // Per-call indexes (were a scan of all fixtures per id and per group).
+  const byId = indexByStringId(all);
+  let byGroup: Map<string, FixtureInfo[]> | undefined;
   const seen = new Set<string>();
   const items: LayoutItem[] = [];
   const add = (id: string | number) => {
-    const f = all.find(x => String(x.id) === String(id));
+    const f = byId.get(String(id));
     if (!f) throw new Error(fixtureNotFound(id));
     if (seen.has(String(f.id))) return;
     seen.add(String(f.id));
@@ -96,11 +94,28 @@ function resolveItems(read: CoreReadApi, input: { fixtureIds?: (string | number)
   };
   for (const id of input.fixtureIds ?? []) add(id);
   for (const g of input.groupIds ?? []) {
-    const members = findFixtures(read, { groupId: g });
+    // = findFixtures(read, { groupId: g }): fixtures whose primary chain
+    // contains `g`, in fixture order.
+    byGroup ??= membersByGroup(all);
+    const members = byGroup.get(String(g)) ?? [];
     if (!members.length && !read.groups().some(x => String(x.id) === String(g))) throw new Error(`group "${String(g)}" not found (use groups.list)`);
     for (const f of members) add(f.id);
   }
   return items;
+}
+
+/** Group id (as string) → fixtures with that id on their `groupIds` chain, in list order. */
+function membersByGroup(all: readonly FixtureInfo[]): Map<string, FixtureInfo[]> {
+  const out = new Map<string, FixtureInfo[]>();
+  for (const f of all) {
+    // Each fixture once per group, even if its chain names the id twice.
+    for (const g of new Set(f.groupIds.map(String))) {
+      const list = out.get(g);
+      if (list) list.push(f);
+      else out.set(g, [f]);
+    }
+  }
+  return out;
 }
 
 /** Targets in arrange order. */
@@ -158,6 +173,7 @@ export const fixturesArrange = defineCoreOperation({
     const rotBefore: FixtureRotationSnapshot[] = [];
     const rotAfter: FixtureRotationSnapshot[] = [];
     const placed: z.output<typeof ArrangeOutputSchema>['placed'] = [];
+    const liveFixture = createLiveFixtureLookup();
     for (const t of targets) {
       const f = liveFixture(t.id);
       if (!f) throw new Error(fixtureNotFound(t.id));
@@ -172,30 +188,36 @@ export const fixturesArrange = defineCoreOperation({
       placed.push({ fixtureId: f.id, x: t.x, y: t.y, ...(rotation !== undefined ? { rotation } : {}) });
     }
     const commands: Command[] = [new MoveFixtureCommand(fixtures, before, after)];
-    if (rotAfter.length) commands.push(new RotateFixtureCommand(fixtures.filter(f => rotAfter.some(r => r.id === f.id)), rotBefore, rotAfter));
+    if (rotAfter.length) {
+      const rotated = new Set(rotAfter.map(r => r.id));
+      commands.push(new RotateFixtureCommand(fixtures.filter(f => rotated.has(f.id)), rotBefore, rotAfter));
+    }
     return { kind: 'mutation', commands, value: { placed } };
   },
   verify(ctx, input, value) {
     const findings: Finding[] = [];
     const targets: LayoutTarget[] = value.placed.map(p => ({ id: p.fixtureId, x: p.x, y: p.y, along: 0 }));
     const now = value.placed.map(p => ({ p, f: ctx.read.fixture(p.fixtureId) }));
+    // Grid / distribute / align measure against the nearest target: bucket
+    // the targets once instead of scanning all of them per fixture.
+    const pointShape = input.layout.type !== 'line' && input.layout.type !== 'circle' && input.layout.type !== 'arc';
+    const farFromTargets = pointShape ? createFarFromAll(targets, EPS) : null;
+    const offShape = (f: FixtureInfo) => (farFromTargets ? farFromTargets(f) : distanceFromShape(f, input.layout, targets) > EPS);
     for (const { p, f } of now) {
-      const off = !f || Math.abs(f.x - p.x) > EPS || Math.abs(f.y - p.y) > EPS || distanceFromShape(f, input.layout, targets) > EPS;
+      const off = !f || Math.abs(f.x - p.x) > EPS || Math.abs(f.y - p.y) > EPS || offShape(f);
       if (off) findings.push({ level: 'error', code: 'arrange-not-applied', message: `fixture ${String(p.fixtureId)} is not on the ${input.layout.type} target`, entityIds: [`fixture:${String(p.fixtureId)}`] });
       else if (p.rotation !== undefined && Math.abs(normDeg(f.rotation) - p.rotation) > 1e-6) findings.push({ level: 'error', code: 'arrange-not-rotated', message: `fixture ${String(p.fixtureId)} did not reach rotation ${p.rotation}°`, entityIds: [`fixture:${String(p.fixtureId)}`] });
     }
     // Stacked fixtures: an error for shapes that place every fixture, a warning for align/distribute.
-    for (let i = 0; i < value.placed.length; i++) {
-      for (let j = i + 1; j < value.placed.length; j++) {
-        const a = value.placed[i]!;
-        const b = value.placed[j]!;
-        if (Math.hypot(a.x - b.x, a.y - b.y) >= SAME_SPOT) continue;
-        findings.push({
-          level: keepsOneCoordinate(input.layout) ? 'warning' : 'error', code: 'arrange-overlap',
-          message: `fixtures ${String(a.fixtureId)} and ${String(b.fixtureId)} end up on the same spot (${a.x.toFixed(3)}, ${a.y.toFixed(3)})`,
-          entityIds: [`fixture:${String(a.fixtureId)}`, `fixture:${String(b.fixtureId)}`],
-        });
-      }
+    // Grid-bucketed: same pairs in the same order as the former nested loop.
+    for (const [i, j] of closePairs(value.placed, SAME_SPOT)) {
+      const a = value.placed[i]!;
+      const b = value.placed[j]!;
+      findings.push({
+        level: keepsOneCoordinate(input.layout) ? 'warning' : 'error', code: 'arrange-overlap',
+        message: `fixtures ${String(a.fixtureId)} and ${String(b.fixtureId)} end up on the same spot (${a.x.toFixed(3)}, ${a.y.toFixed(3)})`,
+        entityIds: [`fixture:${String(a.fixtureId)}`, `fixture:${String(b.fixtureId)}`],
+      });
     }
     return findings;
   },

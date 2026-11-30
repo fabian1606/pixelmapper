@@ -11,6 +11,7 @@
  * the height above the floor, normalized like x/y.
  */
 import type { FixtureView, SelectionInfo } from '@pixelmapper/extension-api';
+import { toRaw } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import type { Fixture } from '~/utils/engine/core/fixture';
@@ -20,6 +21,7 @@ import type { ChannelType, ModifierInstance, Signature } from '~/utils/engine/ty
 import type { LivePage } from '~/utils/live/types';
 import type { PresetType } from '~/utils/engine/preset-types';
 import { fixtureView as projectFixture, selectionView } from '~/utils/extensions/scope-views';
+import { indexById } from '~/utils/engine/id-index';
 
 // ── Views ───────────────────────────────────────
 
@@ -168,12 +170,38 @@ function collectGroups(nodes: readonly SceneNode[], parentId: string | number | 
   }
 }
 
+// ── Fixture lookup ──────────────────────────────
+
+/**
+ * id → first fixture of a `flatFixtures` array. Ops call `fixture(id)` /
+ * `fixtureDetail(id)` once per target, so a `find` per call was
+ * O(targets · fixtures). `flatFixtures` is a computed array: it is replaced
+ * (never mutated) when the tree changes, so an index keyed by the array
+ * object stays exact for its lifetime and dies with it (WeakMap).
+ */
+const fixtureIndexes = new WeakMap<readonly Fixture[], Map<string | number, Fixture>>();
+
+/** Same result as `fixtures.find(f => f.id === id) ?? null`, O(1) after the first call per array. */
+function findFixtureIn(fixtures: readonly Fixture[], id: string | number): Fixture | null {
+  const raw = toRaw(fixtures);
+  let index = fixtureIndexes.get(raw);
+  if (!index) {
+    index = indexById(raw);
+    fixtureIndexes.set(raw, index);
+  }
+  const hit = index.get(id);
+  // Guard: Map keys use SameValueZero (`NaN` matches `NaN`, `===` does not)
+  // and ids are not expected to change in place; fall back to the scan.
+  if (hit && hit.id !== id) return raw.find(f => f.id === id) ?? null;
+  return hit ?? null;
+}
+
 // ── Implementation ──────────────────────────────
 
 /** Creates the read API over the engine and live-mode stores. */
 export function createCoreReadApi(): CoreReadApi {
   const engine = () => useEngineStore();
-  const findFixture = (id: string | number) => (engine().flatFixtures as Fixture[]).find(f => f.id === id) ?? null;
+  const findFixture = (id: string | number) => findFixtureIn(engine().flatFixtures as Fixture[], id);
 
   return {
     bpm: () => engine().baseBpm,

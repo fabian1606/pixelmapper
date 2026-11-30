@@ -33,6 +33,7 @@ import { createBatchCommand } from '~/components/engine/commands/composite-comma
 import { createKindFixture, getKind } from '~/utils/kinds/kind-host';
 import { assignIdsAndAddresses } from '~/utils/engine/addressing';
 import { collectFixtures, findFixtureInTree } from '~/utils/engine/scene-tree';
+import { indexById } from '~/utils/engine/id-index';
 import { placeNewFixtures, selectionWithAdded } from '~/utils/engine/add-fixtures';
 import { createFixtureFromDefinition, resolveFixtureDefinition, type ResolvedDefinition } from '~/utils/fixture-definitions/resolve-definition';
 import { buildSetFixtureModeCommand } from '~/utils/fixture-definitions/fixture-mode';
@@ -46,6 +47,23 @@ function requireFixture(id: FixtureId): Fixture {
   const fixture = findFixtureInTree(useEngineStore().sceneNodes as SceneNode[], id);
   if (!fixture) throw new Error(`[extension-api] fixture "${String(id)}" not found`);
   return fixture as Fixture;
+}
+
+/**
+ * `requireFixture` for many ids in one call: the first lookup indexes the
+ * live tree once (same first match as `findFixtureInTree`: depth-first,
+ * fixtures only), later lookups are O(1). Same error for a missing id, thrown
+ * at the same point. Use it within one synchronous call only (the index is a
+ * snapshot of the tree).
+ */
+export function createFixtureResolver(): (id: FixtureId) => Fixture {
+  let byId: Map<FixtureId, Fixture> | undefined;
+  return (id) => {
+    byId ??= indexById(collectFixtures(useEngineStore().sceneNodes as SceneNode[])) as Map<FixtureId, Fixture>;
+    const fixture = byId.get(id);
+    if (!fixture) throw new Error(`[extension-api] fixture "${String(id)}" not found`);
+    return fixture;
+  };
 }
 
 /** Finds a scene node (fixture or group) by id. */
@@ -131,8 +149,10 @@ const dmx = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
 /** Range writes for several channels as one `SetChannelRangeCommand`. */
 function setChannelRanges({ changes, description }: { changes: ChannelRangeWrite[]; description?: string }): Command {
   const snapshots: RangeSnapshotMap = new Map();
+  // One tree index per call instead of a tree walk per change.
+  const resolve = createFixtureResolver();
   for (const { fixtureId, channelIndex, min, max } of changes) {
-    const fixture = requireFixture(fixtureId);
+    const fixture = resolve(fixtureId);
     const channel = fixture.channels[channelIndex];
     if (!channel) throw new Error(`[extension-api] channel ${channelIndex} not found on fixture "${String(fixtureId)}"`);
     snapshots.set(
@@ -147,25 +167,38 @@ function setChannelRanges({ changes, description }: { changes: ChannelRangeWrite
 }
 
 /**
+ * `SetChannelValuesCommand` writing `values` (DMX, clamped) into the active
+ * edit step of `fixture`'s channels; unknown channel indices are skipped.
+ * Shared by `commands.setChannelValues` and batch callers that already
+ * resolved the fixture (`channels.set`).
+ */
+export function buildSetChannelValuesCommand(
+  fixture: Fixture,
+  values: readonly { channelIndex: number; value: number }[],
+  description?: string,
+): Command {
+  const snapshots: SnapshotMap = new Map();
+  for (const { channelIndex, value } of values) {
+    const channel = fixture.channels[channelIndex];
+    if (!channel) continue;
+    const before = createSnapshot(channel);
+    const after = createSnapshot(channel);
+    const step = after.chaserConfig!.activeEditStep ?? 0;
+    after.chaserConfig!.stepValues[step] = dmx(value);
+    after.stepValues = [...after.chaserConfig!.stepValues];
+    snapshots.set({ fixture, channelIndex }, { before, after });
+  }
+  return new SetChannelValuesCommand(snapshots, description);
+}
+
+/**
  * Creates the factory. `callerExtensionId` (the extension whose context
  * holds the factory) is the default writer of `setExtensionData`.
  */
 export function createCoreCommandFactory(callerExtensionId?: string): CoreCommandFactory {
   return {
     setChannelValues({ fixtureId, values, description }): Command {
-      const fixture = requireFixture(fixtureId);
-      const snapshots: SnapshotMap = new Map();
-      for (const { channelIndex, value } of values) {
-        const channel = fixture.channels[channelIndex];
-        if (!channel) continue;
-        const before = createSnapshot(channel);
-        const after = createSnapshot(channel);
-        const step = after.chaserConfig!.activeEditStep ?? 0;
-        after.chaserConfig!.stepValues[step] = dmx(value);
-        after.stepValues = [...after.chaserConfig!.stepValues];
-        snapshots.set({ fixture, channelIndex }, { before, after });
-      }
-      return new SetChannelValuesCommand(snapshots, description);
+      return buildSetChannelValuesCommand(requireFixture(fixtureId), values, description);
     },
 
     setChannelRange: write => setChannelRanges({ changes: [write] }),
@@ -234,7 +267,9 @@ export function createCoreCommandFactory(callerExtensionId?: string): CoreComman
     },
 
     move({ moves }): Command {
-      const fixtures = moves.map(m => requireFixture(m.fixtureId));
+      // One tree index per call instead of a tree walk per move.
+      const resolve = createFixtureResolver();
+      const fixtures = moves.map(m => resolve(m.fixtureId));
       const before = fixtures.map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }));
       const after = moves.map((m, i) => ({ id: fixtures[i]!.id, x: m.position.x, y: m.position.y }));
       return new MoveFixtureCommand(fixtures, before, after);
