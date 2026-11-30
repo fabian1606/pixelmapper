@@ -26,3 +26,9 @@ wat = "1"
 default = ["console_error_panic_hook"]
 # `WasmtimeRuntime` (runtime_wasmtime.rs); ignored on wasm32.
 native-runtime = ["dep:wasmtime"]
+
+# Render benchmark at up to 1M channels (architecture/performance-baseline.md):
+# `cargo run --release --example render_bench --features native-runtime`.
+[[example]]
+name = "render_bench"
+required-features = ["native-runtime"]

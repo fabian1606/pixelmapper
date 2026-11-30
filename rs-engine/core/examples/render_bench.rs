@@ -1,0 +1,415 @@
+// ── Render benchmark ─────────────────────────────
+//
+// Measures `EffectEngine::render` (mean / p99 / max per frame, warm-up frames
+// excluded) for scale scenarios of up to 1,000,000 DMX channels
+// (`tests/support/scale.rs`), plus the `sync_layout` / `sync_channels` times.
+// Baseline numbers: architecture/performance-baseline.md.
+//
+// Run (from rs-engine/):
+//   cargo run --release --example render_bench --features native-runtime
+//   … -- --sizes 10k,65k --frames 50 --case plugin --markdown
+//
+// Options:
+//   --sizes a,b,…   channel counts (k = 1,000, M = 1,000,000); default 10k,65k,250k,1M
+//   --frames n      max measured frames per case (default 100; fewer when a
+//                   case is slow, see FRAME_BUDGET)
+//   --case s        only cases whose id contains `s`
+//   --markdown      print the result table as Markdown
+//
+// Modifier cases use a cheap native stand-in plugin (engine overhead only);
+// `plugin-*` cases run every built-in plugin through `WasmtimeRuntime` with
+// the default config. Plugin params, signature, output and blend are read by
+// replaying the single-plugin parity fixtures. An instance the runtime
+// disables (trap, memory cap, budget, timeout) is reported as `TRAP`.
+
+#[path = "../tests/support/scale.rs"]
+mod scale;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rs_engine_core::engine::{EffectEngine, ModifierInstance};
+use rs_engine_core::runtime_wasmtime::{PluginBlob, RuntimeEvent, WasmtimeRuntime};
+use rs_engine_core::signatures::Signature;
+use scale::{NativeStandIn, Variant};
+use serde_json::Value;
+
+// ── Settings ─────────────────────────────────────
+
+/// Unmeasured frames before each case.
+const WARMUP_FRAMES: usize = 3;
+/// Default max measured frames per case.
+const DEFAULT_FRAMES: usize = 100;
+/// Min measured frames per case.
+const MIN_FRAMES: usize = 5;
+/// Rough measuring time per case: slow cases get fewer frames.
+const FRAME_BUDGET: Duration = Duration::from_secs(3);
+/// Frame interval (ms) of the simulated engine tick.
+const TICK_MS: f32 = 16.0;
+/// Single-plugin parity fixtures (plugin name = fixture name).
+const PLUGIN_FIXTURES: [&str; 6] = ["waveform", "noise", "sequencer", "mirror-runner", "color-adjust", "corner-wave"];
+
+// ── Arguments ────────────────────────────────────
+
+/// Parsed command line.
+struct Args {
+    sizes: Vec<usize>,
+    frames: usize,
+    case: Option<String>,
+    markdown: bool,
+}
+
+/// Parses `10k`, `65000`, `1M`.
+fn parse_size(s: &str) -> usize {
+    let s = s.trim();
+    let (num, mul) = match s.chars().last() {
+        Some('k' | 'K') => (&s[..s.len() - 1], 1_000.0),
+        Some('m' | 'M') => (&s[..s.len() - 1], 1_000_000.0),
+        _ => (s, 1.0),
+    };
+    let v: f64 = num.parse().unwrap_or_else(|_| panic!("bad size {s:?}"));
+    (v * mul).round() as usize
+}
+
+/// Reads the command line (see the header).
+fn parse_args() -> Args {
+    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false };
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--sizes" => args.sizes = it.next().expect("--sizes a,b").split(',').map(parse_size).collect(),
+            "--frames" => args.frames = it.next().expect("--frames n").parse::<usize>().expect("--frames n").max(1),
+            "--case" => args.case = it.next(),
+            "--markdown" => args.markdown = true,
+            "-h" | "--help" => {
+                println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown]");
+                std::process::exit(0);
+            }
+            other => panic!("unknown argument {other:?} (see --help)"),
+        }
+    }
+    args
+}
+
+// ── Built-in plugins ─────────────────────────────
+
+/// A built-in plugin and its default instance from the parity fixture.
+struct PluginCase {
+    name: String,
+    blob: PluginBlob,
+    instance: ModifierInstance,
+}
+
+/// Parity fixture directory.
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/parity")
+}
+
+/// Decodes hex.
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex")).collect()
+}
+
+/// Plugin blob of a `sha256:<hex>` hash from the fixture plugins.
+fn blob(hash: &str) -> PluginBlob {
+    let path = fixture_dir().join("plugins").join(format!("{}.wasm", hash.strip_prefix("sha256:").unwrap_or(hash)));
+    PluginBlob { hash: hash.to_string(), wasm: std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())) }
+}
+
+/// Replays a fixture up to its first modifiers packet and returns the plugin
+/// and the decoded instance (default params, signature, output, blend).
+fn plugin_case(name: &str) -> PluginCase {
+    let path = fixture_dir().join(format!("{name}.json"));
+    let json: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture")).expect("parse fixture");
+    let runtime = WasmtimeRuntime::new().expect("runtime");
+    runtime.set_event_sink(|_| {});
+    let mut engine = EffectEngine::with_runtime(Box::new(runtime.clone()));
+    let mut plugin: Option<PluginBlob> = None;
+    for step in json["steps"].as_array().expect("steps") {
+        let num = |k: &str| step[k].as_f64().expect("number") as f32;
+        match step["op"].as_str().expect("op") {
+            "reset_clock" => engine.reset_clock(num("bpm")),
+            "set_bpm_at" => engine.set_bpm_at(num("bpm"), num("atMs")),
+            "plugins" => {
+                let table = step["table"].as_array().expect("table");
+                assert_eq!(table.len(), 1, "{name}: not a single-plugin fixture");
+                let b = blob(table[0].as_str().expect("hash"));
+                runtime.sync_plugins(std::slice::from_ref(&b));
+                plugin = Some(b);
+            }
+            "dispatch" => {
+                let ty = step["type"].as_u64().expect("type") as u8;
+                assert!(engine.dispatch_bin(ty, &hex(step["data"].as_str().expect("data"))) >= 0, "{name}: dispatch 0x{ty:x}");
+                if ty == 0x16 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let instance = engine.instances.first().cloned().unwrap_or_else(|| panic!("{name}: no modifier instance"));
+    PluginCase { name: name.to_string(), blob: plugin.expect("plugins step"), instance }
+}
+
+// ── Measuring ────────────────────────────────────
+
+/// Result of one case at one size.
+enum Outcome {
+    /// Frame times in ms.
+    Timed { mean: f64, p99: f64, max: f64, frames: usize },
+    /// One-off duration (syncs).
+    Once(f64),
+    /// The runtime disabled an instance.
+    Trap(String),
+    /// Case does not apply.
+    Skip(String),
+}
+
+impl Outcome {
+    /// Table cell text.
+    fn cell(&self) -> String {
+        match self {
+            Outcome::Timed { mean, p99, max, .. } => format!("{mean:.2} / {p99:.2} / {max:.2}"),
+            Outcome::Once(ms) => format!("{ms:.1}"),
+            Outcome::Trap(m) => format!("TRAP ({m})"),
+            Outcome::Skip(m) => format!("n/a ({m})"),
+        }
+    }
+}
+
+/// Runtime events of the current case.
+type Events = Arc<Mutex<Vec<RuntimeEvent>>>;
+
+/// Reason an instance of `e` got disabled (last plugin error, if any).
+fn trap_reason(e: &EffectEngine, events: &Events) -> Option<String> {
+    if !e.instances.iter().any(|i| i.disabled) {
+        return None;
+    }
+    let events = events.lock().unwrap();
+    let last = events.iter().rev().find_map(|ev| match ev {
+        RuntimeEvent::PluginError { message, .. } => Some(message.clone()),
+        _ => None,
+    });
+    let msg = last.unwrap_or_else(|| "instance disabled".to_string());
+    // One line, bounded length.
+    let msg: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(if msg.chars().count() > 90 { format!("{}…", msg.chars().take(90).collect::<String>()) } else { msg })
+}
+
+/// Renders warm-up frames, then up to `max_frames` measured 16 ms frames.
+fn measure(e: &mut EffectEngine, max_frames: usize, events: &Events) -> Outcome {
+    events.lock().unwrap().clear();
+    let mut time = 1000.0f32;
+    let mut frame = |e: &mut EffectEngine| {
+        let t = Instant::now();
+        e.render(time, TICK_MS);
+        time += TICK_MS;
+        t.elapsed()
+    };
+    let mut warm = Duration::ZERO;
+    for _ in 0..WARMUP_FRAMES {
+        warm += frame(e);
+        if let Some(r) = trap_reason(e, events) {
+            return Outcome::Trap(r);
+        }
+    }
+    // Adaptive frame count: about FRAME_BUDGET of measuring per case.
+    let per_frame = (warm / WARMUP_FRAMES as u32).max(Duration::from_micros(1));
+    let frames = ((FRAME_BUDGET.as_secs_f64() / per_frame.as_secs_f64()) as usize).clamp(MIN_FRAMES.min(max_frames), max_frames);
+    let mut ms: Vec<f64> = Vec::with_capacity(frames);
+    for _ in 0..frames {
+        ms.push(frame(e).as_secs_f64() * 1e3);
+        if let Some(r) = trap_reason(e, events) {
+            return Outcome::Trap(r);
+        }
+    }
+    ms.sort_by(|a, b| a.total_cmp(b));
+    let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+    let p99 = ms[((ms.len() as f64 * 0.99).ceil() as usize).clamp(1, ms.len()) - 1];
+    Outcome::Timed { mean, p99, max: ms[ms.len() - 1], frames }
+}
+
+// ── Cases ────────────────────────────────────────
+
+/// Results: case id → size → outcome (case order kept separately).
+struct Results {
+    order: Vec<String>,
+    cells: BTreeMap<String, BTreeMap<usize, Outcome>>,
+}
+
+impl Results {
+    /// Records (and echoes to stderr) one outcome.
+    fn put(&mut self, case: &str, size: usize, outcome: Outcome) {
+        if !self.order.iter().any(|c| c == case) {
+            self.order.push(case.to_string());
+        }
+        let extra = match &outcome {
+            Outcome::Timed { frames, .. } => format!("  ({frames} frames)"),
+            _ => String::new(),
+        };
+        eprintln!("  {:<28} {:>9}  {}{extra}", case, label(size), outcome.cell());
+        let row = self.cells.entry(case.to_string()).or_default();
+        // Syncs run once per built engine: keep the best of a size's builds.
+        if let (Some(Outcome::Once(prev)), Outcome::Once(now)) = (row.get(&size), &outcome) {
+            if prev <= now {
+                return;
+            }
+        }
+        row.insert(size, outcome);
+    }
+}
+
+/// `10k`, `1M`, … for a channel count.
+fn label(n: usize) -> String {
+    if n >= 1_000_000 && n % 1_000_000 == 0 {
+        format!("{}M", n / 1_000_000)
+    } else if n >= 1_000 && n % 1_000 == 0 {
+        format!("{}k", n / 1_000)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Runs every selected case at `n` channels.
+fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
+    let want = |id: &str| args.case.as_deref().is_none_or(|f| id.contains(f));
+    let events: Events = Arc::default();
+    let build = |variant: Variant, runtime: Box<dyn rs_engine_core::runtime::ModifierRuntime>, res: &mut Results, sync_case: &str| {
+        let b = scale::build(n, variant, false, runtime);
+        res.put("sync_layout", n, Outcome::Once(b.sync_layout.as_secs_f64() * 1e3));
+        res.put(sync_case, n, Outcome::Once(b.sync_channels.as_secs_f64() * 1e3));
+        b.engine
+    };
+    eprintln!("── {n} channels ({} strips)", scale::strip_count(n));
+
+    // Own values: one ChannelEntry per channel.
+    if want("static-own") {
+        let mut e = build(Variant::OwnStatic, Box::new(NativeStandIn), res, "sync_channels (own)");
+        res.put("static-own", n, measure(&mut e, args.frames, &events));
+    }
+    if want("chasers-own") {
+        let mut e = build(Variant::OwnPlaying, Box::new(NativeStandIn), res, "sync_channels (own)");
+        res.put("chasers-own", n, measure(&mut e, args.frames, &events));
+    }
+
+    // Shared playing chaser + effects / stand-in modifiers on top.
+    let shared = ["chasers-shared", "effect-segment", "effect-segment-noise", "effects-heavy-3", "mod-scalar-1", "mod-scalar-4", "mod-rgb-1"];
+    if shared.iter().any(|c| want(c)) {
+        let mut e = build(Variant::SharedPlaying, Box::new(NativeStandIn), res, "sync_channels (shared)");
+        if want("chasers-shared") {
+            res.put("chasers-shared", n, measure(&mut e, args.frames, &events));
+        }
+        for (id, effects) in [("effect-segment", scale::effects_segment()), ("effect-segment-noise", scale::effects_segment_noise()), ("effects-heavy-3", scale::effects_heavy())] {
+            if want(id) {
+                e.sync_effects(effects);
+                res.put(id, n, measure(&mut e, args.frames, &events));
+                e.sync_effects(vec![]);
+            }
+        }
+        let mods: [(&str, Vec<ModifierInstance>); 3] = [
+            ("mod-scalar-1", vec![scale::modifier(1, Signature::Scalar)]),
+            ("mod-scalar-4", (1..=4).map(|k| scale::modifier(k, Signature::Scalar)).collect()),
+            ("mod-rgb-1", vec![scale::modifier(1, Signature::Rgb)]),
+        ];
+        for (id, list) in mods {
+            if want(id) {
+                e.sync_modifiers(list);
+                res.put(id, n, measure(&mut e, args.frames, &events));
+                e.sync_modifiers(vec![]);
+            }
+        }
+    }
+
+    // Built-in plugins through wasmtime (default config) on the shared chaser.
+    let selected: Vec<(usize, &PluginCase)> = plugins.iter().enumerate().filter(|(_, p)| want(&format!("plugin-{}", p.name))).collect();
+    if !selected.is_empty() {
+        let runtime = WasmtimeRuntime::new().expect("wasmtime runtime");
+        let sink = events.clone();
+        runtime.set_event_sink(move |ev| sink.lock().unwrap().push(ev));
+        let blobs: Vec<PluginBlob> = plugins.iter().map(|p| p.blob.clone()).collect();
+        runtime.sync_plugins(&blobs);
+        let mut e = build(Variant::SharedPlaying, Box::new(runtime.clone()), res, "sync_channels (shared)");
+        for (k, p) in selected {
+            let id = format!("plugin-{}", p.name);
+            let mut inst = p.instance.clone();
+            // Fresh key per case; every fixture and every channel type of the layout.
+            inst.key = 0x100 + k as u32;
+            inst.plugin = k as u32;
+            inst.fixture_mask = None;
+            inst.channel_types.clear();
+            let samples = match inst.signature {
+                Signature::Scalar => e.targets.len(),
+                Signature::Rgb => e.heads.iter().filter(|h| h.color.is_some()).count(),
+                Signature::PanTilt => 0,
+            };
+            if samples == 0 {
+                res.put(&id, n, Outcome::Skip(format!("{:?}: no samples in an RGB layout", inst.signature)));
+                continue;
+            }
+            events.lock().unwrap().clear();
+            e.sync_modifiers(vec![inst]);
+            let outcome = match trap_reason(&e, &events) {
+                Some(r) => Outcome::Trap(format!("prepare: {r}")),
+                None => match measure(&mut e, args.frames, &events) {
+                    // Name the sample count: the memory cap is per call.
+                    Outcome::Trap(r) => Outcome::Trap(format!("{samples} samples: {r}")),
+                    timed => timed,
+                },
+            };
+            res.put(&id, n, outcome);
+            e.sync_modifiers(vec![]);
+        }
+    }
+}
+
+// ── Output ───────────────────────────────────────
+
+/// Prints the table (plain or Markdown).
+fn print_table(res: &Results, sizes: &[usize], markdown: bool) {
+    let head: Vec<String> = sizes.iter().map(|&n| label(n)).collect();
+    if markdown {
+        println!("| case | {} |", head.join(" | "));
+        println!("|---|{}", "---|".repeat(sizes.len()));
+    } else {
+        println!("\nrender ms: mean / p99 / max (sync rows: ms once)");
+        print!("{:<24}", "case");
+        for h in &head {
+            print!(" | {h:<26}");
+        }
+        println!();
+    }
+    for case in &res.order {
+        let row = &res.cells[case];
+        let cells: Vec<String> = sizes.iter().map(|n| row.get(n).map(Outcome::cell).unwrap_or_else(|| "-".into())).collect();
+        if markdown {
+            println!("| {case} | {} |", cells.join(" | "));
+        } else {
+            print!("{case:<24}");
+            for c in &cells {
+                print!(" | {c:<26}");
+            }
+            println!();
+        }
+    }
+}
+
+fn main() {
+    let args = parse_args();
+    let plugins: Vec<PluginCase> = PLUGIN_FIXTURES.iter().map(|n| plugin_case(n)).collect();
+    for p in &plugins {
+        let i = &p.instance;
+        eprintln!(
+            "plugin {:<14} {:?} output {:?} blend {:?} strength {} params {} distribution {:?} (fixture ranks {})",
+            p.name, i.signature, i.output, i.blend, i.strength, i.params.len(), i.distribution.mode, i.distribution.ranks.len()
+        );
+    }
+    let mut res = Results { order: Vec::new(), cells: BTreeMap::new() };
+    let started = Instant::now();
+    for &n in &args.sizes {
+        run_size(n, &args, &plugins, &mut res);
+    }
+    print_table(&res, &args.sizes, args.markdown);
+    eprintln!("total {:.1} s", started.elapsed().as_secs_f64());
+}
