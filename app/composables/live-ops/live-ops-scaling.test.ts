@@ -68,9 +68,9 @@ describe('live ops lookups', () => {
         fixtureId: pick(), channelIndex: Math.floor(r() * 5), stepValues: [Math.floor(r() * 256)], colorValue: `#${Math.floor(r() * 999)}`,
       }));
       const drags = Array.from({ length: Math.floor(r() * 30) }, () => ({ id: pick(), x: r(), y: r(), ...(r() < 0.5 ? { z: r() } : {}) }));
-      getLiveOpConfig('channel.update')!.apply({ channels }, 'u', opCtx(a));
+      getLiveOpConfig('channel.update')!.apply({ channels }, 'u', opCtx(a), 's');
       oldChannelUpdate(b, channels);
-      getLiveOpConfig('fixture.drag')!.apply({ fixtures: drags }, 'u', opCtx(a));
+      getLiveOpConfig('fixture.drag')!.apply({ fixtures: drags }, 'u', opCtx(a), 's');
       oldDrag(b, drags);
       expect(state(a)).toEqual(state(b));
     }
@@ -81,8 +81,8 @@ describe('live ops lookups', () => {
     const channels = fixtures.map(f => ({ fixtureId: f.id, channelIndex: 1, stepValues: [9], colorValue: '#fff' }));
     const drags = fixtures.map(f => ({ id: f.id, x: 0.5, y: 0.5 }));
     const oldMs = timeMs(() => oldDrag(fixtures, drags.slice(-100)));
-    const chMs = timeMs(() => getLiveOpConfig('channel.update')!.apply({ channels }, 'u', opCtx(fixtures)));
-    const dragMs = timeMs(() => getLiveOpConfig('fixture.drag')!.apply({ fixtures: drags }, 'u', opCtx(fixtures)));
+    const chMs = timeMs(() => getLiveOpConfig('channel.update')!.apply({ channels }, 'u', opCtx(fixtures), 's'));
+    const dragMs = timeMs(() => getLiveOpConfig('fixture.drag')!.apply({ fixtures: drags }, 'u', opCtx(fixtures), 's'));
 
     // Position recall through the real stores.
     useEngineStore().sceneNodes = fixtures;

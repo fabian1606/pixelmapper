@@ -1,6 +1,6 @@
 import { Fixture, type FixtureKindInstance, type FixtureSource } from './core/fixture'
 import { FixtureGroup, type SceneNode } from './core/group'
-import { collectFixtures, isMemberOf } from './scene-tree'
+import { collectFixtures, nonMembers } from './scene-tree'
 import type { Channel, ChannelRenderInfo } from './core/channel'
 import type { MotionRange } from './core/motion-range'
 import { Beam } from './core/beam'
@@ -340,10 +340,10 @@ export function deserializeSceneNodes(data: readonly SerializedNode[]): SceneNod
   if (!pendingLinks.length) return nodes
   const byId = new Map(collectFixtures(nodes).map(f => [String(f.id), f]))
   for (const [group, ids] of pendingLinks) {
-    for (const id of ids) {
-      const fixture = byId.get(String(id))
-      if (fixture && !isMemberOf(fixture, group)) group.addLink(fixture)
-    }
+    // One member set per group (was a deep member walk per link); same links
+    // as `if (!isMemberOf(f, group)) group.addLink(f)` per id.
+    const fixtures = ids.map(id => byId.get(String(id))).filter((f): f is Fixture => !!f)
+    group.addLinks(nonMembers(group, fixtures))
   }
   return nodes
 }

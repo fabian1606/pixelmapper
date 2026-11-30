@@ -140,10 +140,12 @@ export function useWorkspaceOperations(
       return { id: f.id, x: p.u, y: p.v };
     });
 
-    const minX = Math.min(...after.map(f => f.x));
-    const maxX = Math.max(...after.map(f => f.x));
-    const minY = Math.min(...after.map(f => f.y));
-    const maxY = Math.max(...after.map(f => f.y));
+    // Pairwise min/max (same result as Math.min(...xs)); spreading 100k+
+    // values into one call overflows the argument stack.
+    const minX = after.reduce((m, f) => Math.min(m, f.x), Infinity);
+    const maxX = after.reduce((m, f) => Math.max(m, f.x), -Infinity);
+    const minY = after.reduce((m, f) => Math.min(m, f.y), Infinity);
+    const maxY = after.reduce((m, f) => Math.max(m, f.y), -Infinity);
 
     switch (type) {
       case 'center-x':

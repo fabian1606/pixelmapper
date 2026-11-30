@@ -18,6 +18,7 @@ import { provideScope } from '~/composables/extensions/provide-scope';
 import { fixtureView } from '~/utils/extensions/scope-views';
 import { useEngineStore } from '~/stores/engine-store';
 import { applyRotationDelta, collectRotationTargets, type RotationTarget } from '~/utils/engine/group-rotation';
+import { createIdLookup, indexById } from '~/utils/engine/id-index';
 import { storeToRefs } from 'pinia';
 
 const props = defineProps<{
@@ -137,8 +138,10 @@ function handleLiveChange(axis: PositionAxis, value: number) {
       if (w < 0) w += 360;
       return w;
     };
+    // One id lookup per scrub frame (was a fixture scan per snapshot).
+    const byId = createIdLookup(props.allFixtures, dragRotationSnapshotsBefore.length);
     for (const snap of dragRotationSnapshotsBefore) {
-      const fixture = props.allFixtures.find(f => f.id === snap.id);
+      const fixture = byId(snap.id);
       if (!fixture) continue;
       const target = dragRotationTargets?.get(snap.id);
       if (axis === 'r' && target) applyRotationDelta(fixture, target, delta);
@@ -168,8 +171,9 @@ function handleLiveChange(axis: PositionAxis, value: number) {
   const delta = value - origin;
 
   // Infinite canvas — no clamping on x/y. Height stays at or above the floor.
+  const byId = createIdLookup(props.allFixtures, dragSnapshotsBefore.length);
   for (const snap of dragSnapshotsBefore) {
-    const fixture = props.allFixtures.find(f => f.id === snap.id);
+    const fixture = byId(snap.id);
     if (!fixture) continue;
     if (axis === 'x') {
       fixture.fixturePosition.x = snap.x + delta;
@@ -187,11 +191,13 @@ function handlePositionChange(axis: PositionAxis, _value: number) {
   if (isRotationAxis(axis)) {
     if (!dragRotationSnapshotsBefore) return;
 
+    // First snapshot per id (as `find`) instead of a snapshot scan per fixture.
+    const beforeById = indexById(dragRotationSnapshotsBefore);
     const snapshotsAfter: FixtureRotationSnapshot[] = props.allFixtures
-      .filter(f => dragRotationSnapshotsBefore!.some(s => s.id === f.id))
+      .filter(f => beforeById.has(f.id))
       .map((f) => {
         const snap: FixtureRotationSnapshot = { id: f.id, rotation: f.rotation || 0, tiltX: f.tiltX || 0, rollZ: f.rollZ || 0 };
-        if (dragRotationSnapshotsBefore!.find(s => s.id === f.id)?.x !== undefined) {
+        if (beforeById.get(f.id)?.x !== undefined) {
           snap.x = f.fixturePosition.x;
           snap.y = f.fixturePosition.y;
         }
@@ -210,8 +216,9 @@ function handlePositionChange(axis: PositionAxis, _value: number) {
   }
 
   // State is already mutated by handleLiveChange. Capture the final positions.
+  const draggedIds = new Set(dragSnapshotsBefore.map(s => s.id));
   const snapshotsAfter: FixturePositionSnapshot[] = props.allFixtures
-    .filter(f => dragSnapshotsBefore!.some(s => s.id === f.id))
+    .filter(f => draggedIds.has(f.id))
     .map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z: f.positionZ || 0 }));
 
   history.execute(new MoveFixtureCommand(props.allFixtures, dragSnapshotsBefore, snapshotsAfter));
