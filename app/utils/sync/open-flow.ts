@@ -140,9 +140,9 @@ export async function openFromServer(host: OpenFlowHost, input: ServerOpenInput)
   const res = await downloadProject(client, projectId);
   if (!res.ok) return { ok: false, error: classifyDownloadError(res.error) };
   const data = res.data;
-  if (!host.gate(data.snapshot?.requires ?? [], data.tail.flatMap(c => flattenCommandTypes(c.commandType, c.payload)))) return { ok: false, error: 'missing-extensions' };
+  if (!host.gate(data.doc?.head.requires ?? [], data.tail.flatMap(c => flattenCommandTypes(c.commandType, c.payload)))) return { ok: false, error: 'missing-extensions' };
 
-  const doc = data.snapshot ? docFromSnapshot(data.snapshot) : emptyProjectSnapshot();
+  const doc = data.doc ?? emptyProjectSnapshot();
   await host.port.prepare?.(doc);
   await host.reset();
   // No server snapshot yet: start from the empty state, not the previous project.

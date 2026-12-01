@@ -149,19 +149,20 @@ export function saveSnapshot(client: RemoteClient, input: SaveSnapshotInput): Pr
 export function loadProject(client: RemoteClient, projectId: string): Promise<RemoteResult<LoadProjectResult>> {
   return invokeRemote(client, 'load-project', { projectId }, (data) => {
     const d = asRecord(data);
-    const tail = parseChanges(d?.tail);
-    if (!d || !tail) return null;
-    const snapshotSequence = num(d.snapshotSequence, 0);
-    const tailEnd = tail.length > 0 ? tail[tail.length - 1]!.sequenceNumber : snapshotSequence;
-    const latestSequence = num(d.latestSequence, tailEnd);
-    return {
-      snapshot: (asRecord(d.snapshot) as ProjectSnapshot | null) ?? null,
-      snapshotSequence,
-      tail,
-      latestSequence,
-      tailTruncated: tailEnd < latestSequence,
-    };
+    const fields = parseLoadFields(d);
+    if (!d || !fields) return null;
+    return { snapshot: (asRecord(d.snapshot) as ProjectSnapshot | null) ?? null, ...fields };
   });
+}
+
+/** Everything of a `load-project` body but the snapshot (null when malformed). */
+export function parseLoadFields(d: Record<string, unknown> | null): Omit<LoadProjectResult, 'snapshot'> | null {
+  const tail = parseChanges(d?.tail);
+  if (!d || !tail) return null;
+  const snapshotSequence = num(d.snapshotSequence, 0);
+  const tailEnd = tail.length > 0 ? tail[tail.length - 1]!.sequenceNumber : snapshotSequence;
+  const latestSequence = num(d.latestSequence, tailEnd);
+  return { snapshotSequence, tail, latestSequence, tailTruncated: tailEnd < latestSequence };
 }
 
 // ── Parsing helpers ──────────────────────────────────────────────────────────

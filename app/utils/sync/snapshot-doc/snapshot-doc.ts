@@ -60,7 +60,7 @@ function plainCopy<T>(value: T): T {
  * node with `_type: 'group'` or a `children` array (the content hash's
  * rule; valid snapshots always carry `_type`).
  */
-function docNodeOf(node: SerializedNode): DocNode {
+export function docNodeOf(node: SerializedNode): DocNode {
   if (node?._type === 'group' || Array.isArray((node as { children?: unknown }).children)) {
     const g = node as SerializedGroup;
     return {
