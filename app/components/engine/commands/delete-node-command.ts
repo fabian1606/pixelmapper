@@ -26,6 +26,14 @@ interface RestorePoint {
  * restored precisely on undo.
  */
 export class DeleteNodesCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'DeleteNodes';
   description = 'Delete Items';
 

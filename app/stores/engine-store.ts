@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref, reactive, shallowRef, computed, watch, markRaw, triggerRef } from 'vue';
+import { ref, reactive, shallowRef, computed, watch, markRaw, triggerRef, toRaw } from 'vue';
 import type { Preset } from '~/utils/engine/preset-types';
 import type { ModifierInstance } from '~/utils/engine/types';
 import { EffectEngine } from '~/utils/engine/engine';
@@ -12,6 +12,7 @@ import {
   buildModifiersBin, buildEffectsBin,
 } from '~/utils/connectors/binary-encoder';
 import { EngineSync, touchedFixturesOf } from '~/stores/engine-sync/engine-sync';
+import { FixtureIndex } from '~/stores/engine-sync/fixture-index';
 import type { Effect } from '~/utils/effects/types';
 import { cloneEffect, cloneEffects } from '~/utils/effects/defaults';
 import { applyEffectCycles } from '~/utils/effects/effect-cycles';
@@ -375,10 +376,14 @@ export const useEngineStore = defineStore('engine', () => {
 
   /** Replaces the effect list (no history) and refreshes the engine packets. */
   function setEffects(next: Effect[]): void {
+    const previous = effects.value;
     effects.value = next;
     // Layer lengths may have changed: the chasers' common cycle follows.
     const touched = new Set<Fixture>();
-    applyEffectCycles(effects.value, flatFixtures.value, touched);
+    // Only fixtures of the previous or the new effects can change their
+    // cycle (the flushes keep everyone else free of stale cycles).
+    const members = new Set([...sync.membersOf(previous, false), ...sync.membersOf(next, false)]);
+    applyEffectCycles(effects.value, inFlatOrder(members), touched);
     bakeEffectGradients(touched);
     if (touched.size > 0) markChannelsDirty(touched);
     rebuildEffectsPacket();
@@ -415,10 +420,12 @@ export const useEngineStore = defineStore('engine', () => {
   function bakeEffectGradients(touched: Set<Fixture>): void {
     const effectsNow = engineEffects();
     if (!effectsNow.some(e => e.gradients?.length)) return;
+    // The gradients' fixtures in flat order (all the bake reads or writes).
+    const members = inFlatOrder(sync.membersOf(effectsNow, true));
     const ids = new Set<string | number>();
-    applyEffectGradients(effectsNow, flatFixtures.value, ids);
+    applyEffectGradients(effectsNow, members, ids);
     if (ids.size === 0) return;
-    for (const f of flatFixtures.value) if (ids.has(f.id)) touched.add(f);
+    for (const f of members) if (ids.has(f.id)) touched.add(f);
   }
 
   /**
@@ -502,6 +509,38 @@ export const useEngineStore = defineStore('engine', () => {
 
   const currentElapsed = ref(0);
 
+  // ── Fixture index (id → fixture, fixture → flat index) ────────────────────
+
+  /** Lookup index of `flatFixtures`, rebuilt only when the list content changed. */
+  const fixtureIndex = new FixtureIndex();
+
+  /** The index of the current flat list (reading it tracks `flatFixtures` in computeds). */
+  function currentIndex(): FixtureIndex {
+    fixtureIndex.update(flatFixtures.value);
+    return fixtureIndex;
+  }
+
+  /** The first fixture with `id` (as `flatFixtures.find(f => f.id === id)`), O(1). */
+  function getFixtureById(id: string | number): Fixture | undefined {
+    return currentIndex().byId(id);
+  }
+
+  /** Flat (layout) index of `fixture` (as `flatFixtures.indexOf`), O(1); -1 when absent. */
+  function fixtureIndexOf(fixture: Fixture): number {
+    return currentIndex().indexOf(toRaw(fixture));
+  }
+
+  /** `fixtures` in flat list order (absent ones dropped). */
+  function inFlatOrder(fixtures: Iterable<Fixture>): Fixture[] {
+    const index = currentIndex();
+    const out: [number, Fixture][] = [];
+    for (const f of fixtures) {
+      const i = index.indexOf(f);
+      if (i >= 0) out.push([i, f]);
+    }
+    return out.sort((a, b) => a[0] - b[0]).map(e => e[1]);
+  }
+
   /**
    * Coarse change signal of the fixture model's channel values (chaser
    * configs are plain objects, not reactive). Bumped synchronously by every
@@ -516,14 +555,27 @@ export const useEngineStore = defineStore('engine', () => {
 
   // ── Universe tracking ─────────────────────────────────────────────────────
 
-  /** Universe numbers currently used by fixtures (derived from startAddress). */
-  const usedUniverses = computed(() => {
-    const universes = new Set<number>();
+  /**
+   * Fixtures by universe (from `startAddress`, list order), recomputed when
+   * the fixture list or the layout (patch) changed.
+   */
+  const fixturesByUniverse = computed(() => {
+    void layoutRevision.value;
+    const map = new Map<number, Fixture[]>();
     for (const fixture of flatFixtures.value) {
-      universes.add(fixture.universe);
+      const u = fixture.universe;
+      const list = map.get(u);
+      if (list) list.push(fixture);
+      else map.set(u, [fixture]);
     }
-    return Array.from(universes).sort((a, b) => a - b);
+    return map;
   });
+
+  /** Universe numbers currently used by fixtures, as a Set (O(1) `has`). */
+  const usedUniverseSet = computed(() => new Set(fixturesByUniverse.value.keys()));
+
+  /** Universe numbers currently used by fixtures (derived from startAddress), ascending. */
+  const usedUniverses = computed(() => Array.from(usedUniverseSet.value).sort((a, b) => a - b));
 
   /** Total number of 512-channel universes the engine buffer can hold. */
   const totalUniverses = computed(() => {
@@ -553,6 +605,7 @@ export const useEngineStore = defineStore('engine', () => {
     cycleEffects: () => effects.value,
     gradientEffects: () => engineEffects(),
     globalBases: () => globalBases.value,
+    withId: key => currentIndex().withId(key),
   });
   let modifiersPacket: Uint8Array = new Uint8Array(0);
   /** Effects packet (0x17), framed; empty list until the first rebuild. */
@@ -593,7 +646,17 @@ export const useEngineStore = defineStore('engine', () => {
 
   /** Rebuilds the effects packet (dispatched in a microtask of this task). */
   function rebuildEffectsPacket(): void {
-    effectsPacket = trace('packet.effects', () => buildEffectsBin(engineEffects(), flatFixtures.value, sidebarPatternGroups(sceneNodes.value)));
+    const list = engineEffects();
+    // Pattern groups (sidebar order) only feed pattern segments.
+    const groups = list.some(e => e.motion.items.some(m => m.kind === 'pattern')) ? sidebarPatternGroups(sceneNodes.value) : [];
+    const index = currentIndex();
+    effectsPacket = trace('packet.effects', () => buildEffectsBin(list, flatFixtures.value, groups, {
+      indexOf: id => index.lastIndexOfId(id),
+      get: (id) => {
+        const i = index.lastIndexOfId(id);
+        return i === undefined ? undefined : index.at(i);
+      },
+    }));
     effectLayersRevision.value++;
   }
 
@@ -911,7 +974,11 @@ export const useEngineStore = defineStore('engine', () => {
     const result = trace('sync.all', () => sync.syncAll());
     // Bases, effect cycles or gradients may have rewritten values.
     if (result.channelsSent) channelValuesTick.value++;
-    if (result.patchChanged) patchRevision++;
+    if (result.patchChanged) {
+      patchRevision++;
+      // A fixture id may have changed in place.
+      fixtureIndex.invalidate();
+    }
     if (result.layoutChanged) layoutRevision.value++;
     channelsRevision.value++;
     if (result.layoutChanged || result.effectMembers) rebuildEffectsPacket();
@@ -1799,6 +1866,10 @@ export const useEngineStore = defineStore('engine', () => {
     recomputeRequires,
     selectedIds,
     flatFixtures,
+    getFixtureById,
+    fixtureIndexOf,
+    fixturesByUniverse,
+    usedUniverseSet,
     globalBases,
     currentElapsed,
     usedUniverses,

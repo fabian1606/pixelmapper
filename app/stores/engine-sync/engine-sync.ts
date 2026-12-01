@@ -64,6 +64,8 @@ export interface SyncDeps {
   gradientEffects(): readonly Effect[];
   /** Global base values by channel type. */
   globalBases(): Readonly<Record<string, number>>;
+  /** Every fixture of the current list whose `String(id)` is `key` (store index). */
+  withId(key: string): readonly Fixture[];
 }
 
 /** Result of one sync. */
@@ -380,23 +382,31 @@ export class EngineSync {
     const key = this.membersKey;
     if (key && key[0] === this.shadow.listVersion && key[1] === cycle && key[2] === gradient) return;
     this.membersKey = [this.shadow.listVersion, cycle, gradient];
-    this.cycleMemberSet = this.membersOf(cycle, fixtures, false);
+    this.cycleMemberSet = this.membersOf(cycle, false);
     this.cycleMembers = this.ordered(this.cycleMemberSet, fixtures);
-    this.gradientMemberSet = this.membersOf(gradient, fixtures, true);
+    this.gradientMemberSet = this.membersOf(gradient, true);
     this.gradientMembers = this.ordered(this.gradientMemberSet, fixtures);
   }
 
-  /** Fixtures of the effects (ids matched exactly and as strings); gradients only with `gradients`. */
-  private membersOf(effects: readonly Effect[], fixtures: readonly Fixture[], gradients: boolean): Set<Fixture> {
-    const ids = new Set<string>();
+  /**
+   * Fixtures of the effects (ids matched as strings: a superset of every
+   * lookup the effect stages make); only effects with gradients with
+   * `gradients`. O(effect members) through the store's id index.
+   */
+  membersOf(effects: readonly Effect[], gradients: boolean): Set<Fixture> {
+    const out = new Set<Fixture>();
     for (const e of effects) {
       if (gradients && !e.gradients?.length) continue;
-      for (const id of e.fixtureIds) ids.add(String(id));
+      for (const id of e.fixtureIds) for (const f of this.deps.withId(String(id))) out.add(f);
     }
-    const out = new Set<Fixture>();
-    if (ids.size === 0) return out;
-    for (const f of fixtures) if (ids.has(String(f.id))) out.add(f);
     return out;
+  }
+
+  /** `set` in flat list order of the current fixture list. */
+  inListOrder(set: Iterable<Fixture>): Fixture[] {
+    const fixtures = this.deps.fixtures();
+    if (fixtures !== this.shadow.list) this.listChanged();
+    return this.ordered(set, this.deps.fixtures());
   }
 
   /** `set` in flat list order (by shadow index; unknown fixtures dropped). */

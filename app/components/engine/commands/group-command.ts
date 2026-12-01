@@ -62,6 +62,14 @@ function rootAncestor(node: SceneNode): SceneNode {
 }
 
 export class GroupNodesCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'GroupNodes';
   description = 'Group Items';
 
@@ -176,6 +184,14 @@ registerCommand('GroupNodes', (payload, ctx) => {
  * them (sidebar order): that group becomes its new primary group.
  */
 export class UngroupNodesCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'UngroupNodes';
   description = 'Ungroup Items';
 

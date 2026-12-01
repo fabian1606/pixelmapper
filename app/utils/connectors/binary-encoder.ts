@@ -575,7 +575,7 @@ export function textureParams(texture: Texture): number[] {
 }
 
 /** The steps (chaser) of an effect: the first category channel of its fixtures. */
-function effectChaser(effect: Effect, fixtureById: Map<string | number, Fixture>, types: ReadonlySet<string>): ChannelChaserConfig | null {
+function effectChaser(effect: Effect, fixtureById: { get(id: string | number): Fixture | undefined }, types: ReadonlySet<string>): ChannelChaserConfig | null {
   for (const id of effect.fixtureIds) {
     const ch = fixtureById.get(id)?.channels.find(c => types.has(c.type));
     if (ch) return ch.chaserConfig;
@@ -591,10 +591,41 @@ function effectChaser(effect: Effect, fixtureById: Map<string | number, Fixture>
  * and the "fixtures in each group" repeat. Pattern ranks go per fixture
  * (head `ALL_HEADS`) or per head (beam index, as in the layout packet).
  */
-export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: readonly PatternGroup[] = []): Uint8Array {
-  const indexById = new Map<string | number, number>();
-  fixtures.forEach((f, i) => indexById.set(f.id, i));
-  const fixtureById = new Map(fixtures.map(f => [f.id, f] as const));
+/**
+ * Id lookups of the effects packet over the flat fixture list, with `Map`
+ * semantics of a list built in order: the LAST fixture per id wins. The
+ * engine store passes a prebuilt one (no O(fixtures) maps per packet).
+ */
+export interface EffectFixtureLookup {
+  /** Flat index of the last fixture with `id`. */
+  indexOf(id: string | number): number | undefined;
+  /** The last fixture with `id`. */
+  get(id: string | number): Fixture | undefined;
+}
+
+/** The lookup of `fixtures` (built on first use). */
+export function effectFixtureLookup(fixtures: readonly Fixture[]): EffectFixtureLookup {
+  let indexById: Map<string | number, number> | null = null;
+  const build = () => {
+    if (!indexById) {
+      indexById = new Map();
+      for (let i = 0; i < fixtures.length; i++) indexById.set(fixtures[i]!.id, i);
+    }
+    return indexById;
+  };
+  return {
+    indexOf: id => build().get(id),
+    get: (id) => {
+      const i = build().get(id);
+      return i === undefined ? undefined : fixtures[i];
+    },
+  };
+}
+
+export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: readonly PatternGroup[] = [], lookup?: EffectFixtureLookup): Uint8Array {
+  const ids = lookup ?? effectFixtureLookup(fixtures);
+  const indexById = { get: (id: string | number) => ids.indexOf(id) };
+  const fixtureById = ids;
   const maskBytes = Math.max(1, Math.ceil(fixtures.length / 8));
   // Heads are only needed by pattern segments; built once per packet and face.
   const heads = new Map<ViewFace, PatternFixture[]>();

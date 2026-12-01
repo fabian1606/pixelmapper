@@ -61,6 +61,14 @@ export function isSelfOrDescendant(node: SceneNode | null, ancestor: SceneNode):
  * nodes moved within the same list. Nodes keep the order they were passed in.
  */
 export class MoveNodesCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'MoveNodes';
   description = 'Move Items';
 
