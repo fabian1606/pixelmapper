@@ -90,7 +90,7 @@ export class DocChunker {
       const list = fragments.slice(at, at + n);
       at += n;
       // Every chunk but the last one ended at a boundary of its own.
-      if (list.length > 0) next.set(list[0]!, { fragments: list, chunk, natural: k < chunks.length - 1 });
+      if (list.length > 0) next.set(list[0]!, { fragments: list, chunk: lazyChunk(chunk, list), natural: k < chunks.length - 1 });
     });
     this.memo = next;
     this.last = null;
@@ -105,6 +105,8 @@ export class DocChunker {
     const fragments: FixtureFragment[] = [];
     const tree = skeletonOf(doc.nodes, fragments);
     const chunks: DocChunk[] = [];
+    /** `chunks` in their remembered form (no text). */
+    const remembered: DocChunk[] = [];
     const next = new Map<FixtureFragment, MemoChunk>();
     let start = 0;
     let chars = 0;
@@ -115,6 +117,7 @@ export class DocChunker {
         const hit = this.memo.get(fragments[i]!);
         if (hit?.natural && this.sameRun(hit.fragments, fragments, i)) {
           chunks.push(hit.chunk);
+          remembered.push(hit.chunk);
           next.set(fragments[i]!, hit);
           i += hit.fragments.length - 1;
           start = i + 1;
@@ -129,14 +132,18 @@ export class DocChunker {
         || (chars >= MIN_CHUNK_CHARS && f.cut);
       if (!natural && i !== fragments.length - 1) continue;
       const list = fragments.slice(start, i + 1);
-      const chunk = this.reuse(list) ?? buildChunk(list);
+      const reused = this.reuse(list);
+      const chunk = reused ?? buildChunk(list);
+      const memo = reused ?? lazyChunk(chunk, list);
       chunks.push(chunk);
-      next.set(list[0]!, { fragments: list, chunk, natural });
+      remembered.push(memo);
+      next.set(list[0]!, { fragments: list, chunk: memo, natural });
       start = i + 1;
       chars = 0;
     }
     this.memo = next;
-    this.last = { nodes: doc.nodes, tree, chunks };
+    // Remembered chunks never hold their text (see `lazyChunk`).
+    this.last = { nodes: doc.nodes, tree, chunks: remembered };
     return { manifest: { head: doc.head, tree, chunks: chunks.map(c => c.key) }, chunks };
   }
 
@@ -154,6 +161,19 @@ export class DocChunker {
     for (let i = 1; i < list.length; i++) if (hit.fragments[i] !== list[i]) return null;
     return hit.chunk;
   }
+}
+
+/**
+ * The remembered form of a chunk: key, ids and hashes as stored, the text
+ * rebuilt from its fragments when read (the spread of a chunk record into
+ * an IndexedDB write reads it). A chunk the project already stores is never
+ * written again, so remembered chunks cost no second copy of every
+ * fragment text (the fragments hold it).
+ */
+function lazyChunk(chunk: DocChunk, fragments: readonly FixtureFragment[]): DocChunk {
+  const out = { key: chunk.key, ids: chunk.ids, hashes: chunk.hashes } as DocChunk;
+  Object.defineProperty(out, 'text', { enumerable: true, get: () => fragments.map(f => f.json).join('\n') });
+  return out;
 }
 
 /** A new chunk of `list` (key = hash of the fragment hashes). */

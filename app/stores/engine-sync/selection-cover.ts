@@ -9,6 +9,7 @@
  */
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import type { FixtureIndex } from './fixture-index';
 
 /** Groups of a tree by id (every group with that id, pre-order). */
@@ -47,6 +48,10 @@ export function coveredFixtures(
   groups: ReadonlyMap<string | number, readonly FixtureGroup[]>,
 ): Fixture[] {
   if (selectedIds.size === 0) return [];
+  const list = index.fixtures;
+  // A selection of a large part of the list (select all): one test per
+  // fixture is cheaper than collecting and sorting the covered ones.
+  if (selectedIds.size * 4 > list.length) return list.filter(f => isCoveredBySelection(f, selectedIds));
   const found = new Set<Fixture>();
   for (const id of selectedIds) {
     for (const f of index.withId(String(id))) if (f.id === id) found.add(f);

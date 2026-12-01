@@ -61,6 +61,11 @@ export class FixtureIndex {
     return this.lastIds.get(id);
   }
 
+  /** The list the index describes. */
+  get fixtures(): readonly Fixture[] {
+    return this.list;
+  }
+
   /** The fixture at flat index `i`. */
   at(i: number): Fixture | undefined {
     return this.list[i];

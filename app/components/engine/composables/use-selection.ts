@@ -220,6 +220,11 @@ export function useSelection(
 
     const candidates = resolveAlignmentContext(sceneNodes, effectiveSelectedIds, visible)
       .map(c => {
+        if (c.fixtures.length === 1) {
+          // One fixture: its bounding-box center is the point itself ((v + v) / 2 = v).
+          const p = canvasPoint(c.fixtures[0]!);
+          return { id: c.id, center: [(p.x + p.x) / 2, (p.y + p.y) / 2], points: [[p.x, p.y]] };
+        }
         const points = c.fixtures.map((f) => { const p = canvasPoint(f); return [p.x, p.y]; });
         return { id: c.id, center: bboxCenter(points), points };
       });

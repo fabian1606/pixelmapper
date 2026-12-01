@@ -154,8 +154,6 @@ export class CanvasSceneEncoder {
 
   /** Entries of the current scene in payload order. */
   private layout: Entry[] = [];
-  /** Complete payload of `layout` (built lazily, null = stale). */
-  private out: Uint8Array | null = null;
   /** True once a complete payload of the current layout was handed out. */
   private sent = false;
   /** Payload index of each fixture of `layout`. */
@@ -201,7 +199,6 @@ export class CanvasSceneEncoder {
         if (e !== prev[i]) { prev[i] = e; changed.push(e); }
       }
       if (known) {
-        if (changed.length > 0) this.out = null;
         return writePayload(changed);
       }
     }
@@ -219,13 +216,11 @@ export class CanvasSceneEncoder {
       }
       if (same) {
         for (let k = 0; k < changed.length; k++) prev[changedAt[k]!] = changed[k]!;
-        if (changed.length > 0) this.out = null;
         return writePayload(changed);
       }
     }
     this.layout = fixtures.map(f => this.entry(f, state));
     this.indexOf = new Map(this.layout.map((e, i) => [e.fixture, i]));
-    this.out = null;
     this.sent = false;
     return null;
   }
@@ -267,16 +262,17 @@ export class CanvasSceneEncoder {
       visit(this.scrubAt++);
     }
     if (changedAt.length === 0) return writePayload([]);
-    this.out = null;
     changedAt.sort((a, b) => a - b);
     return writePayload(changedAt.map(i => prev[i]!));
   }
 
   /** Complete payload of the current scene (all records, in payload order). */
   payload(): Uint8Array {
-    this.out ??= writePayload(this.layout);
+    // Built per call, not kept: at 333k fixtures it is a second copy of
+    // every record (~100 MB), and it is only needed again for a new consumer.
+    const out = writePayload(this.layout);
     this.sent = true;
-    return this.out;
+    return out;
   }
 
   /** `update` + `payload`: the complete payload of the scene. */

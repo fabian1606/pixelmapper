@@ -59,6 +59,8 @@ describe('coveredFixtures', () => {
           else ids.add(fixtures[Math.floor(rnd() * fixtures.length)]!.id);
         }
         if (rnd() < 0.1) ids.add('no-such-id');
+        // Large selections take the filter path.
+        if (rnd() < 0.1) for (const f of fixtures) if (rnd() < 0.5) ids.add(f.id);
         expect(coveredFixtures(ids, index, groups)).toEqual(flat.filter(f => isCoveredBySelection(f, ids)));
       }
     }
@@ -82,5 +84,10 @@ describe('coveredFixtures', () => {
     const many = new Set(fixtures.slice(0, 10_000).map(f => f.id));
     expect(coveredFixtures(many, index, groups).length).toBe(10_000);
     expect(performance.now() - t).toBeLessThan(60);
+    // Select all: one test per fixture (the filter path), same list.
+    const all = new Set(fixtures.map(f => f.id));
+    t = performance.now();
+    expect(coveredFixtures(all, index, groups).length).toBe(fixtures.length);
+    expect(performance.now() - t).toBeLessThan(300);
   }, 120_000);
 });

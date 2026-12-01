@@ -13,7 +13,7 @@ import {
 } from '~/utils/connectors/binary-encoder';
 import { EngineSync, touchedFixturesOf } from '~/stores/engine-sync/engine-sync';
 import { FixtureIndex } from '~/stores/engine-sync/fixture-index';
-import { ChangeFeed } from '~/stores/engine-sync/change-feed';
+import { ChangeFeed, type ChangeCursor } from '~/stores/engine-sync/change-feed';
 import { coveredFixtures, indexGroupsById } from '~/stores/engine-sync/selection-cover';
 import { FixtureListIndex } from '~/utils/engine/fixture-list-index';
 import type { Effect } from '~/utils/effects/types';
@@ -481,29 +481,57 @@ export const useEngineStore = defineStore('engine', () => {
     },
   };
 
+  /** What the fixtures contribute to `requires`: their kind ids and extension data owners. */
+  interface FixtureRequirementInputs { kinds: Set<string | undefined>; owners: Set<string> }
+  /** Interned (kind, data owners) signatures of fixtures (`requiresIndex` keys). */
+  const requirementSignatures = new Map<string, number>();
+  /** Signature number of a fixture's requirement inputs. */
+  function requirementKey(f: Fixture): number {
+    let sig = f.kind?.id ?? '';
+    if (f.extensionData) sig += `|${[...extensionDataOwners([f.extensionData])].join('|')}`;
+    let key = requirementSignatures.get(sig);
+    if (key === undefined) requirementSignatures.set(sig, key = requirementSignatures.size);
+    return key;
+  }
+  /**
+   * The fixtures' requirement inputs, rebuilt only when the list changed or
+   * a changed fixture (change feed) has other kind / data owners: snapshot
+   * captures (several per save) no longer pass over every fixture.
+   */
+  let requiresIndex: { index: FixtureListIndex<Fixture, FixtureRequirementInputs>; changes: ChangeCursor } | null = null;
+
   /** Recomputes `requires` from the state (snapshot writes); returns removed ids. */
   function recomputeRequires(): string[] {
     const liveStore = useLiveModeStore();
-    // One pass over the fixtures (runs on every snapshot capture): distinct
-    // kind ids and the extension data maps, without per-fixture arrays.
-    const fixtureKinds = new Set<string | undefined>();
-    const dataMaps: (Record<string, Record<string, unknown>> | undefined)[] = [projectExtension.extensionData];
-    const list = toRaw(flatFixtures.value);
-    // Runs of the same kind (or none) add once (most projects: one kind or none).
-    let lastKind: string | undefined | null = null;
-    for (let i = 0; i < list.length; i++) {
-      const f = list[i]!;
-      const kind = f.kind?.id;
-      if (kind !== lastKind) {
-        fixtureKinds.add(kind);
-        lastKind = kind;
-      }
-      if (f.extensionData) dataMaps.push(f.extensionData);
-    }
-    for (const p of liveStore.pages) for (const w of p.widgets) dataMaps.push(w.extensionData);
+    requiresIndex ??= {
+      index: new FixtureListIndex<Fixture, FixtureRequirementInputs>((list) => {
+        // One pass over the fixtures: distinct kind ids and data owners.
+        const kinds = new Set<string | undefined>();
+        const maps: Record<string, Record<string, unknown>>[] = [];
+        let lastKind: string | undefined | null = null;
+        for (let i = 0; i < list.length; i++) {
+          const f = list[i]!;
+          const kind = f.kind?.id;
+          if (kind !== lastKind) {
+            kinds.add(kind);
+            lastKind = kind;
+          }
+          if (f.extensionData) maps.push(f.extensionData);
+        }
+        return { kinds, owners: extensionDataOwners(maps) };
+      }, requirementKey),
+      changes: modelChanges.subscribe(),
+    };
+    const fromFixtures = requiresIndex.index.get(toRaw(flatFixtures.value), currentIndex().version, requiresIndex.changes.take());
+    // Owners in the former order: project data, fixtures (list order), widgets.
+    const owners = extensionDataOwners([projectExtension.extensionData]);
+    for (const id of fromFixtures.owners) owners.add(id);
+    const widgetMaps: (Record<string, Record<string, unknown>> | undefined)[] = [];
+    for (const p of liveStore.pages) for (const w of p.widgets) widgetMaps.push(w.extensionData);
+    for (const id of extensionDataOwners(widgetMaps)) owners.add(id);
     const { next, removed } = recomputeRequirements(requires.value, {
-      fixtureKinds,
-      extensionDataOwners: extensionDataOwners(dataMaps),
+      fixtureKinds: fromFixtures.kinds,
+      extensionDataOwners: owners,
     }, requiresSources);
     // Unchanged list: keep the ref quiet (the project scope reads it).
     if (!sameRequirements(requires.value, next)) requires.value = next;
