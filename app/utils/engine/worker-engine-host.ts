@@ -25,6 +25,15 @@ import { workerSupportsSink } from './sinks/support';
 /** Effects packet type (= `TYPE_EFFECTS_BIN` in binary-encoder.ts; kept local to avoid importing the encoder here). */
 const EFFECTS_PACKET_TYPE = 0x17;
 
+/**
+ * Respawn bound: more than `MAX_RESPAWNS` watchdog respawns within
+ * `RESPAWN_WINDOW_MS` means a fresh worker cannot keep up either (e.g. its
+ * replay alone exceeds the limits, or memory runs out); the host then stops
+ * with a fatal failure instead of respawning forever.
+ */
+export const MAX_RESPAWNS = 3;
+export const RESPAWN_WINDOW_MS = 60_000;
+
 /** Minimal listener set (subscribe → unsubscribe; a throwing listener does not stop the others). */
 class Listeners<T> {
   private set = new Set<(value: T) => void>();
@@ -46,6 +55,9 @@ class Listeners<T> {
 type WorkerMessage =
   | { type: 'ready' }
   | { type: 'heartbeat' }
+  /** Before / after a long task without plugin code (watchdog, see `Watchdog.busy`). */
+  | { type: 'busy' }
+  | { type: 'idle' }
   | { type: 'preview'; dmx: Uint8Array; elapsedMs: number; clock: FrameClock; signatures?: SignatureFrame }
   | { type: 'canvas.captured'; requestId: number; png?: ArrayBuffer; error?: string }
   | PluginEvent
@@ -62,6 +74,8 @@ export class WorkerEngineHost implements EngineHost {
   private watchdog: Watchdog | null = null;
   /** True after a fatal failure: nothing renders, the watchdog stays off. */
   private failed = false;
+  /** Times of the recent watchdog respawns (respawn bound). */
+  private respawnTimes: number[] = [];
 
   private readonly previews = new Listeners<EnginePreview>();
   private readonly events = new Listeners<EngineEvent>();
@@ -97,7 +111,7 @@ export class WorkerEngineHost implements EngineHost {
     };
     if (typeof window !== 'undefined') {
       this.spawn();
-      this.watchdog = new Watchdog({ onStall: () => this.respawn() });
+      this.watchdog = new Watchdog({ onStall: () => this.stalled() });
       this.watchdog.start();
     }
     else {
@@ -124,7 +138,11 @@ export class WorkerEngineHost implements EngineHost {
     worker.onmessage = (e: MessageEvent) => {
       // Any message proves the worker alive (previews pause while the main
       // thread is busy; the worker's low-rate heartbeat covers idle times).
-      if (this.worker === worker) this.watchdog?.beat();
+      // A busy notice allows a long silence until the worker's next message.
+      if (this.worker === worker) {
+        if ((e.data as WorkerMessage).type === 'busy') this.watchdog?.busy();
+        else this.watchdog?.beat();
+      }
       this.handleMessage(e.data as WorkerMessage);
     };
     // A worker that fails to load at all (module import/link error, e.g. a
@@ -144,7 +162,9 @@ export class WorkerEngineHost implements EngineHost {
         this.readyResolve();
         break;
       case 'heartbeat':
-        // Low-rate liveness signal (watchdog beat above).
+      case 'busy':
+      case 'idle':
+        // Liveness signals (handled by the watchdog above).
         break;
       case 'preview':
         // Preview path (D3): consumers run, then the ack lets the worker
@@ -183,13 +203,40 @@ export class WorkerEngineHost implements EngineHost {
   }
 
   /**
+   * Watchdog stall: respawns the worker, at most `MAX_RESPAWNS` times within
+   * `RESPAWN_WINDOW_MS`. One more stall means a fresh worker cannot keep up
+   * either: the stalled worker is terminated (frees its WASM memory) and the
+   * existing fatal failure is reported instead of a respawn loop.
+   */
+  private stalled(): void {
+    if (!this.worker || this.failed) return;
+    const now = Date.now();
+    this.respawnTimes = this.respawnTimes.filter(t => now - t < RESPAWN_WINDOW_MS);
+    if (this.respawnTimes.length >= MAX_RESPAWNS) {
+      this.worker.onmessage = null;
+      this.worker.terminate();
+      this.worker = null;
+      this.relays.closeAll();
+      this.fail({ kind: 'render', message: `The engine worker stopped responding ${MAX_RESPAWNS + 1} times within ${RESPAWN_WINDOW_MS / 1000} s; the engine was stopped. Reload the page (the project may be too large for the browser).`, fatal: true });
+      return;
+    }
+    this.respawnTimes.push(now);
+    this.respawn();
+  }
+
+  /**
    * Terminates a hung worker, starts a new one and replays the state.
    * Non-trusted plugins are suspended (ADR 0001 §6.7).
    */
   public respawn(): void {
-    if (!this.worker) return;
+    if (!this.worker || this.failed) return;
     console.warn('[engine] worker stalled — respawning');
+    // Terminate first and drop every reference to the old worker before the
+    // new one instantiates its WASM memories.
+    this.worker.onmessage = null;
+    this.worker.onerror = null;
     this.worker.terminate();
+    this.worker = null;
     this.watchdog?.disarm();
     // The old worker's sockets died with it; connectors reconnect.
     this.relays.closeAll();
@@ -327,9 +374,14 @@ export class WorkerEngineHost implements EngineHost {
 
   // ── Canvas (OffscreenCanvas in worker) ─────────
 
-  /** Sends a canvas message and remembers it for respawn replay. */
+  /**
+   * Sends a canvas message and remembers it for respawn replay. Scene
+   * payloads are not kept: they are megabytes at scale, and the editor sends
+   * the complete current payload to every new canvas anyway (`FixtureCanvas`
+   * after `initCanvas`), so a replayed one would only be built and replaced.
+   */
   private canvasPost(type: string, payload: Record<string, unknown>): void {
-    this.canvasState.set(type, payload);
+    if (type !== 'canvas.sync_scene') this.canvasState.set(type, payload);
     this.worker?.postMessage({ type, ...payload });
   }
 

@@ -36,8 +36,9 @@ engine-store.ts                              WasmEngine (rs-engine-core)
     notifyEngineState, no sink)   ──preview-ack─►
   OutputRouter.handleEvent        ◄─sink.stats / sink.error─
   Watchdog                        ◄─heartbeat── every 250 ms (any message counts)
-    silent 1 s → respawn worker, replay packets/plugins/sinks, close relays
-    (connectors reconnect), suspend non-built-in plugins (toast)
+    silent 1 s (5 min after `busy`) → respawn worker, replay packets/plugins/
+    sinks, close relays (connectors reconnect), suspend non-built-in plugins
+    (toast); > 3 respawns in 60 s → fatal engine.failed
 ```
 
 ### Engine host (ADR 0005 D4)
@@ -61,7 +62,7 @@ Real-time output leaves the worker through its sinks (*Output sinks* below). The
 
 **Legacy path (P3).** The full-rate `frame` message is gone (and `EngineHost.onLegacyFrame` with it). Connectors without a running sink — on the web the serial ones (`serial`, `espnow-bridge`, ADR 0005 O1), a `websocket` strip node in direct mode, third-party connectors; in the desktop app everything the native host does not run — get `sendFrame` / `onEngineState` once per preview. That is ~60 Hz while the main thread is idle and nothing while it is blocked: these connectors are documented as not real-time (D2).
 
-**Watchdog.** Every worker message is a heartbeat (`WorkerEngineHost` beats on any message; previews pause while the main thread is busy, so the worker also posts `heartbeat` every 250 ms). A blocked main thread is not a stall: the first check after the block may run before the queued heartbeats, so a check that itself ran more than the timeout late only re-baselines (`app/utils/plugins/watchdog.ts`). A real stall respawns the worker; the sink set is replayed and the relays are reported closed, so connectors open new worker sockets.
+**Watchdog.** Every worker message is a heartbeat (`WorkerEngineHost` beats on any message; previews pause while the main thread is busy, so the worker also posts `heartbeat` every 250 ms). A blocked main thread is not a stall: the first check after the block may run before the queued heartbeats, so a check that ran late (more than two intervals) never fires, and one more than the timeout late re-baselines (`app/utils/plugins/watchdog.ts`). Long work without plugin code is announced: the worker posts `busy` before and `idle` after every canvas draw (WebGL calls can wait seconds for a busy GPU process, e.g. SwiftShader while the page scrolls) and around `canvas.init`, scene syncs / patches, `canvas.set_world`, `reset` and packets ≥ 256 KiB (also during the start-up replay); after `busy` the limit is 5 min until the next message. The render tick (plugin code) is never announced, so a runaway plugin is still caught after 1 s. A real stall respawns the worker (the old one is terminated and dropped first); the sink set is replayed and the relays are reported closed, so connectors open new worker sockets. More than 3 respawns within 60 s end in the fatal `engine.failed` (`render`) instead of a respawn loop. Canvas scene payloads are not kept for the replay: `FixtureCanvas` sends the complete payload to every new canvas.
 
 **Hidden tab (browser limit).** The worker's `setInterval(16)` is the output clock. Chromium does not throttle dedicated-worker timers in a visible tab, and a main-thread block no longer touches sink output; a hidden tab may still be throttled by the browser (intensive timer throttling, energy saving), which no architecture can avoid on the web. Use the desktop app (native engine thread, P5) for shows that must run in the background. There is no UI hint for this yet (no existing place for such hints).
 
