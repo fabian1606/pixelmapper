@@ -535,4 +535,19 @@ describe('extractCategories scaling', () => {
     // Budget of a 100k pass: the old label walk is ~rows × members here.
     expect(ms).toBeLessThan(linearBudgetMs(100_000));
   }, 180_000);
+
+  it('unprogrammed channels outside the preset cost no per-channel key (unsaved-changes check after every command)', () => {
+    // 100k fixtures × 3 channels, nothing programmed, no preset: the common
+    // state of a large rig. The former diff built a `${id}:${i}` key per channel.
+    const fixtures = makeFixtures(100_000, 'f', true);
+    for (const f of fixtures) for (const ch of f.channels) ch.chaserConfig.stepValues = [ch.defaultValue ?? 0];
+    let oldMs = Infinity;
+    let ms = Infinity;
+    for (let k = 0; k < 3; k++) {
+      oldMs = Math.min(oldMs, timeMs(() => { expect(oldExtractCategories(fixtures, [], null).length).toBe(0); }));
+      ms = Math.min(ms, timeMs(() => { expect(extractCategories(fixtures, [], null).length).toBe(0); }));
+    }
+    console.info(`[perf] unsaved-changes diff, 300k unprogrammed channels: ${ms.toFixed(1)} ms (old ${oldMs.toFixed(1)} ms)`);
+    expect(ms).toBeLessThan(oldMs / 2);
+  }, 60_000);
 });

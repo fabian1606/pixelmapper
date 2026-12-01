@@ -71,7 +71,15 @@ export function selectionCoverChain(node: SceneNode): SceneNode[] {
 
 /** True when `node` is selected itself or through a (linked or ancestor) group. */
 export function isCoveredBySelection(node: SceneNode, selectedIds: ReadonlySet<string | number>): boolean {
-  return selectionCoverChain(node).some(n => selectedIds.has(n.id));
+  // Same nodes as `selectionCoverChain`, walked without building the array:
+  // this runs once per fixture on every selection-dependent scan.
+  if (selectedIds.size === 0) return false;
+  for (let n: SceneNode | null = node; n; n = n.parent) if (selectedIds.has(n.id)) return true;
+  if (node instanceof FixtureGroup) return false;
+  for (const group of node.linkedIn) {
+    for (let n: SceneNode | null = group; n; n = n.parent) if (selectedIds.has(n.id)) return true;
+  }
+  return false;
 }
 
 /** True when `fixture` already belongs to `group` deep (tree or link), so a link would be redundant. */

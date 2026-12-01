@@ -150,6 +150,28 @@ export function fixtureSummaries(fixtures: readonly Fixture[]): FixtureSummary[]
   });
 }
 
+/**
+ * `fixtureSummaries(fixtures)`, but returns `previous` itself when it already
+ * holds equal summaries (same fields, equal extension data), so the project
+ * scope keeps its identity on model ticks that changed none of them (a drag
+ * changes positions only): no new array, no deep freeze, no re-render.
+ */
+export function stableFixtureSummaries(fixtures: readonly Fixture[], previous: readonly FixtureSummary[] | undefined): FixtureSummary[] {
+  void modelTick.value;
+  if (previous && previous.length === fixtures.length) {
+    let same = true;
+    for (let i = 0; i < fixtures.length && same; i++) {
+      const f = fixtures[i]!;
+      const p = previous[i]!;
+      same = p.id === f.id && p.name === f.name && p.startAddress === f.startAddress
+        && p.channelCount === f.channels.length && p.kindId === f.kind?.id
+        && (f.extensionData ? p.extensionData !== undefined && JSON.stringify(p.extensionData) === JSON.stringify(f.extensionData) : p.extensionData === undefined);
+    }
+    if (same) return previous as FixtureSummary[];
+  }
+  return fixtureSummaries(fixtures);
+}
+
 /** Projects one fixture (channels, beams, kind/extension data). */
 export function fixtureView(fixture: Fixture): FixtureView {
   void modelTick.value; // re-project on non-reactive model changes

@@ -222,14 +222,32 @@ function handleBeforeChange(fixtures: Fixture[]) {
 
 // Helpers ------------------------------------------------------------------
 
-function getSelectedFixtures(): Fixture[] {
+/**
+ * Selected fixtures (directly, through an ancestor group or a group they are
+ * linked into), in scene order. One computed for every reader below, so
+ * the tree is scanned once per change instead of once per reader.
+ */
+const selectedFixtures = computed<Fixture[]>((previous) => {
   // Track selection and scene changes explicitly: the scene array is mutated
   // in place (shallowRef + triggerRef), so `props.nodes` keeps its identity
   // and an empty traversal would otherwise never read `selectedIds`.
   void modelTick.value;
-  void props.selectedIds;
-  // Selected directly, through an ancestor group or a group it is linked into.
-  return collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, props.selectedIds));
+  const selectedIds = props.selectedIds;
+  const next = selectedIds.size === 0 ? [] : collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, selectedIds));
+  return previous && sameFixtures(previous, next) ? previous : next;
+});
+
+/** True when both lists hold the same fixtures in the same order. */
+function sameFixtures(a: readonly Fixture[], b: readonly Fixture[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** The selected fixtures; readers depend on the model tick as before (they read fixture contents). */
+function getSelectedFixtures(): Fixture[] {
+  void modelTick.value;
+  return selectedFixtures.value;
 }
 
 

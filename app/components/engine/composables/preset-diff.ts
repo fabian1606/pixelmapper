@@ -67,12 +67,18 @@ interface PresetEffectEntry {
   fixtureIds: (string | number)[];
 }
 
+/**
+ * Preset channel snapshots by `String(fixtureId)` → `String(channelIndex)`
+ * (the former flat `${fixtureId}:${channelIndex}` key, split so fixtures
+ * without preset channels cost no per-channel key).
+ */
+type PresetChannelIndex = Map<string, Map<string, PresetChannelSnapshot>>;
+
 function buildPresetIndex(activePreset: Preset): {
-  channels: Map<string, PresetChannelSnapshot>;
+  channels: PresetChannelIndex;
   effects: Map<string, PresetEffectEntry>;
 } {
-  // key: `${fixtureId}:${channelIndex}` → snapshot
-  const channels = new Map<string, PresetChannelSnapshot>();
+  const channels: PresetChannelIndex = new Map();
   // key: `effectSlotKey` (fixture × category × layer) → effect row (empty "no effect" markers skipped)
   const effects = new Map<string, PresetEffectEntry>();
 
@@ -80,8 +86,11 @@ function buildPresetIndex(activePreset: Preset): {
     const effect = cat.effect && !isEffectEmpty(cat.effect) ? cat.effect : null;
     const entry = effect ? { effect, fixtureIds: cat.fixtureIds } : null;
     for (const fixId of cat.fixtureIds) {
-      for (const ch of cat.channels) {
-        channels.set(`${fixId}:${ch.channelIndex}`, ch);
+      if (cat.channels.length > 0) {
+        const key = String(fixId);
+        let byIndex = channels.get(key);
+        if (!byIndex) channels.set(key, (byIndex = new Map()));
+        for (const ch of cat.channels) byIndex.set(String(ch.channelIndex), ch);
       }
       if (entry) effects.set(effectSlotKey(fixId, entry.effect), entry);
     }
@@ -95,21 +104,23 @@ function buildPresetIndex(activePreset: Preset): {
 /** Channel rows, grouped by identical values per category. */
 function diffChannels(
   fixtures: Fixture[],
-  fixtureMap: Map<string | number, string>,
-  presetChannels: Map<string, PresetChannelSnapshot>,
+  presetChannels: PresetChannelIndex,
   activePreset: Preset | null,
   groupMap: Map<string, GroupEntry>
 ): void {
   for (const fixture of fixtures) {
-    const changesByCat = new Map<PresetCategoryType, PresetChannelSnapshot[]>();
+    let changesByCat: Map<PresetCategoryType, PresetChannelSnapshot[]> | null = null;
+    const presetOfFixture = presetChannels.size > 0 ? presetChannels.get(String(fixture.id)) : undefined;
 
     for (let i = 0; i < fixture.channels.length; i++) {
       const ch = fixture.channels[i]!;
-      const cat = getCategoryType(ch.type);
-      const isProgrammed = isChannelProgrammed(ch);
       // Key by channelIndex to distinguish e.g. 8 RED channels on an LED bar.
-      const presetKey = `${fixture.id}:${i}`;
-      const presetSnap = presetChannels.get(presetKey);
+      const presetSnap = presetOfFixture?.get(String(i));
+      const isProgrammed = isChannelProgrammed(ch);
+      // Neither programmed nor in the preset: no row (the common case at scale).
+      if (!isProgrammed && !presetSnap) continue;
+      const cat = getCategoryType(ch.type);
+      changesByCat ??= new Map();
 
       if (isProgrammed) {
         const snap: PresetChannelSnapshot = {
@@ -160,6 +171,7 @@ function diffChannels(
       }
     }
 
+    if (!changesByCat) continue;
     for (const [cat, snapshots] of changesByCat) {
       const fingerprint = getChannelFingerprint(snapshots);
       const key = `channel__${cat}__${fingerprint}`;
@@ -295,14 +307,17 @@ function buildRows(
   activePreset: Preset | null,
 ): Map<string, GroupEntry> {
   const groupMap = new Map<string, GroupEntry>();
-  const fixtureMap = new Map<string | number, string>(fixtures.map((f) => [f.id, f.name]));
 
   const { channels: presetChannels, effects: presetEffects } = activePreset
     ? buildPresetIndex(activePreset)
-    : { channels: new Map(), effects: new Map() };
+    : { channels: new Map() as PresetChannelIndex, effects: new Map<string, PresetEffectEntry>() };
 
-  diffChannels(fixtures, fixtureMap, presetChannels, activePreset, groupMap);
-  diffEffects(effects, fixtureMap, presetEffects, activePreset, groupMap);
+  diffChannels(fixtures, presetChannels, activePreset, groupMap);
+  // Effect rows need the id → name map; without effects (live or in the preset) there are none.
+  if (effects.length > 0 || presetEffects.size > 0) {
+    const fixtureMap = new Map<string | number, string>(fixtures.map((f) => [f.id, f.name]));
+    diffEffects(effects, fixtureMap, presetEffects, activePreset, groupMap);
+  }
   return groupMap;
 }
 
@@ -344,13 +359,15 @@ export function hasCategoryChanges(
 ): boolean {
   const { channels: presetChannels, effects: presetEffects } = activePreset
     ? buildPresetIndex(activePreset)
-    : { channels: new Map<string, PresetChannelSnapshot>(), effects: new Map<string, PresetEffectEntry>() };
+    : { channels: new Map() as PresetChannelIndex, effects: new Map<string, PresetEffectEntry>() };
   for (const fixture of fixtures) {
+    const presetOfFixture = presetChannels.size > 0 ? presetChannels.get(String(fixture.id)) : undefined;
     for (let i = 0; i < fixture.channels.length; i++) {
-      if (channelMakesRow(fixture.channels[i]!, presetChannels.get(`${fixture.id}:${i}`), activePreset)) return true;
+      if (channelMakesRow(fixture.channels[i]!, presetOfFixture?.get(String(i)), activePreset)) return true;
     }
   }
   // Effect rows: same pass as `extractCategories` (effects are few).
+  if (effects.length === 0 && presetEffects.size === 0) return false;
   const groupMap = new Map<string, GroupEntry>();
   const fixtureMap = new Map<string | number, string>(fixtures.map((f) => [f.id, f.name]));
   diffEffects(effects, fixtureMap, presetEffects, activePreset, groupMap);

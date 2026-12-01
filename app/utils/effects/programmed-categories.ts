@@ -22,7 +22,12 @@ import type { Effect } from './types';
  */
 export function isChannelProgrammed(channel: Fixture['channels'][number]): boolean {
   const cfg = channel.chaserConfig;
-  return cfg.isPlaying || cfg.stepsCount > 1 || cfg.stepValues.some(v => v !== (channel.defaultValue ?? 0));
+  if (cfg.isPlaying || cfg.stepsCount > 1) return true;
+  // A plain loop (no closure): runs once per channel of every diff.
+  const base = channel.defaultValue ?? 0;
+  const values = cfg.stepValues;
+  for (let i = 0; i < values.length; i++) if (values[i] !== base) return true;
+  return false;
 }
 
 /** Categories a channel belongs to (same matching as the panel's channel filter). */
