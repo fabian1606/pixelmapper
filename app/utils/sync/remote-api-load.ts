@@ -3,6 +3,7 @@ import type { RemoteClient } from '~/utils/sync/remote-api-invoke';
 import { loadProject, parseLoadFields } from '~/utils/sync/remote-api';
 import type { LoadProjectResult, RemoteResult } from '~/utils/sync/remote-api-types';
 import { LoadBodyReader } from '~/utils/sync/snapshot-doc/load-stream';
+import { SLICE_MS, yieldTask } from '~/utils/sync/snapshot-doc/yield-task';
 import { docFromSnapshot, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
@@ -36,17 +37,33 @@ function rawFunctions(client: RemoteClient): RawFunctions | null {
   return f as RawFunctions;
 }
 
-/** Reads a JSON response body through the streaming reader. */
+/** Characters fed to the reader at once (a local server may deliver huge chunks). */
+const FEED_CHARS = 1 << 18;
+
+/**
+ * Reads a JSON response body through the streaming reader, yielding to the
+ * event loop every `SLICE_MS` so the open stays responsive.
+ */
 async function readBody(body: ReadableStream<Uint8Array>): Promise<ReturnType<LoadBodyReader['finish']>> {
   const reader = new LoadBodyReader();
   const decoder = new TextDecoder();
   const stream = body.getReader();
+  let sliceStart = performance.now();
+  const feed = async (text: string) => {
+    for (let i = 0; i < text.length; i += FEED_CHARS) {
+      reader.push(text.length <= FEED_CHARS ? text : text.slice(i, i + FEED_CHARS));
+      if (performance.now() - sliceStart > SLICE_MS) {
+        await yieldTask();
+        sliceStart = performance.now();
+      }
+    }
+  };
   for (;;) {
     const { done, value } = await stream.read();
     if (done) break;
-    reader.push(decoder.decode(value, { stream: true }));
+    await feed(decoder.decode(value, { stream: true }));
   }
-  reader.push(decoder.decode());
+  await feed(decoder.decode());
   return reader.finish();
 }
 
