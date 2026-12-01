@@ -30,12 +30,19 @@ export class UpdateDmxCommand implements SerializableCommand {
     private oldOverrides = new Map<number, number>();
     private newOverrides = new Map<number, number>();
 
+    /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+    touchedFixtures(): Fixture[] {
+        return [this.fixture];
+    }
+
     execute() {
         this.fixture.startAddress = this.afterAddress;
         
         // Migrate any active manual overrides from the old address to the new one
         const store = useEngineStore();
-        const overrides = store.overrideMap || new Map<number, number>();
+        // A copy: the store writes its override Map in place, and the moves
+        // below must read the overrides as they were before this command.
+        const overrides = new Map<number, number>(store.overrideMap ?? []);
         this.oldOverrides.clear();
         this.newOverrides.clear();
         

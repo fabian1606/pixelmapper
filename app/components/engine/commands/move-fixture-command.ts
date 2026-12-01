@@ -46,12 +46,22 @@ export class MoveFixtureCommand implements SerializableCommand {
     return { before: this.before, after: this.after };
   }
 
+  /** Fixtures moved by the last execute / undo. */
+  private moved: Fixture[] = [];
+
+  /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+  touchedFixtures(): Fixture[] {
+    return this.moved;
+  }
+
   private applySnapshots(snapshots: FixturePositionSnapshot[]) {
     // One id index per apply (was a fixture scan per snapshot).
     const byId = createIdLookup(this.fixtures, snapshots.length);
+    this.moved = [];
     for (const snap of snapshots) {
       const f = byId(snap.id);
       if (f) {
+        this.moved.push(f);
         f.fixturePosition.x = snap.x;
         f.fixturePosition.y = snap.y;
         if (snap.z !== undefined) f.positionZ = snap.z;

@@ -38,12 +38,22 @@ export class RotateFixtureCommand implements SerializableCommand {
         return { before: this.stateBefore, after: this.stateAfter };
     }
 
+    /** Fixtures changed by the last execute / undo. */
+    private rotated: Fixture[] = [];
+
+    /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+    touchedFixtures(): Fixture[] {
+        return this.rotated;
+    }
+
     private applyState(state: FixtureRotationSnapshot[]) {
         // One id index per apply (was a fixture scan per snapshot).
         const byId = createIdLookup(this.allFixtures, state.length);
+        this.rotated = [];
         for (const snapshot of state) {
             const fixture = byId(snapshot.id);
             if (fixture) {
+                this.rotated.push(fixture);
                 fixture.rotation = snapshot.rotation;
                 if (snapshot.tiltX !== undefined) fixture.tiltX = snapshot.tiltX;
                 if (snapshot.rollZ !== undefined) fixture.rollZ = snapshot.rollZ;

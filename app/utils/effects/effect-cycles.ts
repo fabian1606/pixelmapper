@@ -29,8 +29,13 @@ function categoryTypes(category: Effect['category']): ReadonlySet<string> {
  * them — every motion/texture layer of every effect the fixture is in plus
  * the effect's representative steps (the same sections `buildEffectsBin`
  * sends per effect) — and a channel whose own steps are longer keeps them.
+ *
+ * `fixtures` may be a subset of the rig (in flat order) as long as it holds
+ * every fixture of every effect: then only its chasers are updated (the
+ * engine store passes the effect members plus the edited fixtures).
+ * `changedFixtures` collects the fixtures whose chasers changed.
  */
-export function applyEffectCycles(effects: readonly Effect[], fixtures: readonly Fixture[]): boolean {
+export function applyEffectCycles(effects: readonly Effect[], fixtures: readonly Fixture[], changedFixtures?: Set<Fixture>): boolean {
   const byId = new Map(fixtures.map(f => [f.id, f] as const));
   /** Sections of every effect each chaser belongs to. */
   const sections = new Map<ChannelChaserConfig, LayerSection[]>();
@@ -69,11 +74,13 @@ export function applyEffectCycles(effects: readonly Effect[], fixtures: readonly
         if (cfg.cycle !== undefined) {
           delete cfg.cycle;
           changed = true;
+          changedFixtures?.add(f);
         }
       }
       else if (cfg.cycle !== cycle) {
         cfg.cycle = cycle;
         changed = true;
+        changedFixtures?.add(f);
       }
     }
   }

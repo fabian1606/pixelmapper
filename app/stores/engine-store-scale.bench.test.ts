@@ -112,7 +112,13 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
         await quiesce();
         const ms = performance.now() - t;
         const packets = summary(dispatched);
-        rows.push(`| ${name} | ${ms.toFixed(1)} | ${packets} | ${applyEngine()} |`);
+        // Traced stages (utils/perf `trace`) of this op, summed by name.
+        const stages = new Map<string, number>();
+        for (const e of performance.getEntriesByType('measure')) stages.set(e.name, (stages.get(e.name) ?? 0) + e.duration);
+        performance.clearMeasures();
+        performance.clearMarks();
+        const top = [...stages].filter(([, d]) => d >= 1).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, d]) => `${n} ${d.toFixed(0)}`).join(', ');
+        rows.push(`| ${name} | ${ms.toFixed(1)} | ${packets} | ${applyEngine()} | ${top} |`);
       };
 
       const { useEngineStore } = await import('~/stores/engine-store');
@@ -127,12 +133,14 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
       await init;
       await sleep(20);
 
+      performance.clearMeasures();
+      performance.clearMarks();
       const heap0 = heapMb();
       const snapshot = serializeProject(buildScaleProject(shape, CHANNELS), [], {}, []);
       const heapSnap = heapMb();
       await measure('load project (applyProjectSnapshot)', () => store.applyProjectSnapshot(snapshot));
       const heapLoaded = heapMb();
-      rows.push(`| heap: snapshot ${heapSnap - heap0} MB, loaded store ${heapLoaded - heapSnap} MB | | | |`);
+      rows.push(`| heap: snapshot ${heapSnap - heap0} MB, loaded store ${heapLoaded - heapSnap} MB | | | | |`);
 
       const history = useHistory();
       const fixtures = store.flatFixtures as unknown as Fixture[];
@@ -188,7 +196,7 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
       await measure('undo (delete it again)', () => history.undo());
       await measure('generic flush (unknown change)', () => { triggerRef(store.sceneNodes as never); store.flushEngineOutput(); });
 
-      const report = `\n### ${shape}, ${CHANNELS} channels, ${fixtures.length} fixtures\n\n| op | main thread ms | packets | engine |\n|---|---|---|---|\n${rows.join('\n')}\n`;
+      const report = `\n### ${shape}, ${CHANNELS} channels, ${fixtures.length} fixtures\n\n| op | main thread ms | packets | engine | traced stages (ms) |\n|---|---|---|---|---|\n${rows.join('\n')}\n`;
       console.log(report);
       if (process.env.PM_SCALE_OUT) appendFileSync(process.env.PM_SCALE_OUT, report);
       engine?.free();

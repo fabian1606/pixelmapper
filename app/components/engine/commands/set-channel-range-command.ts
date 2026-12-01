@@ -58,7 +58,14 @@ export class SetChannelRangeCommand implements SerializableCommand {
         channel.defaultValue = state[which].defaultValue!;
       }
     }
-    useEngineStore().flushEngineOutput();
+    useEngineStore().flushEngineOutput(this.touchedFixtures());
+  }
+
+  /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+  touchedFixtures(): Fixture[] {
+    const out = new Set<Fixture>();
+    for (const ref of this.snapshots.keys()) out.add(ref.fixture);
+    return [...out];
   }
 
   execute() { this.apply('after'); }

@@ -76,7 +76,14 @@ export class SetChannelValuesCommand implements SerializableCommand {
     // Rebuild + dispatch the channels packet so the render worker (and any DMX
     // connector, e.g. ArtNet) picks up the new base values. Without this, a
     // static-value edit only updates the canvas, never the DMX output.
-    useEngineStore().markChannelsDirty();
+    useEngineStore().markChannelsDirty(this.touchedFixtures());
+  }
+
+  /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+  touchedFixtures(): Fixture[] {
+    const out = new Set<Fixture>();
+    for (const ref of this.snapshots.keys()) out.add(ref.fixture);
+    return [...out];
   }
 
   undo() {
@@ -87,7 +94,7 @@ export class SetChannelValuesCommand implements SerializableCommand {
       Object.assign(channel.chaserConfig, jsonRoundTrip(state.before.chaserConfig));
       channel.colorValue = state.before.colorValue;
     }
-    useEngineStore().markChannelsDirty();
+    useEngineStore().markChannelsDirty(this.touchedFixtures());
   }
 }
 
