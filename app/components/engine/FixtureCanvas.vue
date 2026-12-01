@@ -105,7 +105,9 @@ const sceneEncoder = new CanvasSceneEncoder();
 
 function syncFixtures() {
   if (!effectEngine && !local) return;
-  const payload = sceneEncoder.encode(props.fixtures, {
+  // Only the changed records while the record layout stays (drag, selection);
+  // the complete payload when it changed or a canvas is new (`invalidate`).
+  const patch = sceneEncoder.update(props.fixtures, {
     selectedIds: props.selectedIds,
     editingId: props.editingId,
     focusedHandle: props.focusedHandle,
@@ -114,6 +116,18 @@ function syncFixtures() {
     marks: props.marks,
     face: face.value,
   });
+  if (patch) {
+    // Nothing changed: both canvases already show this scene.
+    if (patch.length <= 8) return;
+    if (localCanvas) {
+      try { localCanvas.patch_scene(patch); } catch (err) {
+        console.error('rs-engine-canvas (local) patch_scene failed:', err);
+      }
+    }
+    if (!local) effectEngine?.patchCanvasScene(patch);
+    return;
+  }
+  const payload = sceneEncoder.payload();
   // The local mirror first: the worker message copies the payload anyway.
   if (localCanvas) {
     try { localCanvas.sync_scene(payload); } catch (err) {
@@ -188,6 +202,8 @@ async function initAndDraw() {
   if (!canvasEl.value || (!effectEngine && !local)) return;
 
   localCanvas = new WasmCanvas();
+  // A fresh canvas needs the complete scene.
+  sceneEncoder.invalidate();
 
   if (local) {
     if (!initLocalGl()) return;
@@ -219,6 +235,9 @@ async function initAndDraw() {
 
   syncState();    // initial dimensions before R-Tree builds
   syncFace();     // current view face (ground line)
+  // The transferred canvas got the replayed (possibly older) complete
+  // payload: send the current one.
+  sceneEncoder.invalidate();
   syncFixtures(); // initial fixture geometry + selection sync
   startRafLoop();
 }
@@ -257,6 +276,8 @@ watch(() => effectEngine?.generation.value, async () => {
     effectEngine.initCanvas(canvasEl.value.transferControlToOffscreen());
     canvasTransferred = true;
     syncState();
+    // The new worker's canvas needs the complete scene.
+    sceneEncoder.invalidate();
     syncFixtures();
   } catch (e) {
     console.error('[FixtureCanvas] re-transfer after respawn failed:', e);

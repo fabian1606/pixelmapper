@@ -56,6 +56,49 @@ describe('CanvasSceneEncoder', () => {
     expect(v1).not.toBe(v2);
   });
 
+  it('update returns only the changed records while the layout stays', () => {
+    const a = makeBarFixture('a', 0.2, 0.5);
+    const b = makeBarFixture('b', 0.6, 0.5);
+    const enc = new CanvasSceneEncoder();
+    expect(enc.update([a, b], state())).toBeNull();
+    const before = headers(enc.payload());
+    expect(headers(enc.update([a, b], state())!)).toEqual([]);
+    b.fixturePosition = { x: 0.7, y: 0.5 };
+    const patch = headers(enc.update([a, b], state())!);
+    // The complete payload follows the patch.
+    const after = headers(enc.payload());
+    expect(patch).toEqual([after[1]]);
+    expect(after[0]).toEqual(before[0]);
+    expect(patch[0]![0]).toBe(before[1]![0]);
+    // A layout change (removed fixture) needs the complete payload again.
+    expect(enc.update([b], state())).toBeNull();
+    // ... and so does every update until it was handed out.
+    expect(enc.update([b], state())).toBeNull();
+    enc.payload();
+    expect(enc.update([b], state())).not.toBeNull();
+    // A new consumer: invalidate forces a complete payload.
+    enc.invalidate();
+    expect(enc.update([b], state())).toBeNull();
+  });
+
+  it('a sync costs in proportion to the changed fixtures, not the scene', () => {
+    // 20k fixtures: a sync with one moved fixture must stay far below a full encode.
+    const fixtures = Array.from({ length: 20_000 }, (_, i) => makeBarFixture(`f${i}`, (i % 200) / 200, Math.floor(i / 200) / 100));
+    const enc = new CanvasSceneEncoder();
+    let t = performance.now();
+    enc.encode(fixtures, state());
+    const fullMs = performance.now() - t;
+    let best = Infinity;
+    for (let r = 0; r < 5; r++) {
+      fixtures[7]!.fixturePosition = { x: 0.5 + r / 100, y: 0.5 };
+      t = performance.now();
+      const patch = enc.update(fixtures, state());
+      best = Math.min(best, performance.now() - t);
+      expect(headers(patch!).length).toBe(1);
+    }
+    expect(best).toBeLessThan(Math.max(fullMs / 10, 2));
+  });
+
   const canvasPkg = enginePkgDir('rs-engine-canvas');
   it.skipIf(!existsSync(join(canvasPkg, 'rs_engine_canvas_bg.wasm')))('round-trips through the canvas build', async () => {
     const mod = await import(join(canvasPkg, 'rs_engine_canvas.js'));
@@ -77,6 +120,14 @@ describe('CanvasSceneEncoder', () => {
     expect(canvas.hit_test(2400, 1500)).toBe('b');
     // The needed DMX range covers both bars (12 channels from address 1).
     expect(Array.from(canvas.prepare_frame())).toEqual([0, 12]);
+    // A patch (only b's record) moves it like a complete payload.
+    b.fixturePosition = { x: 0.2, y: 0.8 };
+    const patch = enc.update([a, b], state());
+    expect(headers(patch!)).toHaveLength(1);
+    canvas.patch_scene(patch);
+    expect(canvas.hit_test(2400, 1500)).toBeUndefined();
+    expect(canvas.hit_test(600, 2400)).toBe('b');
+    expect(canvas.hit_test(600, 1500)).toBe('a');
     canvas.free();
   });
 });

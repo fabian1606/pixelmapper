@@ -5,11 +5,15 @@
  * binary record — small fixture-level fields as JSON, the photometry and
  * all beams (positions, channels, LUTs, emitters) as packed binary — and
  * each record is cached per fixture until one of its inputs changes, so a
- * drag re-encodes only the dragged fixtures. Every payload is complete
- * (all records, in payload order): each record carries a version that is
- * unique in the page session, the canvas decodes only records whose
- * (key, version) it has not applied yet, so a replayed or missed message
- * can never leave it with a stale fixture.
+ * drag re-encodes only the dragged fixtures. A complete payload (all
+ * records, in payload order) is sent whenever the record layout changed
+ * (fixtures added, removed or reordered) or a new consumer needs it: each
+ * record carries a version that is unique in the page session, the canvas
+ * decodes only records whose (key, version) it has not applied yet. While
+ * the layout stays (a drag, a selection change) `update` returns only the
+ * changed records in the same format, for `WasmCanvas.patch_scene`: the
+ * canvases then neither copy nor walk the whole scene per sync, and the
+ * complete payload is not even built.
  *
  * Layout (little endian):
  *   payload := 'PMC1' (u32), count (u32), { key (u32), version (u32), length (u32), record }*
@@ -50,6 +54,8 @@ let nextVersion = 1;
 
 /** Cached record of one fixture. */
 interface Entry {
+  /** The fixture the record was built from (fast path: same fixture at the same payload index). */
+  fixture: Fixture;
   /** Stable record key of the fixture object. */
   key: number;
   /** Version of `record` (new on every re-encode). */
@@ -118,6 +124,25 @@ function writeOptString(w: Writer, s: string | null | undefined): void {
   w.bytes(b.subarray(0, 0xfffe));
 }
 
+/** Writes `entries` as a payload (header + records in the given order). */
+function writePayload(entries: readonly Entry[]): Uint8Array {
+  let size = 8;
+  for (const e of entries) size += 12 + e.record.length;
+  const out = new Uint8Array(size);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, CANVAS_SCENE_MAGIC, true);
+  view.setUint32(4, entries.length, true);
+  let at = 8;
+  for (const e of entries) {
+    view.setUint32(at, e.key, true);
+    view.setUint32(at + 4, e.version, true);
+    view.setUint32(at + 8, e.record.length, true);
+    out.set(e.record, at + 12);
+    at += 12 + e.record.length;
+  }
+  return out;
+}
+
 /**
  * Builds and caches the payload of the editor canvas. One encoder per
  * canvas component; records survive between syncs.
@@ -127,65 +152,86 @@ export class CanvasSceneEncoder {
   /** Keys are only unique per encoder; versions make (key, version) unique per page. */
   private nextKey = 1;
 
-  /** Last payload and the entries it holds (patched in place while the layout stays). */
-  private out: Uint8Array | null = null;
+  /** Entries of the current scene in payload order. */
   private layout: Entry[] = [];
+  /** Complete payload of `layout` (built lazily, null = stale). */
+  private out: Uint8Array | null = null;
+  /** True once a complete payload of the current layout was handed out. */
+  private sent = false;
 
   /**
-   * Encodes the full scene (re-encoding only fixtures whose inputs changed).
-   * While no record changes its size (e.g. during a drag) the previous
-   * payload buffer is patched in place and returned again, so no new
-   * megabytes are allocated per sync; it is always complete and consistent.
-   * Callers must use (copy or post) it before the next `encode`.
+   * Forgets what was handed out: the next `update` returns null, so the
+   * complete payload is sent (a new consumer, e.g. a fresh canvas, needs it).
    */
-  encode(fixtures: readonly Fixture[], state: CanvasSceneState): Uint8Array {
-    const records: Entry[] = fixtures.map(f => this.entry(f, state));
+  invalidate(): void {
+    this.sent = false;
+  }
+
+  /**
+   * Brings the scene up to date (re-encoding only fixtures whose inputs
+   * changed). Returns the changed records as a payload of the same format
+   * for `WasmCanvas.patch_scene` while the record layout (same fixtures in
+   * the same order) is the one of the last complete payload handed out —
+   * an empty patch (count 0) when nothing changed — or null when the
+   * complete payload (`payload()`) must be sent instead.
+   */
+  update(fixtures: readonly Fixture[], state: CanvasSceneState): Uint8Array | null {
     const prev = this.layout;
-    if (this.out && records.length === prev.length
-      && records.every((e, i) => e.key === prev[i]!.key && e.record.length === prev[i]!.record.length)) {
-      const view = new DataView(this.out.buffer, this.out.byteOffset, this.out.byteLength);
-      let at = 8;
-      for (let i = 0; i < records.length; i++) {
-        const e = records[i]!;
-        if (e !== prev[i]) {
-          view.setUint32(at + 4, e.version, true);
-          this.out.set(e.record, at + 12);
-        }
-        at += 12 + e.record.length;
+    if (this.sent && fixtures.length === prev.length) {
+      // Same layout so far: compare in place (no per-sync array of all records).
+      const changed: Entry[] = [];
+      const changedAt: number[] = [];
+      let same = true;
+      for (let i = 0; i < fixtures.length; i++) {
+        const old = prev[i]!;
+        const f = fixtures[i]!;
+        const e = old.fixture === f ? this.refresh(old, f, state) : this.entry(f, state);
+        if (e.key !== old.key) { same = false; break; }
+        if (e !== old) { changed.push(e); changedAt.push(i); }
       }
-      this.layout = records;
-      return this.out;
+      if (same) {
+        for (let k = 0; k < changed.length; k++) prev[changedAt[k]!] = changed[k]!;
+        if (changed.length > 0) this.out = null;
+        return writePayload(changed);
+      }
     }
-    let size = 8;
-    for (const e of records) size += 12 + e.record.length;
-    const out = new Uint8Array(size);
-    const view = new DataView(out.buffer);
-    view.setUint32(0, CANVAS_SCENE_MAGIC, true);
-    view.setUint32(4, records.length, true);
-    let at = 8;
-    for (const e of records) {
-      view.setUint32(at, e.key, true);
-      view.setUint32(at + 4, e.version, true);
-      view.setUint32(at + 8, e.record.length, true);
-      out.set(e.record, at + 12);
-      at += 12 + e.record.length;
-    }
-    this.out = out;
-    this.layout = records;
-    return out;
+    this.layout = fixtures.map(f => this.entry(f, state));
+    this.out = null;
+    this.sent = false;
+    return null;
+  }
+
+  /** Complete payload of the current scene (all records, in payload order). */
+  payload(): Uint8Array {
+    this.out ??= writePayload(this.layout);
+    this.sent = true;
+    return this.out;
+  }
+
+  /** `update` + `payload`: the complete payload of the scene. */
+  encode(fixtures: readonly Fixture[], state: CanvasSceneState): Uint8Array {
+    this.update(fixtures, state);
+    return this.payload();
   }
 
   /** Cached entry of a fixture, rebuilt when an input changed. */
   private entry(f: Fixture, state: CanvasSceneState): Entry {
-    const deps = recordDeps(f, state);
     const cached = this.entries.get(f);
-    if (cached && cached.deps.length === deps.length && cached.deps.every((d, i) => Object.is(d, deps[i]))) {
-      return cached;
-    }
+    return cached ? this.refresh(cached, f, state) : this.build(f, state, undefined);
+  }
+
+  /** `cached` while its inputs are unchanged, else a rebuilt entry (same key). */
+  private refresh(cached: Entry, f: Fixture, state: CanvasSceneState): Entry {
+    return sameDeps(cached.deps, f, state) ? cached : this.build(f, state, cached);
+  }
+
+  /** Encodes a fixture's record into a new entry (keeping the key of `cached`). */
+  private build(f: Fixture, state: CanvasSceneState, cached: Entry | undefined): Entry {
+    const deps = recordDeps(f, state);
     const record = encodeRecord(f, state);
     // The photometry cache is created lazily while encoding: depend on the one used.
     deps[PHOTOMETRY_DEP] = f.photometryCache;
-    const entry: Entry = { key: cached?.key ?? this.nextKey++, version: nextVersion++, deps, record };
+    const entry: Entry = { fixture: f, key: cached?.key ?? this.nextKey++, version: nextVersion++, deps, record };
     this.entries.set(f, entry);
     return entry;
   }
@@ -213,6 +259,24 @@ function recordDeps(f: Fixture, s: CanvasSceneState): unknown[] {
     isCoveredBySelection(f, s.selectedIds), !!s.mutedIds?.has(f.id), !!s.highlightIds?.has(f.id),
     s.marks?.get(f.id) ?? 'none', editing, focused, s.face,
   ];
+}
+
+/**
+ * `recordDeps(f, s)` element-wise `Object.is`-equal to `deps`, without
+ * building the array (runs for every fixture on every sync).
+ */
+function sameDeps(d: unknown[], f: Fixture, s: CanvasSceneState): boolean {
+  if (!Object.is(d[0], f.name) || !Object.is(d[1], f.startAddress) || d[2] !== f.channels || d[3] !== f.beams
+    || d[4] !== f.photometryCache || d[5] !== f.definition) return false;
+  const svg = f.definition?.pixelmapper?.customSvg;
+  if (!Object.is(d[6], svg?.enabled) || !Object.is(d[7], svg?.data) || d[8] !== svg?.headToElement || d[9] !== f.kind?.compiled) return false;
+  if (!Object.is(d[10], f.fixturePosition.x) || !Object.is(d[11], f.fixturePosition.y) || !Object.is(d[12], f.positionZ)
+    || !Object.is(d[13], f.rotation) || !Object.is(d[14], f.tiltX) || !Object.is(d[15], f.rollZ)
+    || !Object.is(d[16], f.fixtureSize?.x) || !Object.is(d[17], f.fixtureSize?.y)) return false;
+  if (d[18] !== isCoveredBySelection(f, s.selectedIds) || d[19] !== !!s.mutedIds?.has(f.id) || d[20] !== !!s.highlightIds?.has(f.id)) return false;
+  const editing = s.editingId != null && f.id === s.editingId;
+  const focused = s.focusedHandle?.fixtureId === f.id ? s.focusedHandle.handleId : null;
+  return Object.is(d[21], s.marks?.get(f.id) ?? 'none') && d[22] === editing && Object.is(d[23], focused) && d[24] === s.face;
 }
 
 /** Encodes one fixture record (same fields as the former JSON payload). */

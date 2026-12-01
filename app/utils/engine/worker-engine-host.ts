@@ -92,6 +92,7 @@ export class WorkerEngineHost implements EngineHost {
     this.canvas = {
       init: offscreen => this.initCanvas(offscreen),
       post: (type, payload) => this.canvasPost(type, payload),
+      send: (type, payload) => this.worker?.postMessage({ type, ...payload }),
       capture: timeoutMs => this.captureCanvas(timeoutMs),
     };
     if (typeof window !== 'undefined') {

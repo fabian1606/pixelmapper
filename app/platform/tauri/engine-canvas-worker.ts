@@ -95,7 +95,7 @@ interface CanvasMessage {
   elapsedMs?: number;
   offscreen?: OffscreenCanvas;
   json?: string;
-  /** Scene payload of `canvas.sync_scene`. */
+  /** Scene payload of `canvas.sync_scene` / `canvas.patch_scene`. */
   payload?: Uint8Array;
   cameraX?: number; cameraY?: number; cameraScale?: number;
   viewportW?: number; viewportH?: number;
@@ -141,6 +141,12 @@ function handleMessage(e: MessageEvent): void {
       if (m.payload) {
         try { canvas.sync_scene(m.payload); }
         catch (err) { console.error('[canvas-worker] sync_scene:', err); }
+      }
+      break;
+    case 'canvas.patch_scene':
+      if (m.payload) {
+        try { canvas.patch_scene(m.payload); }
+        catch (err) { console.error('[canvas-worker] patch_scene:', err); }
       }
       break;
     case 'canvas.set_camera':

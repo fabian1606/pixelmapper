@@ -254,6 +254,15 @@ export class EffectEngine {
     this.host.canvas.post('canvas.sync_scene', { payload });
   }
 
+  /**
+   * Changed records of the editor canvas scene (`canvas-scene-encoder.ts`
+   * `update`), applied on top of the last complete payload. Not kept for
+   * respawns: a new canvas gets the complete payload from the editor.
+   */
+  public patchCanvasScene(patch: Uint8Array): void {
+    this.host.canvas.send('canvas.patch_scene', { payload: patch });
+  }
+
   public setCanvasCamera(x: number, y: number, scale: number): void {
     this.host.canvas.post('canvas.set_camera', { cameraX: x, cameraY: y, cameraScale: scale });
   }

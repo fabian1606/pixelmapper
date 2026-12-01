@@ -266,7 +266,7 @@ function handleMessage(e: MessageEvent) {
     // canvas messages
     offscreen?: OffscreenCanvas;
     json?: string;
-    /** Scene payload of `canvas.sync_scene`. */
+    /** Scene payload of `canvas.sync_scene` / `canvas.patch_scene`. */
     payload?: Uint8Array;
     cameraX?: number; cameraY?: number; cameraScale?: number;
     viewportW?: number; viewportH?: number;
@@ -390,6 +390,11 @@ function handleMessage(e: MessageEvent) {
     case 'canvas.sync_scene':
       if (canvas && m.payload) {
         try { canvas.sync_scene(m.payload); } catch (e) { console.error('[worker] sync_scene:', e); }
+      }
+      break;
+    case 'canvas.patch_scene':
+      if (canvas && m.payload) {
+        try { canvas.patch_scene(m.payload); } catch (e) { console.error('[worker] patch_scene:', e); }
       }
       break;
     case 'canvas.set_camera':

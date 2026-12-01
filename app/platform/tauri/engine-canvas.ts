@@ -61,6 +61,11 @@ export class PreviewCanvasHost implements EngineCanvasHost {
     this.worker?.postMessage({ type, ...payload });
   }
 
+  /** Sends one canvas message without keeping it (scene patches). */
+  send(type: string, payload: Record<string, unknown>): void {
+    this.worker?.postMessage({ type, ...payload });
+  }
+
   /** Captures the canvas as PNG; rejects after `timeoutMs` or without a canvas. */
   capture(timeoutMs = 3_000): Promise<Blob> {
     const worker = this.worker;
