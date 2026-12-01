@@ -184,6 +184,20 @@ const LAYOUT_CHANNEL_BYTES: usize = 32;
 /// `metersPerUnit` and `z`, ABI v1.3; v4 widened counts and indices to u32,
 /// fine 0xFFFFFFFF = none → `NO_FINE_BYTE`, ABI 11).
 pub fn parse_layout_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
+    match parse_layout(data) {
+        Some((meters_per_unit, entries)) => {
+            let n = entries.len() as i32;
+            engine.meters_per_unit = meters_per_unit;
+            engine.sync_layout(entries);
+            n
+        }
+        None => -1,
+    }
+}
+
+/// Parses a layout payload into `(metersPerUnit, fixtures)` without
+/// touching an engine (also used off the engine thread, see `LayoutJob`).
+pub fn parse_layout(data: &[u8]) -> Option<(f32, Vec<LayoutEntry>)> {
     fn parse(c: &mut Cursor) -> Option<(f32, Vec<LayoutEntry>)> {
         let meters_per_unit = c.f32()?;
         let count = c.count(12)?;
@@ -212,15 +226,7 @@ pub fn parse_layout_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         }
         Some((meters_per_unit, entries))
     }
-    match parse(&mut Cursor::new(data)) {
-        Some((meters_per_unit, entries)) => {
-            let n = entries.len() as i32;
-            engine.meters_per_unit = meters_per_unit;
-            engine.sync_layout(entries);
-            n
-        }
-        None => -1,
-    }
+    parse(&mut Cursor::new(data))
 }
 
 // ── Channels (0x15, v3) ──────────────────────────

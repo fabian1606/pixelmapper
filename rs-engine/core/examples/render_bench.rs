@@ -492,6 +492,31 @@ fn measure_edits(e: &mut EffectEngine, n: usize, frames: usize, res: &mut Result
     }
     res.put("realistic-edit relayout (dispatch)", n, timed(sync));
     res.put("realistic-edit relayout (frame)", n, timed(after));
+    // The same as a layout job (native host): engine-thread part (take +
+    // install), the build on another thread, and the first frame after it.
+    let (mut thread, mut build, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let t = Instant::now();
+        let job = e.layout_job(packet.clone(), true);
+        let taken = t.elapsed();
+        let t = Instant::now();
+        let prepared = std::thread::spawn(move || job.build()).join().unwrap().expect("layout parses");
+        build.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        assert_eq!(e.install_layout(prepared), strips as i32);
+        thread.push((taken + t.elapsed()).as_secs_f64() * 1e3);
+        let t = Instant::now();
+        e.render(time, TICK_MS);
+        after.push(t.elapsed().as_secs_f64() * 1e3);
+        time += TICK_MS;
+        for _ in 0..5 {
+            e.render(time, TICK_MS);
+            time += TICK_MS;
+        }
+    }
+    res.put("realistic-edit relayout job (engine thread)", n, timed(thread));
+    res.put("realistic-edit relayout job (build, other thread)", n, timed(build));
+    res.put("realistic-edit relayout job (frame)", n, timed(after));
 }
 
 // ── Extra scenarios ──────────────────────────────

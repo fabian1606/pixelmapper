@@ -153,6 +153,17 @@ where
     (a(), b())
 }
 
+/// Drops `value` (e.g. replaced engine tables of tens of MB) on a pool
+/// thread on native builds, inline on wasm32.
+pub fn drop_in_background<T: Send + 'static>(value: T) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if threads() > 1 {
+        rayon::spawn(move || drop(value));
+        return;
+    }
+    drop(value);
+}
+
 /// Inputs with at least this many elements are freed off the calling thread.
 #[cfg(not(target_arch = "wasm32"))]
 const BACKGROUND_DROP_MIN: usize = 16_384;

@@ -35,6 +35,9 @@ pub mod layout;
 mod modifiers;
 #[path = "par.rs"]
 pub mod par;
+#[path = "layout_job.rs"]
+mod layout_job;
+pub use layout_job::{LayoutJob, PreparedLayout};
 
 use crate::beat_clock::BeatClock;
 use chasers::Chasers;
@@ -42,7 +45,7 @@ use crate::speed_layer::SpeedLayer;
 use crate::distribution::Distribution;
 use crate::effects::{render_effects, EffectDef, EffectsCache, EffectsFrame};
 use crate::intensity::IntensityClasses;
-use layout::{build_heads, LayoutIndex};
+use layout::LayoutIndex;
 use modifiers::{read_pair, read_rgb, LayoutRefs, SampleCache};
 use crate::output_layers::OutputLayers;
 use par::Scatter;
@@ -285,6 +288,9 @@ pub struct EffectEngine {
     layout: LayoutIndex,
     /// Bumped on every layout sync (invalidates plans and sample caches).
     layout_rev: u64,
+    /// Bumped whenever chaser slots may change (channel and layout syncs);
+    /// a layout job taken before such a change recomputes its slot map.
+    slot_rev: u64,
     /// Effect plans and scratch of the effects stage.
     effects_cache: EffectsCache,
     /// Samples with their static fields per modifier instance key.
@@ -346,6 +352,7 @@ impl EffectEngine {
             chasers: Chasers::default(),
             layout: LayoutIndex::default(),
             layout_rev: 0,
+            slot_rev: 0,
             effects_cache: EffectsCache::default(),
             sample_caches: HashMap::new(),
             out: Vec::new(),
@@ -445,84 +452,7 @@ impl EffectEngine {
 
     // ── Sync ─────────────────────────────────────
 
-    /// Rebuilds targets and heads from the layout (preserves chaser configs:
-    /// a new target gets the config of the last old target on its DMX slot).
-    pub fn sync_layout(&mut self, entries: Vec<LayoutEntry>) {
-        // Chaser slot of the last old target with a config per DMX slot.
-        let mut old = vec![(chasers::NONE, 0u32); self.dmx_buffer.len()];
-        for (i, t) in self.targets.iter().enumerate() {
-            let slot = self.chasers.slot(i);
-            if slot.0 != chasers::NONE {
-                if let Some(o) = old.get_mut(t.dmx_index) {
-                    *o = slot;
-                }
-            }
-        }
-        self.targets.clear();
-        self.targets.reserve(entries.iter().map(|f| f.channels.len()).sum());
-        let mut max_dmx = 0;
-        self.fixture_hashes.clear();
-        self.fixture_ranges.clear();
-        for fixture in &entries {
-            if self.fixture_hashes.len() <= fixture.group_index {
-                self.fixture_hashes.resize(fixture.group_index + 1, 0);
-            }
-            self.fixture_hashes[fixture.group_index] = fixture.id_hash;
-            // Target range of the fixture (layout deltas address it).
-            layout::FixtureRange::record(&mut self.fixture_ranges, fixture.group_index, self.targets.len(), fixture.channels.len());
-            for ch in &fixture.channels {
-                max_dmx = max_dmx.max(ch.dmx_index);
-                self.targets.push(RenderTarget {
-                    dmx_index: ch.dmx_index,
-                    channel_type_id: ch.channel_type_id,
-                    group_index: fixture.group_index,
-                    head_index: ch.head_index as usize,
-                    world_x: ch.world_x,
-                    world_y: ch.world_y,
-                    world_z: ch.world_z,
-                    resolution: ch.resolution,
-                    fine_offsets: ch.fine_offsets,
-                    range_min: ch.range_min,
-                    range_max: ch.range_max,
-                });
-            }
-        }
-        // The packet's per-fixture channel lists are freed off this thread.
-        par::drop_later(entries);
-        let size = (((max_dmx + 1) + 511) / 512 * 512).max(512);
-        // Independent derived tables, built side by side on native.
-        let parallel = self.parallel;
-        let targets = &self.targets;
-        let ((heads, room), (layout, slots)) = par::join(
-            parallel,
-            || (build_heads(targets), Room::from_points(targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit)),
-            || {
-                let slots: (Vec<u32>, Vec<u32>) = targets.iter().map(|t| old.get(t.dmx_index).copied().unwrap_or((chasers::NONE, 0))).unzip();
-                (LayoutIndex::build(targets, size), slots)
-            },
-        );
-        self.heads = heads;
-        self.room = room;
-        self.layout = layout;
-        self.chasers.set_slots(slots.0, slots.1);
-        // Projections depend on the positions: rebuilt on the next frame.
-        self.views.clear();
-        // Head count per fixture for scalar samples.
-        let mut counts = vec![1usize; self.fixture_hashes.len()];
-        for h in &self.heads {
-            if let Some(c) = counts.get_mut(h.group) { *c = h.head_count; }
-        }
-        self.target_head = self.targets.iter().map(|t| counts.get(t.group_index).copied().unwrap_or(1)).collect();
-        if self.dmx_buffer.len() != size {
-            self.dmx_buffer.resize(size, 0);
-            self.base_buffer.resize(size, 0.0);
-            self.render_buffer.resize(size, 0.0);
-        }
-        // Effect plans and modifier samples refer to targets and heads.
-        self.layout_rev += 1;
-        self.sample_caches.clear();
-        self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
-    }
+    // `sync_layout`, `layout_job`, `install_layout`: layout_job.rs.
 
     /// Moves existing fixtures (layout delta 0x1C): writes the new positions
     /// of their targets and updates what depends on positions (heads, room,
@@ -643,6 +573,7 @@ impl EffectEngine {
         // Entries own their index and value lists: freed off this thread.
         par::drop_later(entries);
         self.chasers.maybe_compact();
+        self.slot_rev += 1;
     }
 
     /// Replaces the modifier list. Prepares new or changed instances and

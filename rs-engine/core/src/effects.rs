@@ -160,6 +160,8 @@ struct EffectPlan {
     targets: Vec<u32>,
     /// Per scaled target: its index in `clusters`.
     target_slot: Vec<u32>,
+    /// Scaled targets of plan cluster `k`: `targets[cluster_start[k]..cluster_start[k + 1]]`.
+    cluster_start: Vec<u32>,
     /// Static per-cluster data of each segment / texture (by index in the
     /// effect; built on first use, see effect_cache.rs).
     segments: Vec<Option<SegmentCache>>,
@@ -185,11 +187,13 @@ impl EffectPlan {
             let c = layout.cluster_of[i];
             if c != last_cluster {
                 plan.clusters.push(c);
+                plan.cluster_start.push(plan.targets.len() as u32);
                 last_cluster = c;
             }
             plan.targets.push(i as u32);
             plan.target_slot.push(plan.clusters.len() as u32 - 1);
         }
+        plan.cluster_start.push(plan.targets.len() as u32);
         plan
     }
 }
@@ -202,6 +206,25 @@ pub struct EffectsCache {
 }
 
 impl EffectsCache {
+    /// Plans with every segment / texture cache of `effects` on layout
+    /// `layout_rev` (`frame`: the new layout), built ahead of its first
+    /// frame by the same functions `render_effects` uses.
+    pub fn warm(effects: &[EffectDef], frame: &EffectsFrame, layout_rev: u64, seed_of: fn(u32, usize, u32) -> u32) -> Self {
+        let plans = effects
+            .iter()
+            .map(|effect| {
+                let mut plan = EffectPlan::build(effect, frame.targets, frame.layout, layout_rev);
+                let refs = ClusterRefs { ids: &plan.clusters, clusters: &frame.layout.clusters, targets: frame.targets, views: frame.views, fixture_hashes: frame.fixture_hashes, parallel: frame.parallel };
+                let segments = effect.segments.iter().map(|s| Some(SegmentCache::build(s, &refs))).collect();
+                let textures = effect.textures.iter().map(|t| Some(TextureCache::build(t, &refs, seed_of))).collect();
+                plan.segments = segments;
+                plan.textures = textures;
+                plan
+            })
+            .collect();
+        EffectsCache { plans, factors: Vec::new() }
+    }
+
     /// Layout delta without a changed cluster split: refreshes the segment
     /// and texture caches of the moved clusters (`clusters`: global cluster
     /// id ranges) in every plan of layout `layout_rev`, instead of dropping
@@ -367,8 +390,7 @@ pub fn render_effects(
         let plan = &cache.plans[e];
         let ef = EffectFrame { effect, motion_p, active: &active, time_mode: effect.texture.speed.mode == SpeedMode::Time, faces: effect.faces() };
 
-        // Phase A: one factor per cluster.
-        cache.factors.clear();
+        // Phase A: one factor per cluster (every entry is written below).
         cache.factors.resize(plan.clusters.len(), 0.0);
         let clusters = &frame.layout.clusters;
         if serial {
@@ -403,6 +425,28 @@ pub fn render_effects(
                 texs.push((a, tex_frames[j].take().expect("texture cache")));
             }
             let fc = CachedFrame { effect, eased: &eased, segs: &segs, texs: &texs, beat_time: frame.beat_time, time_ms: frame.time_ms, time_mode: ef.time_mode };
+            let layout = frame.layout;
+            if !parallel || layout.coarse_disjoint {
+                // Phases A and B in one pass: each cluster's factor scales its
+                // targets right away. Factors never read the buffer, and the
+                // targets are scaled in target order (one chunk) or touch
+                // pairwise distinct slots (`coarse_disjoint`), so the result
+                // equals the two separate passes.
+                let (targets, starts) = (&plan.targets, &plan.cluster_start);
+                let out = Scatter::new(&mut *buf);
+                par::for_chunks(starts.len() - 1, parallel, 1024, |range| {
+                    for k in range {
+                        // SAFETY: chunks cover disjoint clusters.
+                        let factor = unsafe { fc.factor(k) };
+                        for &i in &targets[starts[k] as usize..starts[k + 1] as usize] {
+                            let i = i as usize;
+                            // SAFETY: one chunk, or `coarse_disjoint` slots.
+                            unsafe { scale_scatter(&out, layout.dmx[i] as usize, layout.fine[i], factor) };
+                        }
+                    }
+                });
+                continue;
+            }
             par::for_slices(&mut cache.factors, parallel, 1024, |start, out| {
                 for (j, f) in out.iter_mut().enumerate() {
                     // SAFETY: chunks cover disjoint clusters.
