@@ -167,8 +167,9 @@ function handleValueChange(newVal: number) {
   emit('change', clamped);
 
   // Live-dispatch to the render worker so DMX connectors (e.g. ArtNet) update
-  // during the drag, not only on release.
-  engineStore.markChannelsDirty();
+  // during the drag, not only on release. Hint: only these fixtures changed
+  // (the before-change sync stays within them).
+  engineStore.markChannelsDirty(props.fixtures);
 
   // If this was a single click, the change is fully complete. Commit history.
   if (isSingleClick && singleClickSnapshots) {

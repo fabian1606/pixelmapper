@@ -190,8 +190,9 @@ function apply(color: RgbColor) {
       writeStep(fd.wheelCh, best.value);
     }
   }
-  // Live-dispatch so DMX connectors follow during a drag.
-  engineStore.markChannelsDirty();
+  // Live-dispatch so DMX connectors follow during a drag; only these fixtures
+  // changed (the before-change sync stays within the same set).
+  engineStore.markChannelsDirty(colorFixtures.value.map(fd => fd.fixture));
 
   if (single) onScrubEnd();
 }

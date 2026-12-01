@@ -278,10 +278,13 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
     }
 
     const dragged: Array<{ id: string | number; x: number; y: number; z: number }> = [];
+    // Moved fixtures: the store syncs only these (sync hint).
+    const moved: Fixture[] = [];
     const byId = fixturesById();
     for (const snap of dragPositionsBefore) {
       const f = byId.get(snap.id);
       if (!f) continue;
+      moved.push(f);
       // World meters → normalized stage fractions (x→X, y→Z, height→Y).
       f.fixturePosition.x = snap.x + applied[0]! / STAGE_SIZE_METERS;
       f.fixturePosition.y = snap.y + applied[2]! / STAGE_SIZE_METERS;
@@ -291,14 +294,18 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
     if (dragged.length > 0) liveBus.dispatch('fixture.drag', { fixtures: dragged });
     // Busts the layout fingerprint → layoutRevision bump → our rebuild watch
     // updates the 3D meshes; the 2D view stays live in parallel.
-    engineStore.triggerCanvasSync();
+    engineStore.triggerCanvasSync(moved);
     return applied;
   }
+  // Rotated fixtures (sync hint); stays undefined (= unknown) outside a rotation.
+  let rotated: Fixture[] | undefined;
   if (mode === 'rotate' && dragRotationsBefore) {
+    rotated = [];
     const byId = fixturesById();
     for (const snap of dragRotationsBefore) {
       const f = byId.get(snap.id);
       if (!f) continue;
+      rotated.push(f);
       const target = dragRotationTargets?.get(f.id);
       if (target) applyRotationDelta(f, target, delta.rotationDeg);
       else f.rotation = wrapDeg(snap.rotation + delta.rotationDeg);
@@ -308,7 +315,7 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
   }
   // Busts the layout fingerprint → layoutRevision bump → our rebuild watch
   // updates the 3D meshes; the 2D view stays live in parallel.
-  engineStore.triggerCanvasSync();
+  engineStore.triggerCanvasSync(rotated);
 }
 
 function handleDragEnd(mode: GizmoMode) {

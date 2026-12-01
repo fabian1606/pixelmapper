@@ -140,16 +140,19 @@ function handleLiveChange(axis: PositionAxis, value: number) {
     };
     // One id lookup per scrub frame (was a fixture scan per snapshot).
     const byId = createIdLookup(props.allFixtures, dragRotationSnapshotsBefore.length);
+    // Rotated fixtures: the store syncs only these (sync hint).
+    const rotated: Fixture[] = [];
     for (const snap of dragRotationSnapshotsBefore) {
       const fixture = byId(snap.id);
       if (!fixture) continue;
+      rotated.push(fixture);
       const target = dragRotationTargets?.get(snap.id);
       if (axis === 'r' && target) applyRotationDelta(fixture, target, delta);
       else if (axis === 'r') fixture.rotation = wrap(snap.rotation + delta);
       else if (axis === 'tx') fixture.tiltX = wrap((snap.tiltX ?? 0) + delta);
       else fixture.rollZ = wrap((snap.rollZ ?? 0) + delta);
     }
-    engineStore.triggerCanvasSync();
+    engineStore.triggerCanvasSync(rotated);
     return;
   }
 
@@ -172,9 +175,12 @@ function handleLiveChange(axis: PositionAxis, value: number) {
 
   // Infinite canvas — no clamping on x/y. Height stays at or above the floor.
   const byId = createIdLookup(props.allFixtures, dragSnapshotsBefore.length);
+  // Moved fixtures: the store syncs only these (sync hint).
+  const moved: Fixture[] = [];
   for (const snap of dragSnapshotsBefore) {
     const fixture = byId(snap.id);
     if (!fixture) continue;
+    moved.push(fixture);
     if (axis === 'x') {
       fixture.fixturePosition.x = snap.x + delta;
     } else if (axis === 'y') {
@@ -184,7 +190,7 @@ function handleLiveChange(axis: PositionAxis, value: number) {
     }
   }
 
-  engineStore.triggerCanvasSync();
+  engineStore.triggerCanvasSync(moved);
 }
 
 function handlePositionChange(axis: PositionAxis, _value: number) {

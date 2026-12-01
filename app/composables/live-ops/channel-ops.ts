@@ -24,6 +24,8 @@ registerLiveOp<ChannelUpdatePayload>('channel.update', {
   apply: ({ channels }, _userId, ctx) => {
     // One id index per frame (was a fixture scan per channel entry).
     const byId = createIdLookup(ctx.engineStore.flatFixtures as Fixture[], channels.length);
+    // Updated fixtures: the store syncs only these (sync hint).
+    const updated = new Set<Fixture>();
     for (const entry of channels) {
       const fixture = byId(entry.fixtureId);
       if (!fixture) continue;
@@ -31,7 +33,8 @@ registerLiveOp<ChannelUpdatePayload>('channel.update', {
       if (!channel) continue;
       channel.chaserConfig.stepValues = [...entry.stepValues];
       channel.colorValue = entry.colorValue;
+      updated.add(fixture);
     }
-    ctx.engineStore.triggerCanvasSync();
+    ctx.engineStore.triggerCanvasSync(updated);
   },
 });

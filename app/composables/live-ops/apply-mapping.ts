@@ -155,13 +155,13 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
           }
         }
       }
-      engineStore.triggerCanvasSync?.();
+      engineStore.triggerCanvasSync?.(fixtures); // only the group's fixtures changed (sync hint)
     } else if (mapping.fixtureId != null && mapping.channelOffset != null) {
       const fixture = engineStore.flatFixtures.find((f: any) => f.id === mapping.fixtureId);
       const ch = fixture?.channels[mapping.channelOffset];
       if (ch) {
         ch.chaserConfig.stepValues = [dmxValue];
-        engineStore.triggerCanvasSync?.();
+        engineStore.triggerCanvasSync?.([fixture!]); // only this fixture changed (sync hint)
       }
     }
   } else if (mapping.type === 'dimmer-group') {
@@ -200,14 +200,17 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
     if (position) {
       // One id index per recall (was a fixture scan per snapshot channel).
       const byId = createIdLookup(engineStore.flatFixtures as Fixture[], position.snapshot.length);
+      // Recalled fixtures: the store syncs only these (sync hint).
+      const recalled = new Set<Fixture>();
       for (const snap of position.snapshot) {
         const fixture = byId(snap.fixtureId);
         const ch = fixture?.channels[snap.channelOffset];
         if (ch) {
           ch.chaserConfig.stepValues = [snap.value];
+          recalled.add(fixture!);
         }
       }
-      engineStore.triggerCanvasSync?.();
+      engineStore.triggerCanvasSync?.(recalled);
     }
   } else if (mapping.type === 'global-function' && mapping.globalFunction) {
     if (active) {

@@ -102,7 +102,8 @@ function apply(p: Vec2) {
     writeStep(t.panCh!, p.x * 255);
     writeStep(t.tiltCh!, p.y * 255);
   }
-  engineStore.markChannelsDirty();
+  // Hint: only the targets changed (the before-change sync stays within them).
+  engineStore.markChannelsDirty(targets.value.map(t => t.fixture));
   if (single) onScrubEnd();
 }
 </script>

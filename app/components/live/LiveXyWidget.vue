@@ -55,7 +55,7 @@ function applyValues(p: Vec2) {
   const chY = fixture.channels[mapping.channelOffset + 1];
   if (chX) chX.chaserConfig.stepValues = [Math.round(p.x * 255)];
   if (chY) chY.chaserConfig.stepValues = [Math.round(p.y * 255)];
-  engineStore.markChannelsDirty();
+  engineStore.markChannelsDirty([fixture]); // only this fixture changed (sync hint)
 }
 
 /** Input moved: apply locally and broadcast. */

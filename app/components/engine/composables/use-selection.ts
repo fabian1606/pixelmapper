@@ -463,15 +463,20 @@ export function useSelection(
       // The snapped canvas delta becomes a world delta of the drag's face
       // (front: x and height, y unchanged; top: x and y as before).
       const d = dragWorldDelta(iv.face, snappedDx, snappedDy, w, h, iv.minStartZ);
+      // Moved fixtures: the store syncs only these (sync hint).
+      const moved: Fixture[] = [];
       for (const f of getFixtures()) {
         const start = iv.startOrigins.get(f.id);
-        if (start) applyDragDelta(f, iv.face, start, d);
+        if (start) {
+          applyDragDelta(f, iv.face, start, d);
+          moved.push(f);
+        }
       }
       // Fixture position fields are plain (non-reactive), mutated directly above
       // for drag performance — bump layoutRevision so the position panel (and
       // any other layoutRevision-gated UI) stays live during the drag, exactly
       // like the 3D gizmo's handleDragMove does via the same call.
-      engineStore.triggerCanvasSync();
+      engineStore.triggerCanvasSync(moved);
     } else if (iv.type === 'rotate') {
       const startAngle = Math.atan2(iv.startWorld.y - iv.centerWorld.y, iv.startWorld.x - iv.centerWorld.x);
       const currAngle  = Math.atan2(world.y - iv.centerWorld.y, world.x - iv.centerWorld.x);
@@ -479,11 +484,16 @@ export function useSelection(
       const byId = new Map(getFixtures().map(f => [f.id, f]));
       // Always from the drag-start angles (no drift); in a non-top face the
       // screen rotation turns about the axis pointing at the camera.
+      // Rotated fixtures: the store syncs only these (sync hint).
+      const rotated: Fixture[] = [];
       for (const t of iv.targets) {
         const f = byId.get(t.id);
-        if (f) applyFaceRotation(f, t, iv.face, deltaDeg, event.shiftKey);
+        if (f) {
+          applyFaceRotation(f, t, iv.face, deltaDeg, event.shiftKey);
+          rotated.push(f);
+        }
       }
-      engineStore.triggerCanvasSync();
+      engineStore.triggerCanvasSync(rotated);
     } else if (iv.type === 'kind-handle') {
       const f = getFixtures().find(fx => fx.id === iv.fixtureId);
       const kind = f?.kind ? getKind(f.kind.id) : undefined;
@@ -497,7 +507,8 @@ export function useSelection(
       catch (err) {
         console.error(`[kinds] ${f.kind.id} onHandleMove failed:`, err);
       }
-      engineStore.triggerCanvasSync();
+      // Only the handle's fixture was rebuilt (sync hint).
+      engineStore.triggerCanvasSync([f]);
     }
   }
 

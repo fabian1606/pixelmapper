@@ -281,6 +281,6 @@ export function useActiveEffectSync(): void {
         if (inCategory(cat, c.type, c.role) && index < c.chaserConfig.stepsCount) c.chaserConfig.activeEditStep = index;
       }
     }
-    useEngineStore().markChannelsDirty();
+    useEngineStore().markChannelsDirty(active.fixtures.value); // only the panel's fixtures changed (sync hint)
   });
 }
