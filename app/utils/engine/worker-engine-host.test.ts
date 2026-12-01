@@ -1,7 +1,8 @@
 /**
  * Web engine host (ADR 0005 D4, P3): previews acknowledged after their
  * consumers ran, sink events and heartbeats, sinks forwarded to the worker
- * and replayed after a respawn, sink-socket relays closed on a respawn.
+ * and replayed after a respawn, sink-socket relays closed on a respawn,
+ * packets replayed as full packets + delta log (ABI 12).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OutputSinkSpec } from '@pixelmapper/extension-api';
@@ -97,6 +98,40 @@ describe('WorkerEngineHost output paths', () => {
     expect(workers[1]!.sent('sinks')).toEqual([{ type: 'sinks', sinks: [{ connectorId: 'c1', spec: SPEC }] }]);
     expect(workers[1]!.sent('plugins-suspend')).toEqual([{ type: 'plugins-suspend', hashes: ['generated'] }]);
     expect(respawned).toEqual([['generated']]);
+  });
+
+  it('replays full packets in first-dispatch order, then the deltas in arrival order (ABI 12)', async () => {
+    const host = await createHost();
+    const p = (b: number) => new Uint8Array([b]);
+    host.dispatch(0x14, p(1)); // layout
+    host.dispatch(0x15, p(2)); // channels
+    host.dispatch(0x1b, p(3)); // channel delta
+    host.dispatch(0x1c, p(4)); // layout delta
+    host.dispatch(0x18, p(5)); // intensity map
+    host.dispatch(0x1d, p(6)); // factors
+    host.dispatch(0x1b, p(7)); // second channel delta (never coalesced)
+    host.dispatch(0x1d, p(8)); // factors again (full: replaces 6 in place)
+    // Every delta reaches the live worker.
+    expect(workers[0]!.sent('dispatch').map(m => m.packetType)).toEqual([0x14, 0x15, 0x1b, 0x1c, 0x18, 0x1d, 0x1b, 0x1d]);
+
+    /** (type, first byte) of every replayed dispatch. */
+    const replayed = (w: FakeWorker) => w.sent('dispatch').map(m => [m.packetType, new Uint8Array(m.data as ArrayBuffer)[0]]);
+    host.respawn();
+    expect(replayed(workers[1]!)).toEqual([[0x14, 1], [0x15, 2], [0x18, 5], [0x1d, 8], [0x1b, 3], [0x1c, 4], [0x1b, 7]]);
+
+    // A full layout drops the layout deltas, a full channels packet the channel deltas.
+    host.dispatch(0x14, p(9));
+    host.respawn();
+    expect(replayed(workers[2]!)).toEqual([[0x14, 9], [0x15, 2], [0x18, 5], [0x1d, 8], [0x1b, 3], [0x1b, 7]]);
+    host.dispatch(0x1c, p(10));
+    host.dispatch(0x15, p(11));
+    host.respawn();
+    expect(replayed(workers[3]!)).toEqual([[0x14, 9], [0x15, 11], [0x18, 5], [0x1d, 8], [0x1c, 10]]);
+
+    // Reset forgets everything.
+    host.reset();
+    host.respawn();
+    expect(replayed(workers[4]!)).toEqual([]);
   });
 
   it('reports failures as engine.failed events, the first fatal one only', async () => {

@@ -18,6 +18,7 @@ import { ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
 import type {
   EngineCanvasHost, EngineEvent, EngineHost, EnginePreview, FrameClock, PluginEvent, SinkAssignment,
 } from './engine-host';
+import { PacketReplay } from './packet-replay';
 import { SinkSocketRelays } from './sink-socket-relay';
 import { workerSupportsSink } from './sinks/support';
 
@@ -66,7 +67,8 @@ export class WorkerEngineHost implements EngineHost {
   private readonly events = new Listeners<EngineEvent>();
 
   // Replay state for respawns.
-  private packets = new Map<number, Uint8Array>();
+  /** Full packets + delta log (ABI 12 replay rule, packet-replay.ts). */
+  private packets = new PacketReplay();
   private modifiersReplay: { packet: Uint8Array; plugins: string[] } | null = null;
   private plugins = new Map<string, Uint8Array>();
   private suspended: string[] = [];
@@ -205,7 +207,7 @@ export class WorkerEngineHost implements EngineHost {
     w.postMessage({ type: 'speed', speed: this.speed });
     w.postMessage({ type: 'plugins-suspend', hashes: this.suspended });
     for (const [hash, wasm] of this.plugins) this.postPlugin(hash, wasm);
-    for (const [packetType, data] of this.packets) this.postPacket(packetType, data);
+    for (const { packetType, payload } of this.packets.entries()) this.postPacket(packetType, payload);
     if (this.modifiersReplay) this.postModifiers(this.modifiersReplay.packet, this.modifiersReplay.plugins);
     if (this.signatureRequest) w.postMessage({ type: 'signatures-request', requests: this.signatureRequest.requests.slice(), generation: this.signatureRequest.generation });
     w.postMessage({ type: 'sinks', sinks: this.sinks });
@@ -227,7 +229,7 @@ export class WorkerEngineHost implements EngineHost {
    */
   dispatch(packetType: number, payload: Uint8Array): void {
     if (!this.worker) return;
-    this.packets.set(packetType, payload);
+    this.packets.record(packetType, payload);
     this.postPacket(packetType, payload);
   }
 

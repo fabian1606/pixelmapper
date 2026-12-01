@@ -168,6 +168,25 @@ describe('TauriEngineHost', () => {
     ]);
   });
 
+  it('never coalesces delta packets (0x1B, 0x1C)', async () => {
+    const { host } = createHost();
+    await host.ready;
+    await flush();
+    invoke.mockClear();
+    let release!: () => void;
+    invoke.mockImplementationOnce(() => new Promise<void>((r) => { release = r; }));
+    host.dispatch(0x19, new Uint8Array([0])); // in flight
+    host.dispatch(0x1c, new Uint8Array([1]));
+    host.dispatch(0x1c, new Uint8Array([2]));
+    host.dispatch(0x1b, new Uint8Array([3]));
+    host.dispatch(0x1b, new Uint8Array([4]));
+    host.dispatch(0x1d, new Uint8Array([5])); // factors: a full replacement
+    host.dispatch(0x1d, new Uint8Array([6]));
+    release();
+    await flush();
+    expect(invoke.mock.calls.map(c => [...(c[1] as Uint8Array)])).toEqual([[0], [1], [2], [3], [4], [6]]);
+  });
+
   it('copies payloads when queued', async () => {
     const { host } = createHost();
     const packet = new Uint8Array([1, 2]);

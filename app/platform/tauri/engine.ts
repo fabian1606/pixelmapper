@@ -34,6 +34,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { OutputSinkSpec } from '@pixelmapper/extension-api';
 import { ENGINE_ABI_VERSION, type EngineFailure } from '../../utils/engine/engine-abi';
+import { isDeltaPacket } from '../../utils/engine/packet-replay';
 import type {
   EngineCanvasHost, EngineEvent, EngineHost, EnginePreview, SinkAssignment,
 } from '../../utils/engine/engine-host';
@@ -273,7 +274,8 @@ export class TauriEngineHost implements EngineHost {
   // ── Packets ───────────────────────────────────
 
   dispatch(packetType: number, payload: Uint8Array): void {
-    this.raw('engine_dispatch', payload, { 'x-packet-type': String(packetType) }, `packet:${packetType}`);
+    // Deltas (0x1B, 0x1C) change part of the state: never replaced in the queue.
+    this.raw('engine_dispatch', payload, { 'x-packet-type': String(packetType) }, isDeltaPacket(packetType) ? null : `packet:${packetType}`);
   }
 
   syncModifiers(packet: Uint8Array, plugins: string[]): void {

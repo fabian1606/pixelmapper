@@ -11,7 +11,8 @@
  * State commands carry a key (packet type, modifiers, tempo, sinks, …): a
  * command queued directly behind one with the same key replaces it — the
  * same rule as the engine thread's own coalescing (`command.rs`), so order
- * across different kinds never changes.
+ * across different kinds never changes. Delta packets (0x1B, 0x1C) carry no
+ * key: each changes only part of the state, so none may be dropped.
  */
 
 /** One queued command. */
