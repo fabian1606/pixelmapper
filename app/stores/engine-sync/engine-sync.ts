@@ -323,9 +323,9 @@ export class EngineSync {
   /** Full layout packet of `fixtures`. */
   private emitFullLayout(fixtures: readonly Fixture[]): void {
     const packet = trace('packet.layout', () => buildLayoutBinCached(fixtures, {
-      get: f => this.shadow.get(f)?.layout,
-      set: (f, record) => {
-        const rec = this.shadow.get(f);
+      get: i => this.shadow.atIndex(i)?.layout,
+      set: (i, record) => {
+        const rec = this.shadow.atIndex(i);
         if (rec) rec.layout = record;
       },
     }));
@@ -411,6 +411,16 @@ export class EngineSync {
       for (const id of e.fixtureIds) for (const f of this.deps.withId(String(id))) out.add(f);
     }
     return out;
+  }
+
+  /**
+   * Fixtures whose chasers may carry a cycle the next flush has not
+   * re-derived yet (changes hinted or found by a channel sync since the
+   * last full sync); null = unknown (every fixture).
+   */
+  unsettledFixtures(): Fixture[] | null {
+    if (this.chaserAll || this.layoutAll) return null;
+    return [...new Set([...this.chaserPending, ...this.layoutPending, ...this.carried.keys()])];
   }
 
   /** `set` in flat list order of the current fixture list. */

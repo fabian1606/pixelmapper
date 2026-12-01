@@ -263,8 +263,9 @@ function writeLayoutFixture(w: BufWriter, f: Fixture, groupIndex: number): void 
  * of re-encoding 1M channels.
  */
 export interface LayoutFragments {
-  get(f: Fixture): Uint8Array | undefined;
-  set(f: Fixture, record: Uint8Array): void;
+  /** Cached record of the fixture at flat index `i`. */
+  get(i: number): Uint8Array | undefined;
+  set(i: number, record: Uint8Array): void;
 }
 
 /**
@@ -274,14 +275,14 @@ export interface LayoutFragments {
  */
 export function buildLayoutBinCached(fixtures: readonly Fixture[], fragments: LayoutFragments): Uint8Array {
   const missing: number[] = [];
-  for (let i = 0; i < fixtures.length; i++) if (!fragments.get(fixtures[i]!)) missing.push(i);
+  for (let i = 0; i < fixtures.length; i++) if (!fragments.get(i)) missing.push(i);
   if (missing.length === fixtures.length) {
     // Nothing cached: one plain build, its records become the cache.
     const packet = buildLayoutBin(fixtures);
     let o = ENGINE_FRAME_HEADER + 8;
-    for (const f of fixtures) {
-      const len = LAYOUT_FIXTURE_BYTES + f.channels.length * LAYOUT_CHANNEL_BYTES;
-      fragments.set(f, packet.subarray(o, o + len));
+    for (let i = 0; i < fixtures.length; i++) {
+      const len = LAYOUT_FIXTURE_BYTES + fixtures[i]!.channels.length * LAYOUT_CHANNEL_BYTES;
+      fragments.set(i, packet.subarray(o, o + len));
       o += len;
     }
     return packet;
@@ -296,12 +297,12 @@ export function buildLayoutBinCached(fixtures: readonly Fixture[], fragments: La
     for (const i of missing) {
       const f = fixtures[i]!;
       const len = LAYOUT_FIXTURE_BYTES + f.channels.length * LAYOUT_CHANNEL_BYTES;
-      fragments.set(f, encoded.subarray(o, o + len));
+      fragments.set(i, encoded.subarray(o, o + len));
       o += len;
     }
   }
   let size = 8;
-  for (const f of fixtures) size += fragments.get(f)!.length;
+  for (let i = 0; i < fixtures.length; i++) size += fragments.get(i)!.length;
   const out = new Uint8Array(ENGINE_FRAME_HEADER + size);
   const dv = new DataView(out.buffer);
   dv.setUint8(0, TYPE_LAYOUT_BIN);
@@ -310,7 +311,7 @@ export function buildLayoutBinCached(fixtures: readonly Fixture[], fragments: La
   dv.setUint32(ENGINE_FRAME_HEADER + 4, fixtures.length, true);
   let o = ENGINE_FRAME_HEADER + 8;
   for (let i = 0; i < fixtures.length; i++) {
-    const record = fragments.get(fixtures[i]!)!;
+    const record = fragments.get(i)!;
     out.set(record, o);
     dv.setUint32(o, i, true);
     o += record.length;

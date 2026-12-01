@@ -110,6 +110,8 @@ export class ModelShadow {
   /** Bumped whenever the list structure changes. */
   listVersion = 0;
   private recs = new Map<Fixture, FixtureRec>();
+  /** Shadows in flat list order (`byIndex[rec.index] === rec`). */
+  private byIndex: FixtureRec[] = [];
   private generation = 0;
 
   // Channel arenas (slot = rec.slot + channel index).
@@ -145,6 +147,7 @@ export class ModelShadow {
   /** Forgets everything (next `updateList` adds every fixture). */
   clear(): void {
     this.recs.clear();
+    this.byIndex = [];
     this.list = [];
     this.listVersion++;
     this.lay = new Float64Array(0);
@@ -171,15 +174,26 @@ export class ModelShadow {
     const change: ListChange = { structure: false, added: [], removed: 0, overlap: false };
     if (fixtures === this.list) return change;
     const prev = this.list;
-    let same = prev.length === fixtures.length;
-    for (let i = 0; same && i < fixtures.length; i++) same = prev[i] === fixtures[i];
+    // Common prefix and suffix: an add / delete / move touches the middle only.
+    const max = Math.min(prev.length, fixtures.length);
+    let p = 0;
+    while (p < max && prev[p] === fixtures[p]) p++;
     this.list = fixtures;
-    if (same) return change;
+    if (p === prev.length && p === fixtures.length) return change;
+    let q = 0;
+    while (q < max - p && prev[prev.length - 1 - q] === fixtures[fixtures.length - 1 - q]) q++;
 
     change.structure = true;
     this.listVersion++;
     const gen = ++this.generation;
-    for (let i = 0; i < fixtures.length; i++) {
+    const newEnd = fixtures.length - q;
+    // Pre-size the arenas for the new fixtures (one growth instead of many).
+    let slots = 0;
+    for (let i = p; i < newEnd; i++) if (!this.recs.has(fixtures[i]!)) slots += fixtures[i]!.channels.length;
+    this.ensureSlots(this.slots + slots);
+    this.ensureRecords(this.recUsed + slots * 15);
+    const middle: FixtureRec[] = [];
+    for (let i = p; i < newEnd; i++) {
       const f = fixtures[i]!;
       let rec = this.recs.get(f);
       if (!rec) {
@@ -190,14 +204,31 @@ export class ModelShadow {
       // A fixture listed twice: the later position wins (both share one shadow).
       rec.index = i;
       rec.seen = gen;
+      middle.push(rec);
     }
-    for (const [f, rec] of this.recs) {
-      if (rec.seen === gen) continue;
+    // Fixtures of the old middle that are not in the new one left the list.
+    for (let i = p; i < prev.length - q; i++) {
+      const f = prev[i]!;
+      const rec = this.recs.get(f);
+      if (!rec || rec.seen === gen) continue;
       if (this.release(rec)) change.overlap = true;
       this.recs.delete(f);
       change.removed++;
     }
+    // Records by flat index: prefix kept, middle new, suffix shifted.
+    const old = this.byIndex;
+    const suffix = old.slice(prev.length - q);
+    const shift = fixtures.length - prev.length;
+    if (shift !== 0) for (const rec of suffix) rec.index += shift;
+    old.length = p;
+    for (const rec of middle) old.push(rec);
+    for (const rec of suffix) old.push(rec);
     return change;
+  }
+
+  /** Shadow of the fixture at flat index `i` of the current list. */
+  atIndex(i: number): FixtureRec | undefined {
+    return this.byIndex[i];
   }
 
   // ── Diff ──────────────────────────────────────
@@ -430,13 +461,17 @@ export class ModelShadow {
     this.beamIds[s] = ch.beamId;
   }
 
+  /** Grows the record arena to hold `n` slots. */
+  private ensureRecords(n: number): void {
+    if (n <= this.rec.length) return;
+    const next = new Float32Array(Math.max(1024, n * 2));
+    next.set(this.rec.subarray(0, this.recUsed));
+    this.rec = next;
+  }
+
   /** Writes the chaser record of slot `s` at the end of the record arena. */
   private writeChaser(s: number, cfg: Channel['chaserConfig'], len: number): void {
-    if (this.recUsed + len > this.rec.length) {
-      const next = new Float32Array(Math.max(1024, (this.recUsed + len) * 2));
-      next.set(this.rec.subarray(0, this.recUsed));
-      this.rec = next;
-    }
+    if (this.recUsed + len > this.rec.length) this.ensureRecords(this.recUsed + len);
     this.recAt[s] = this.recUsed;
     this.recLen[s] = len;
     writeRecord(this.rec, this.recUsed, cfg);

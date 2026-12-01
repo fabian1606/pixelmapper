@@ -136,11 +136,14 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
       performance.clearMeasures();
       performance.clearMarks();
       const heap0 = heapMb();
-      const snapshot = serializeProject(buildScaleProject(shape, CHANNELS), [], {}, []);
+      let snapshot: ReturnType<typeof serializeProject> | null = serializeProject(buildScaleProject(shape, CHANNELS), [], {}, []);
       const heapSnap = heapMb();
-      await measure('load project (applyProjectSnapshot)', () => store.applyProjectSnapshot(snapshot));
+      await measure('load project (applyProjectSnapshot)', () => store.applyProjectSnapshot(snapshot!));
+      // The snapshot is garbage after the load (as in the app): drop it so
+      // its ~1 GB does not slow every later GC.
+      snapshot = null;
       const heapLoaded = heapMb();
-      rows.push(`| heap: snapshot ${heapSnap - heap0} MB, loaded store ${heapLoaded - heapSnap} MB | | | | |`);
+      rows.push(`| heap: snapshot ${heapSnap - heap0} MB, store after load ${heapLoaded - heap0} MB | | | | |`);
 
       const history = useHistory();
       const fixtures = store.flatFixtures as unknown as Fixture[];
@@ -164,8 +167,10 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
         return new SetChannelValuesCommand(map, 'Color');
       };
 
-      await measure('colour 1 pixel (command)', () => history.execute(colorCommand(1, 17)));
-      await measure('colour 10k pixels (command)', () => history.execute(colorCommand(10_000, 33)));
+      const one1 = colorCommand(1, 17);
+      await measure('colour 1 pixel (command)', () => history.execute(one1));
+      const tenK = colorCommand(10_000, 33);
+      await measure('colour 10k pixels (command)', () => history.execute(tenK));
       const wheelTargets = pixelsOf(10_000);
       await measure('colour-wheel tick, 10k selected', () => {
         for (const r of wheelTargets) r.fixture.channels[r.channelIndex]!.chaserConfig.stepValues[0] = 99;
@@ -194,6 +199,7 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
       extra.startAddress = 1_100_000;
       await measure('add 1 fixture (command)', () => history.execute(new AddFixturesCommand(store.sceneNodes, [extra])));
       await measure('undo (delete it again)', () => history.undo());
+      await measure('redo (add it again)', () => history.redo());
       await measure('generic flush (unknown change)', () => { triggerRef(store.sceneNodes as never); store.flushEngineOutput(); });
 
       const report = `\n### ${shape}, ${CHANNELS} channels, ${fixtures.length} fixtures\n\n| op | main thread ms | packets | engine | traced stages (ms) |\n|---|---|---|---|---|\n${rows.join('\n')}\n`;

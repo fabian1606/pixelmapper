@@ -382,8 +382,11 @@ export const useEngineStore = defineStore('engine', () => {
     const touched = new Set<Fixture>();
     // Only fixtures of the previous or the new effects can change their
     // cycle (the flushes keep everyone else free of stale cycles).
-    const members = new Set([...sync.membersOf(previous, false), ...sync.membersOf(next, false)]);
-    applyEffectCycles(effects.value, inFlatOrder(members), touched);
+    // Fixtures changed since the last flush may carry a stray cycle: they
+    // are cleaned now too, as the former run over every fixture did.
+    const unsettled = sync.unsettledFixtures();
+    const members = new Set([...sync.membersOf(previous, false), ...sync.membersOf(next, false), ...(unsettled ?? [])]);
+    applyEffectCycles(effects.value, unsettled ? inFlatOrder(members) : flatFixtures.value, touched);
     bakeEffectGradients(touched);
     if (touched.size > 0) markChannelsDirty(touched);
     rebuildEffectsPacket();
@@ -557,10 +560,10 @@ export const useEngineStore = defineStore('engine', () => {
 
   /**
    * Fixtures by universe (from `startAddress`, list order), recomputed when
-   * the fixture list or the layout (patch) changed.
+   * the fixture list or the patch changed (not on moves).
    */
   const fixturesByUniverse = computed(() => {
-    void layoutRevision.value;
+    void patchRevision.value;
     const map = new Map<number, Fixture[]>();
     for (const fixture of flatFixtures.value) {
       const u = fixture.universe;
@@ -614,8 +617,8 @@ export const useEngineStore = defineStore('engine', () => {
   let modifierPlugins: string[] = [];
 
   const layoutRevision   = ref(0);
-  /** Bumped when the DMX patch or a channel list changed (intensity / highlight slots). */
-  let patchRevision = 0;
+  /** Bumped when the DMX patch or a channel list changed (intensity / highlight slots, universes). */
+  const patchRevision = ref(0);
   const channelsRevision = ref(0);
   const effectsRevision  = ref(0);
 
@@ -904,6 +907,8 @@ export const useEngineStore = defineStore('engine', () => {
    * sends the class factors (0x1D), independent of the channel count.
    */
   let intensityMap: IntensityMap | null = null;
+  /** Map without slots (nothing dimmed); class 0 only. */
+  const EMPTY_INTENSITY_MAP: IntensityMap = buildIntensityMap([], []);
   /** Patch revision and group membership (key → fixture ids) of `intensityMap`. */
   let intensityMapPatch = -1;
   let intensityMapGroups: [string, readonly (string | number)[]][] = [];
@@ -975,17 +980,17 @@ export const useEngineStore = defineStore('engine', () => {
     // Bases, effect cycles or gradients may have rewritten values.
     if (result.channelsSent) channelValuesTick.value++;
     if (result.patchChanged) {
-      patchRevision++;
+      patchRevision.value++;
       // A fixture id may have changed in place.
       fixtureIndex.invalidate();
     }
     if (result.layoutChanged) layoutRevision.value++;
     channelsRevision.value++;
     if (result.layoutChanged || result.effectMembers) rebuildEffectsPacket();
-    // Modifiers (legacy, usually none): rebuilt while any exist, else only
-    // when the layout changed (the fixture mask size follows the list).
+    // Modifiers (legacy, usually none): rebuilt while any exist, else once.
+    // An empty list's packet does not depend on the fixtures.
     const empty = modifiers.value.length === 0 && !modifierPreview;
-    if (!empty || !modifiersBuiltFor || !modifiersBuiltFor.empty || (result.layoutChanged && modifiersBuiltFor.layout !== layoutRevision.value)) {
+    if (!empty || !modifiersBuiltFor || !modifiersBuiltFor.empty) {
       const built = trace('packet.modifiers', () => buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest));
       modifiersBuiltFor = { layout: layoutRevision.value, empty };
       if (!sameBytes(built.packet, modifiersPacket) || built.plugins.join() !== modifierPlugins.join()) {
@@ -1152,18 +1157,17 @@ export const useEngineStore = defineStore('engine', () => {
       });
     };
 
-    // Live-value hub (extension API): channel addresses are cached per layout
-    // revision so per-frame lookups are O(1).
-    let addressCacheRevision = -1;
-    const addressCache = new Map<string | number, Fixture>();
+    /** The last fixture with `id` (as a `Map` built over the list), O(1) via the store index. */
+    const lastFixtureWithId = (id: string | number): Fixture | undefined => {
+      const index = currentIndex();
+      const i = index.lastIndexOfId(id);
+      return i === undefined ? undefined : index.at(i);
+    };
+    // Live-value hub (extension API): per-frame address lookups go through
+    // the store index (rebuilt only when the fixture list changes).
     liveHub.configure({
       resolveChannelAddress(fixtureId, channelIndex) {
-        if (addressCacheRevision !== layoutRevision.value) {
-          addressCache.clear();
-          for (const f of flatFixtures.value) addressCache.set(f.id, f);
-          addressCacheRevision = layoutRevision.value;
-        }
-        const fixture = addressCache.get(fixtureId);
+        const fixture = lastFixtureWithId(fixtureId);
         const ch = fixture?.channels[channelIndex];
         return fixture && ch ? fixture.startAddress + ch.addressOffset : null;
       },
@@ -1172,11 +1176,11 @@ export const useEngineStore = defineStore('engine', () => {
       // Signature tuples are read by the worker; fixtures map to their layout
       // group index (position in flatFixtures).
       requestSignatures(targets, generation) {
-        const index = new Map(flatFixtures.value.map((f, i) => [f.id, i]));
+        const index = currentIndex();
         const ids = { scalar: 0, rgb: 1, panTilt: 2 } as const;
         const flat = new Uint32Array(targets.length * 2);
         targets.forEach((t, i) => {
-          flat[i * 2] = index.get(t.fixtureId) ?? 0xffffffff;
+          flat[i * 2] = index.lastIndexOfId(t.fixtureId) ?? 0xffffffff;
           flat[i * 2 + 1] = ids[t.signature];
         });
         engine.requestSignatures(flat, generation);
@@ -1247,7 +1251,7 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function dispatchChanged(): void {
     if (!dispatchReady) return;
-    const pr = patchRevision;
+    const pr = patchRevision.value;
     const er = effectsRevision.value;
     const xr = effectLayersRevision.value;
     // Layout / channels: full packets and deltas in sync order.
@@ -1258,7 +1262,19 @@ export const useEngineStore = defineStore('engine', () => {
     // Intensity: the map when the patch or the group membership changed,
     // the class factors when a level (or the map) changed.
     const levels = groupLevels.value;
-    if (!intensityMap || pr !== intensityMapPatch || groupMembershipChanged(levels)) {
+    // Nothing dimmed: every factor is ≥ 1 and the engine's list is empty
+    // whatever the map holds, so an empty map stands in for the O(channels)
+    // one until a fader leaves full (add / delete stay cheap meanwhile).
+    let dimming = !(masterLevel.value >= 1);
+    if (!dimming) for (const g of levels.values()) if (!(g.level >= 1)) { dimming = true; break; }
+    if (!dimming) {
+      if (intensityMap !== EMPTY_INTENSITY_MAP) {
+        intensityMap = EMPTY_INTENSITY_MAP;
+        engine.dispatch(TYPE_INTENSITY_BIN, EMPTY_INTENSITY_MAP.payload);
+        lastIntensityFactors = null;
+      }
+    }
+    else if (!intensityMap || intensityMap === EMPTY_INTENSITY_MAP || pr !== intensityMapPatch || groupMembershipChanged(levels)) {
       intensityMap = trace('packet.intensity-map', () =>
         buildIntensityMap(flatFixtures.value, [...levels].map(([key, g]) => ({ key, fixtureIds: g.fixtureIds }))));
       intensityMapPatch = pr;

@@ -26,8 +26,8 @@ describe('buildLayoutBinCached', () => {
           : movingHead(id, 1 + Math.floor(rand() * 400), p, true, { pan: at(1), tilt: at(2) });
     };
     const cache = new Map<Fixture, Uint8Array>();
-    const fragments: LayoutFragments = { get: f => cache.get(f), set: (f, r) => cache.set(f, r) };
     let list: Fixture[] = Array.from({ length: 20 }, make);
+    const fragments: LayoutFragments = { get: i => cache.get(list[i]!), set: (i, r) => cache.set(list[i]!, r) };
     for (let step = 0; step < 200; step++) {
       const r = rand();
       if (r < 0.3) {

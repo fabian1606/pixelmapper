@@ -271,6 +271,7 @@ describe.skipIf(!coreReady)('incremental engine sync = full rebuild (randomized)
             map.set({ fixture: f, channelIndex }, { before, after: { ...before, chaserConfig: { ...before.chaserConfig!, stepValues: [Math.floor(rand() * 256)] } } });
           });
           if (map.size > 0) history.execute(new SetChannelValuesCommand(map, 'Values'));
+          else markedThisStep = onlyMarked;
         }],
         ['values (wheel tick, hinted)', () => {
           const fs = [pick(flat()), pick(flat())];
@@ -313,11 +314,20 @@ describe.skipIf(!coreReady)('incremental engine sync = full rebuild (randomized)
         }],
         ['delete (command)', () => {
           if (flat().length > 4) history.execute(new DeleteNodesCommand(store.sceneNodes, [pick(flat())]));
+          else markedThisStep = onlyMarked;
         }],
         ['repatch (command)', () => {
           const f = pick(flat());
           const to = rand() < 0.3 ? pick(flat()).startAddress : 1 + Math.floor(rand() * 600);
           history.execute(new UpdateDmxCommand(f, f.startAddress, to));
+        }],
+        ['reorder', () => {
+          // A sidebar move: the flat order (layout group indices) changes.
+          const nodes = [...store.sceneNodes];
+          const [node] = nodes.splice(Math.floor(rand() * nodes.length), 1);
+          nodes.splice(Math.floor(rand() * (nodes.length + 1)), 0, node!);
+          store.sceneNodes = nodes;
+          store.flushEngineOutput([]);
         }],
         ['master level', () => store.setMasterLevel(rand() < 0.3 ? 1 : rand())],
         ['group level', () => {
