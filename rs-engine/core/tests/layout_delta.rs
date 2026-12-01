@@ -151,6 +151,116 @@ fn moved_fixtures_render_like_a_full_layout() {
     assert_delta_matches(a, b, &[0, 4, 6]);
 }
 
+// ── With modifiers (patched sample caches) ───────
+
+/// Records an FNV digest of every `render` call's ctx and samples (all 20
+/// fields, by bits) and outputs a mix of every sample field, so any field a
+/// patched cache got wrong shows up in the digests and in the DMX.
+#[derive(Clone, Default)]
+struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<(u32, u64)>>>);
+
+impl rs_engine_core::runtime::ModifierRuntime for Recorder {
+    fn prepare(&mut self, _: u32, _: u32, _: &[f32]) -> Result<(), rs_engine_core::runtime::RuntimeError> {
+        Ok(())
+    }
+
+    fn render(&mut self, instance: u32, ctx: &rs_engine_core::runtime::FrameCtx, samples: &[rs_engine_core::runtime::Sample], arity: usize, out: &mut [f32]) -> Result<(), rs_engine_core::runtime::RuntimeError> {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |v: f32| h = (h ^ v.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        ctx.0.iter().for_each(|&v| eat(v));
+        for (i, s) in samples.iter().enumerate() {
+            s.0.iter().for_each(|&v| eat(v));
+            let mix: f32 = s.0.iter().enumerate().map(|(k, v)| v * (0.013 + k as f32 * 0.0071)).sum();
+            for c in 0..arity {
+                out[i * arity + c] = (mix + c as f32 * 0.31).rem_euclid(1.0);
+            }
+        }
+        self.0.lock().unwrap().push((instance, h));
+        Ok(())
+    }
+}
+
+/// Modifiers on several faces and distributions: scalar top linear, rgb
+/// front radial with random grouping, panTilt left within, scalar back.
+fn modifiers() -> Vec<rs_engine_core::engine::ModifierInstance> {
+    use rs_engine_core::distribution::{Distribution, Grouping, Mode, Scope};
+    use rs_engine_core::signatures::Signature;
+    use rs_engine_core::types::{BlendMode, OutputMode};
+    let scalar = instance(1, 0, Signature::Scalar, OutputMode::Scale, BlendMode::Multiply, vec![]);
+    let mut rgb = instance(2, 0, Signature::Rgb, OutputMode::Absolute, BlendMode::Max, vec![]);
+    rgb.view = ViewFace::Front;
+    rgb.distribution = Distribution { mode: Mode::Radial, origin: (0.5, -0.4), end: (0.9, -0.4), grouping: Grouping::Random, grouping_n: 3, grouping_seed: 77, ..Default::default() };
+    let mut pan_tilt = instance(3, 0, Signature::PanTilt, OutputMode::Bipolar, BlendMode::Override, vec![]);
+    pan_tilt.view = ViewFace::Left;
+    pan_tilt.distribution = Distribution { scope: Scope::Within, ..Default::default() };
+    let mut back = instance(4, 0, Signature::Scalar, OutputMode::Absolute, BlendMode::Add, vec![]);
+    back.view = ViewFace::Back;
+    back.fixture_mask = mask(MIXED_FIXTURES, &[0, 2, 4, 6, 7]);
+    vec![scalar, rgb, pan_tilt, back]
+}
+
+/// A + deltas (each a list of moved groups of the next layout, applied
+/// between frames with warm caches) renders and feeds the plugins exactly
+/// like an engine that got the last layout as a full sync.
+fn assert_deltas_match_with_modifiers(a: Vec<LayoutEntry>, steps: Vec<(Vec<LayoutEntry>, Vec<usize>)>) {
+    let rec_moved = Recorder::default();
+    let mut moved = engine_on(a, Box::new(rec_moved.clone()), 120.0);
+    program(&mut moved);
+    moved.sync_modifiers(modifiers());
+    frames(&mut moved, &TIMES);
+    let last = copy(&steps.last().expect("steps").0);
+    for (k, (layout, groups)) in steps.iter().enumerate() {
+        assert_eq!(moved.dispatch_bin(0x1C, &delta(layout, groups)), groups.len() as i32);
+        if k + 1 < steps.len() {
+            frames(&mut moved, &[4100.0 + 16.0 * k as f32]);
+        }
+    }
+    rec_moved.0.lock().unwrap().clear();
+
+    let rec_direct = Recorder::default();
+    let mut direct = engine_on(last, Box::new(rec_direct.clone()), 120.0);
+    program(&mut direct);
+    direct.sync_modifiers(modifiers());
+    assert_eq!(moved.room, direct.room, "room");
+    // Right after the last delta (cached noise steps / slices still current
+    // for the time), then later.
+    let times = [4148.0, 4164.0, 4180.0, 5000.0, 6123.0, 7777.0, 9001.0];
+    let (m, d) = (frames(&mut moved, &times), frames(&mut direct, &times));
+    for (i, (fm, fd)) in m.iter().zip(&d).enumerate() {
+        if let Some(k) = (0..fm.len()).find(|&k| fm[k] != fd[k]) {
+            panic!("frame {i} differs at DMX {k}: delta {} vs direct {}", fm[k], fd[k]);
+        }
+    }
+    let (rm, rd) = (rec_moved.0.lock().unwrap().clone(), rec_direct.0.lock().unwrap().clone());
+    assert_eq!(rm.len(), times.len() * 4, "every instance renders every frame");
+    assert_eq!(rm, rd, "plugin inputs (ctx + every sample field)");
+}
+
+#[test]
+fn moves_inside_the_room_patch_the_caches_exactly() {
+    let a = mixed_rig();
+    let mut b = copy(&a);
+    shift(&mut b, 2, (0.01, 0.02, 0.0));
+    shift(&mut b, 5, (-0.02, 0.0, 0.05));
+    let mut c = copy(&b);
+    shift(&mut c, 4, (0.03, -0.01, 0.0));
+    assert_deltas_match_with_modifiers(a, vec![(b, vec![2, 5]), (c, vec![4])]);
+}
+
+#[test]
+fn moves_that_change_the_rooms_patch_the_caches_exactly() {
+    // Fixture 1 out past the right edge (top and front rooms), fixture 6 up
+    // (front / back / left rooms by height), then back inside.
+    let a = mixed_rig();
+    let mut b = copy(&a);
+    shift(&mut b, 1, (0.4, 0.0, 0.0));
+    let mut c = copy(&b);
+    shift(&mut c, 6, (0.0, 0.1, 0.7));
+    let mut d = copy(&c);
+    shift(&mut d, 1, (-0.45, 0.0, 0.0));
+    assert_deltas_match_with_modifiers(a, vec![(b, vec![1]), (c, vec![6]), (d, vec![1, 6])]);
+}
+
 #[test]
 fn a_changed_cluster_split_renders_like_a_full_layout() {
     // A: every head's channels at one position (one cluster per head);

@@ -246,6 +246,13 @@ pub fn blend(mode: BlendMode, output: OutputMode, prev: f32, base: f32, out: f32
 
 // ── Engine ───────────────────────────────────────
 
+/// A layout delta moving more than 1 / this of the targets (and more than
+/// `MOVE_PATCH_MAX` targets) drops the position caches (rebuilt in parallel
+/// on the next frame) instead of patching them fixture by fixture.
+const MOVE_REBUILD_FRACTION: usize = 4;
+/// Moves of up to this many targets are always patched.
+const MOVE_PATCH_MAX: usize = 4096;
+
 pub struct EffectEngine {
     pub dmx_buffer: Vec<u8>,
     /// Chaser base values (0–255).
@@ -526,17 +533,55 @@ impl EffectEngine {
     /// the new positions.
     pub fn apply_layout_delta(&mut self, delta: &layout::LayoutDelta) -> bool {
         let Some(ranges) = delta.resolve(&self.fixture_ranges) else { return false };
-        let clusters_kept = layout::move_targets(&mut self.targets, &mut self.heads, &self.layout, &ranges, delta);
-        if !clusters_kept {
-            // A cluster split changed (bit-identical neighbours appeared or
-            // went away): re-derive the cluster tables.
-            self.layout.rebuild_clusters(&self.targets);
-        }
+        let (clusters_kept, moved) = layout::move_targets(&mut self.targets, &mut self.heads, &self.layout, &ranges, delta);
         self.room = Room::from_points(self.targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit);
         // Projections, effect plans and modifier samples hold positions.
-        self.views.clear();
-        self.layout_rev += 1;
-        self.sample_caches.clear();
+        let count = moved.target_count();
+        if !clusters_kept || (count > MOVE_PATCH_MAX && count > self.targets.len() / MOVE_REBUILD_FRACTION) {
+            // A cluster split changed (bit-identical neighbours appeared or
+            // went away): re-derive the cluster tables. Large moves rebuild
+            // too (one parallel rebuild beats patching most of the caches).
+            if !clusters_kept {
+                self.layout.rebuild_clusters(&self.targets);
+            }
+            self.views.clear();
+            self.layout_rev += 1;
+            self.sample_caches.clear();
+            return true;
+        }
+        // Only the moved fixtures: their projections, cached effect values
+        // and modifier samples (plus room-dependent fields when a room changed).
+        let (targets, heads) = (&self.targets, &self.heads);
+        self.views.update_moved(
+            &moved.targets,
+            |i| (targets[i].world_x, targets[i].world_y, targets[i].world_z),
+            &moved.heads,
+            |h| (heads[h].x, heads[h].y, heads[h].z),
+            self.meters_per_unit,
+        );
+        let frame = EffectsFrame {
+            targets: &self.targets,
+            layout: &self.layout,
+            fixture_hashes: &self.fixture_hashes,
+            views: &self.views,
+            beat_time: 0.0,
+            time_ms: 0.0,
+            parallel: false,
+        };
+        self.effects_cache.update_moved(self.layout_rev, &moved.clusters, &frame);
+        let refs = LayoutRefs {
+            targets: &self.targets,
+            heads: &self.heads,
+            layout: &self.layout,
+            target_head: &self.target_head,
+            fixture_hashes: &self.fixture_hashes,
+            views: &self.views,
+            room: self.room,
+            buf_len: self.render_buffer.len(),
+            parallel: self.parallel,
+        };
+        let layout_rev = self.layout_rev;
+        self.sample_caches.retain(|_, c| !c.valid_at(layout_rev) || c.update_moved(&refs, &moved.targets, &moved.heads));
         true
     }
 

@@ -17,6 +17,7 @@
 // the same operations as before, so the output is bit-identical.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::distribution::Distribution;
 use crate::engine::{blend, channel_seed, sample_seed, Head, HeadColor, ModifierInstance};
@@ -26,7 +27,7 @@ use crate::room::Room;
 use crate::runtime::{sample, Sample};
 use crate::signatures::{from_dmx16, rgb_read, rgb_write, to_dmx16, Signature};
 use crate::types::{BlendMode, OutputMode, RenderTarget};
-use crate::view::{ViewCache, ViewFace};
+use crate::view::{FaceCache, ViewCache, ViewFace};
 
 // ── Buffer access ────────────────────────────────
 
@@ -163,6 +164,9 @@ pub(crate) struct LayoutRefs<'a> {
 pub(crate) struct SampleCache {
     targeting: Targeting,
     refs: Vec<SampleRef>,
+    /// Source of every sample: its target (scalar) or head index, ascending
+    /// (layout deltas find the moved samples by it).
+    src: Vec<u32>,
     pub samples: Vec<Sample>,
     pub max_heads: usize,
     pub room: Room,
@@ -174,6 +178,12 @@ impl SampleCache {
     /// True when the cache still fits `inst` on layout `layout_rev`.
     pub fn valid_for(&self, inst: &ModifierInstance, layout_rev: u64) -> bool {
         self.targeting.matches(inst, layout_rev)
+    }
+
+    /// True when the cache was built on layout `layout_rev` (a stale one is
+    /// rebuilt on use anyway).
+    pub fn valid_at(&self, layout_rev: u64) -> bool {
+        self.targeting.layout_rev == layout_rev
     }
 
     /// True when the instance has no samples (nothing to render).
@@ -200,11 +210,7 @@ impl SampleCache {
         // View face: projected positions and room (top = world x/y and the layout room).
         let face = l.views.face(inst.view);
         let room = face.map(|f| f.room).unwrap_or(l.room);
-        let project = |cached: Option<(f32, f32)>, x: f32, y: f32, z: f32| match cached {
-            Some(p) => p,
-            None if inst.view == ViewFace::Top => (x, y),
-            None => inst.view.project(x, y, z),
-        };
+        let place = Placement { view: inst.view, distribution: &inst.distribution, face, room };
 
         let mut samples = vec![Sample::default(); refs.len()];
         // Max head count per chunk (combined below; max is order-independent).
@@ -217,34 +223,13 @@ impl SampleCache {
             let mut max_heads = 1usize;
             for (k, s) in out.iter_mut().enumerate() {
                 let Collected(r, index) = refs[start + k];
-                let (group, head, head_count, x, y, z) = match r {
-                    SampleRef::Channel(_) => {
-                        let i = index as usize;
-                        let t = &l.targets[i];
-                        let seed = channel_seed(t.channel_type_id);
-                        s.0[sample::CHANNEL_SEED_LO] = (seed & 0xffff) as f32;
-                        s.0[sample::CHANNEL_SEED_HI] = (seed >> 16) as f32;
-                        let (x, y) = project(face.and_then(|f| f.targets.get(i).copied()), t.world_x, t.world_y, t.world_z);
-                        (t.group_index, t.head_index, l.target_head.get(i).copied().unwrap_or(1), x, y, t.world_z)
-                    }
-                    SampleRef::Head(h) => {
-                        let head = &l.heads[h as usize];
-                        let (x, y) = project(face.and_then(|f| f.heads.get(h as usize).copied()), head.x, head.y, head.z);
-                        (head.group, head.head, head.head_count, x, y, head.z)
-                    }
-                };
-                let d = inst.distribution.sample(x, y, group, head, head_count, &mut perms);
+                if let SampleRef::Channel(_) = r {
+                    let seed = channel_seed(l.targets[index as usize].channel_type_id);
+                    s.0[sample::CHANNEL_SEED_LO] = (seed & 0xffff) as f32;
+                    s.0[sample::CHANNEL_SEED_HI] = (seed >> 16) as f32;
+                }
+                let (group, head, head_count) = place.fill(s, r, index, l, &mut perms);
                 max_heads = max_heads.max(head_count);
-                s.0[sample::X] = x;
-                s.0[sample::Y] = y;
-                // v1.3: height (true z in every face) and room coordinates of the face.
-                let (u, v) = room.uv(x, y);
-                s.0[sample::Z] = z;
-                s.0[sample::U] = u;
-                s.0[sample::V] = v;
-                s.0[sample::SPATIAL] = d.spatial;
-                s.0[sample::RANK] = d.rank as f32;
-                s.0[sample::DIST_GROUP] = d.group as f32;
                 s.0[sample::GROUP_INDEX] = group_rank.get(group).copied().unwrap_or(0).max(0) as f32;
                 s.0[sample::GROUP_COUNT] = group_count as f32;
                 s.0[sample::HEAD_INDEX] = head as f32;
@@ -265,7 +250,48 @@ impl SampleCache {
             distribution: inst.distribution.clone(),
             view: inst.view,
         };
-        SampleCache { targeting, refs: refs.into_iter().map(|r| r.0).collect(), samples, max_heads, room, disjoint }
+        let src = refs.iter().map(|r| r.1).collect();
+        SampleCache { targeting, refs: refs.into_iter().map(|r| r.0).collect(), src, samples, max_heads, room, disjoint }
+    }
+
+    /// Layout delta without a changed cluster split: rewrites the position
+    /// fields of the moved samples (`targets` / `heads`: moved index ranges)
+    /// and, when the room of the instance's face changed, `u`/`v` of every
+    /// sample: the same values `build` gives at the new positions. `false`
+    /// when the cache cannot be updated (its face is not projected: the
+    /// caller drops it and the next frame rebuilds it).
+    pub fn update_moved(&mut self, l: &LayoutRefs, targets: &[Range<usize>], heads: &[Range<usize>]) -> bool {
+        let view = self.targeting.view;
+        let face = l.views.face(view);
+        if view != ViewFace::Top && face.is_none() {
+            return false;
+        }
+        let room = face.map(|f| f.room).unwrap_or(l.room);
+        if room != self.room {
+            // Room coordinates of every sample (x / y are unchanged here).
+            par::for_slices(&mut self.samples, l.parallel, 8192, |_, out| {
+                for s in out {
+                    let (u, v) = room.uv(s.0[sample::X], s.0[sample::Y]);
+                    s.0[sample::U] = u;
+                    s.0[sample::V] = v;
+                }
+            });
+            self.room = room;
+        }
+        let place = Placement { view, distribution: &self.targeting.distribution, face, room };
+        let ranges = match self.targeting.signature {
+            Signature::Scalar => targets,
+            Signature::Rgb | Signature::PanTilt => heads,
+        };
+        let mut perms: HashMap<usize, Vec<u32>> = HashMap::new();
+        for r in ranges {
+            let lo = self.src.partition_point(|&i| (i as usize) < r.start);
+            let hi = self.src.partition_point(|&i| (i as usize) < r.end);
+            for n in lo..hi {
+                place.fill(&mut self.samples[n], self.refs[n], self.src[n], l, &mut perms);
+            }
+        }
+        true
     }
 
     /// Writes the per-frame fields: BASE from the working values `buf`
@@ -374,6 +400,57 @@ where
                 write_pair(buf, tc, tf, tilt);
             }
         }
+    }
+}
+
+// ── Placement ────────────────────────────────────
+
+/// What the position fields of a sample are computed from: the instance's
+/// view face (cached projection, else projected on the fly; `top` = world
+/// x/y), its distribution and the face's room.
+struct Placement<'a> {
+    view: ViewFace,
+    distribution: &'a Distribution,
+    face: Option<&'a FaceCache>,
+    room: Room,
+}
+
+impl Placement<'_> {
+    /// Writes x, y, z, u, v, spatial, rank and distGroup of sample `s`
+    /// (`r` from source `index`: its target or head); returns its (group,
+    /// head, head count).
+    #[inline]
+    fn fill(&self, s: &mut Sample, r: SampleRef, index: u32, l: &LayoutRefs, perms: &mut HashMap<usize, Vec<u32>>) -> (usize, usize, usize) {
+        let project = |cached: Option<(f32, f32)>, x: f32, y: f32, z: f32| match cached {
+            Some(p) => p,
+            None if self.view == ViewFace::Top => (x, y),
+            None => self.view.project(x, y, z),
+        };
+        let (group, head, head_count, x, y, z) = match r {
+            SampleRef::Channel(_) => {
+                let i = index as usize;
+                let t = &l.targets[i];
+                let (x, y) = project(self.face.and_then(|f| f.targets.get(i).copied()), t.world_x, t.world_y, t.world_z);
+                (t.group_index, t.head_index, l.target_head.get(i).copied().unwrap_or(1), x, y, t.world_z)
+            }
+            SampleRef::Head(h) => {
+                let head = &l.heads[h as usize];
+                let (x, y) = project(self.face.and_then(|f| f.heads.get(h as usize).copied()), head.x, head.y, head.z);
+                (head.group, head.head, head.head_count, x, y, head.z)
+            }
+        };
+        let d = self.distribution.sample(x, y, group, head, head_count, perms);
+        s.0[sample::X] = x;
+        s.0[sample::Y] = y;
+        // v1.3: height (true z in every face) and room coordinates of the face.
+        let (u, v) = self.room.uv(x, y);
+        s.0[sample::Z] = z;
+        s.0[sample::U] = u;
+        s.0[sample::V] = v;
+        s.0[sample::SPATIAL] = d.spatial;
+        s.0[sample::RANK] = d.rank as f32;
+        s.0[sample::DIST_GROUP] = d.group as f32;
+        (group, head, head_count)
     }
 }
 

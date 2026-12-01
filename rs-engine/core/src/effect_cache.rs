@@ -19,6 +19,7 @@
 // Random grouping never reaches these caches (it runs uncached, serially).
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::engine::layout::Cluster;
 use crate::engine::par::{self, Scatter};
@@ -97,22 +98,47 @@ impl SegmentCache {
             let mut perms: HashMap<usize, Vec<u32>> = HashMap::new();
             for (j, s) in out.iter_mut().enumerate() {
                 let k = start + j;
-                let c = r.cluster(k);
-                let (x, y) = r.point(k, seg.view);
-                let v = seg.spatial(x, y, c.group as usize, c.head as usize, &mut perms);
-                *s = v.unwrap_or(0.0);
+                let (v, has_rank, f) = Self::values(seg, r, k, &mut perms);
+                *s = v;
                 // SAFETY: chunks cover disjoint `k`.
                 unsafe {
                     if pattern {
-                        reach_out.set(k, v.is_some());
+                        reach_out.set(k, has_rank);
                     }
                     if spot {
-                        falloff_out.set(k, seg.spot_falloff(x, y));
+                        falloff_out.set(k, f);
                     }
                 }
             }
         });
         SegmentCache { seg: seg.clone(), spatial, reach, falloff }
+    }
+
+    /// Static values of plan cluster `k`: spatial position (0 without a
+    /// rank), whether it has one, spot falloff.
+    #[inline]
+    fn values(seg: &Segment, r: &ClusterRefs, k: usize, perms: &mut HashMap<usize, Vec<u32>>) -> (f32, bool, f32) {
+        let c = r.cluster(k);
+        let (x, y) = r.point(k, seg.view);
+        let v = seg.spatial(x, y, c.group as usize, c.head as usize, perms);
+        let falloff = if seg.is_spot() { seg.spot_falloff(x, y) } else { 1.0 };
+        (v.unwrap_or(0.0), v.is_some(), falloff)
+    }
+
+    /// Recomputes the values of the plan clusters `ks` (moved by a layout
+    /// delta): the same values `build` gives at the new positions.
+    pub fn update(&mut self, r: &ClusterRefs, ks: Range<usize>) {
+        let mut perms: HashMap<usize, Vec<u32>> = HashMap::new();
+        for k in ks {
+            let (v, has_rank, f) = Self::values(&self.seg, r, k, &mut perms);
+            self.spatial[k] = v;
+            if let Some(reach) = self.reach.get_mut(k) {
+                *reach = has_rank;
+            }
+            if let Some(falloff) = self.falloff.get_mut(k) {
+                *falloff = f;
+            }
+        }
     }
 
     /// Value of the segment at cluster `k` for eased progress `q`: exactly
@@ -187,6 +213,21 @@ impl TextureCache {
             NoiseCache { noise, jitter, step: vec![NO_STEP; n], pair: vec![(0.0, 0.0); n], slice_zf: vec![f32::NAN; patch.len()], slices: vec![(0.0, 0.0); patch.len()], patch }
         });
         TextureCache { tex: tex.clone(), seeds, points, noise }
+    }
+
+    /// Recomputes the position data of the plan clusters `ks` (moved by a
+    /// layout delta): points, noise patch points, and drops their cached
+    /// Perlin slices (rebuilt on the next frame as after `build`). Seeds,
+    /// jitter and step pairs depend only on the fixture and head.
+    pub fn update(&mut self, r: &ClusterRefs, ks: Range<usize>) {
+        for k in ks {
+            let (x, y) = r.point(k, self.tex.view);
+            self.points[k] = (x, y);
+            if let Some(nc) = self.noise.as_mut().filter(|nc| nc.noise.has_patches()) {
+                nc.patch[k] = nc.noise.patch_point(self.tex.key, x, y);
+                nc.slice_zf[k] = f32::NAN;
+            }
+        }
     }
 
     /// The texture's data for one frame's parallel chunks: per-head seeds,

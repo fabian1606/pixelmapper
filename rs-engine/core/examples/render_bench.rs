@@ -333,6 +333,9 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
         e.render(1000.0 - TICK_MS, TICK_MS);
         res.put("realistic first frame", n, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
         res.put("realistic", n, measure(&mut e, args.frames, &events));
+        if want("realistic-edit") {
+            measure_edits(&mut e, n, args.frames, res);
+        }
     }
 
     // Shared playing chaser + effects / stand-in modifiers on top.
@@ -403,6 +406,92 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
             e.sync_modifiers(vec![]);
         }
     }
+}
+
+// ── Edits on the realistic stack ─────────────────
+
+/// Timed outcome of a list of durations in ms (nearest-rank percentiles).
+fn timed(mut ms: Vec<f64>) -> Outcome {
+    ms.sort_by(|a, b| a.total_cmp(b));
+    let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+    let pct = |q: f64| ms[((ms.len() as f64 * q).ceil() as usize).clamp(1, ms.len()) - 1];
+    Outcome::Timed { mean, p50: pct(0.5), p99: pct(0.99), max: ms[ms.len() - 1], frames: ms.len() }
+}
+
+/// Layout packet 0x14 v4 of `entries` (what the host dispatches on add / delete).
+fn layout_packet(entries: &[rs_engine_core::engine::LayoutEntry], meters_per_unit: f32) -> Vec<u8> {
+    let mut b = Vec::with_capacity(8 + entries.iter().map(|f| 12 + 32 * f.channels.len()).sum::<usize>());
+    b.extend(meters_per_unit.to_le_bytes());
+    b.extend((entries.len() as u32).to_le_bytes());
+    let wire = |v: usize| if v == rs_engine_core::bin_protocol::NO_FINE_BYTE { u32::MAX } else { v as u32 };
+    for f in entries {
+        b.extend((f.group_index as u32).to_le_bytes());
+        b.extend(f.id_hash.to_le_bytes());
+        b.extend((f.channels.len() as u32).to_le_bytes());
+        for c in &f.channels {
+            b.extend((c.dmx_index as u32).to_le_bytes());
+            b.push(c.channel_type_id);
+            for v in [c.world_x, c.world_y, c.world_z] {
+                b.extend(v.to_le_bytes());
+            }
+            b.push(c.resolution);
+            b.extend(wire(c.fine_offsets[0]).to_le_bytes());
+            b.extend(wire(c.fine_offsets[1]).to_le_bytes());
+            b.push(c.range_min);
+            b.push(c.range_max);
+            b.extend(c.head_index.to_le_bytes());
+        }
+    }
+    b
+}
+
+/// Edits on a running realistic engine, each followed by the next frame:
+///   - `move` drags one inner strip (a layout delta per frame, room unchanged),
+///   - `move edge` drags the last strip outward (the room grows every frame),
+///   - `relayout` dispatches a full layout packet (add / delete a fixture).
+fn measure_edits(e: &mut EffectEngine, n: usize, frames: usize, res: &mut Results) {
+    use rs_engine_core::engine::layout::LayoutDelta;
+    let base = scale::layout(n, false);
+    let strips = base.len();
+    let mut time = 100_000.0f32;
+    for (id, strip, step) in [("realistic-edit move", strips / 2, 1e-5f32), ("realistic-edit move edge", strips - 1, 1e-3)] {
+        let (mut apply, mut after) = (Vec::new(), Vec::new());
+        for k in 0..frames.min(60) {
+            let f = &base[strip];
+            let dx = step * (k + 1) as f32;
+            let delta = LayoutDelta {
+                fixtures: vec![(f.group_index, f.channels.len())],
+                xyz: f.channels.iter().map(|c| [c.world_x + dx, c.world_y, c.world_z]).collect(),
+            };
+            let t = Instant::now();
+            assert!(e.apply_layout_delta(&delta));
+            apply.push(t.elapsed().as_secs_f64() * 1e3);
+            let t = Instant::now();
+            e.render(time, TICK_MS);
+            after.push(t.elapsed().as_secs_f64() * 1e3);
+            time += TICK_MS;
+        }
+        res.put(&format!("{id} (delta)"), n, timed(apply));
+        res.put(&format!("{id} (frame)"), n, timed(after));
+    }
+    // Full layout (positions back to the base layout) through the packet parser.
+    let packet = layout_packet(&base, e.meters_per_unit);
+    let (mut sync, mut after) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let t = Instant::now();
+        assert_eq!(e.dispatch_bin(0x14, &packet), strips as i32);
+        sync.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        e.render(time, TICK_MS);
+        after.push(t.elapsed().as_secs_f64() * 1e3);
+        time += TICK_MS;
+        for _ in 0..5 {
+            e.render(time, TICK_MS);
+            time += TICK_MS;
+        }
+    }
+    res.put("realistic-edit relayout (dispatch)", n, timed(sync));
+    res.put("realistic-edit relayout (frame)", n, timed(after));
 }
 
 // ── Extra scenarios ──────────────────────────────

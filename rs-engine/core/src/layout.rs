@@ -16,6 +16,8 @@
 //   - heads: coarse channels grouped by (fixture, head) with their color
 //     system, in (fixture, head) order (`build_heads`).
 
+use std::ops::Range;
+
 use crate::engine::{Head, HeadColor};
 use crate::signatures::ColorSystem;
 use crate::types::RenderTarget;
@@ -211,11 +213,30 @@ impl LayoutDelta {
     }
 }
 
+/// What a layout delta moved: target, head and cluster index ranges (one
+/// per record, in record order; a fixture without coarse targets has an
+/// empty cluster range).
+#[derive(Debug, Clone, Default)]
+pub struct Moved {
+    pub targets: Vec<Range<usize>>,
+    pub heads: Vec<Range<usize>>,
+    pub clusters: Vec<Range<u32>>,
+}
+
+impl Moved {
+    /// Number of moved targets.
+    pub fn target_count(&self) -> usize {
+        self.targets.iter().map(|r| r.len()).sum()
+    }
+}
+
 /// Writes the delta's positions (records resolved to `starts`) into the
 /// targets and their heads. Returns true when the cluster split of `layout`
-/// still holds for the new positions (else the caller rebuilds it).
-pub fn move_targets(targets: &mut [RenderTarget], heads: &mut [Head], layout: &LayoutIndex, starts: &[usize], delta: &LayoutDelta) -> bool {
+/// still holds for the new positions (else the caller rebuilds it), and the
+/// moved ranges (clusters as in `layout`, valid only when the split held).
+pub fn move_targets(targets: &mut [RenderTarget], heads: &mut [Head], layout: &LayoutIndex, starts: &[usize], delta: &LayoutDelta) -> (bool, Moved) {
     let mut clusters_kept = true;
+    let mut moved = Moved::default();
     let mut at = 0;
     for (&(group, n), &start) in delta.fixtures.iter().zip(starts) {
         for (t, p) in targets[start..start + n].iter_mut().zip(&delta.xyz[at..at + n]) {
@@ -225,6 +246,13 @@ pub fn move_targets(targets: &mut [RenderTarget], heads: &mut [Head], layout: &L
         // Heads of the fixture: a contiguous run of `heads` ((fixture, head) order).
         let lo = heads.partition_point(|h| h.group < group);
         let hi = lo + heads[lo..].partition_point(|h| h.group <= group);
+        moved.targets.push(start..start + n);
+        moved.heads.push(lo..hi);
+        // Clusters are numbered in target order and never span fixtures:
+        // the fixture's clusters are one contiguous id range.
+        let ids = layout.cluster_of[start..start + n].iter().copied().filter(|&c| c != NONE);
+        let (first, last) = ids.fold((NONE, 0), |(f, _), c| (f.min(c), c));
+        moved.clusters.push(if first == NONE { 0..0 } else { first..last + 1 });
         let fixture_heads = &mut heads[lo..hi];
         let mut placed = vec![false; fixture_heads.len()];
         let mut prev: Option<usize> = None;
@@ -249,7 +277,7 @@ pub fn move_targets(targets: &mut [RenderTarget], heads: &mut [Head], layout: &L
             prev = Some(i);
         }
     }
-    clusters_kept
+    (clusters_kept, moved)
 }
 
 // ── Heads ────────────────────────────────────────

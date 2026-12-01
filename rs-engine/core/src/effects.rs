@@ -201,6 +201,32 @@ pub struct EffectsCache {
     factors: Vec<f32>,
 }
 
+impl EffectsCache {
+    /// Layout delta without a changed cluster split: refreshes the segment
+    /// and texture caches of the moved clusters (`clusters`: global cluster
+    /// id ranges) in every plan of layout `layout_rev`, instead of dropping
+    /// the plans. `frame` must hold the new positions and projections.
+    pub fn update_moved(&mut self, layout_rev: u64, clusters: &[std::ops::Range<u32>], frame: &EffectsFrame) {
+        for plan in self.plans.iter_mut().filter(|p| p.layout_rev == layout_rev) {
+            let EffectPlan { clusters: ids, segments, textures, .. } = plan;
+            let refs = ClusterRefs { ids, clusters: &frame.layout.clusters, targets: frame.targets, views: frame.views, fixture_hashes: frame.fixture_hashes, parallel: false };
+            for r in clusters {
+                // Plan clusters are in id order: the moved ones are one run.
+                let ks = ids.partition_point(|&c| c < r.start)..ids.partition_point(|&c| c < r.end);
+                if ks.is_empty() {
+                    continue;
+                }
+                for c in segments.iter_mut().flatten() {
+                    c.update(&refs, ks.clone());
+                }
+                for c in textures.iter_mut().flatten() {
+                    c.update(&refs, ks.clone());
+                }
+            }
+        }
+    }
+}
+
 // ── Render ───────────────────────────────────────
 
 /// Frame constants of one effect.
