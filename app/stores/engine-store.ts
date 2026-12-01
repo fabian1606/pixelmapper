@@ -563,9 +563,6 @@ export const useEngineStore = defineStore('engine', () => {
    * used to notify. UI that derives values from `chaserConfig` reads it.
    */
   const channelValuesTick = ref(0);
-  // Every history step (execute, undo, redo, remote) may change values: the
-  // tick follows synchronously, like a deep reactive config notified.
-  watch(() => useHistory().version.value, () => { channelValuesTick.value++; }, { flush: 'sync' });
 
   // ── Universe tracking ─────────────────────────────────────────────────────
 
@@ -1098,6 +1095,10 @@ export const useEngineStore = defineStore('engine', () => {
     onHistoryApplied((_origin, command) => {
       historyNoted = true;
       const touched = touchedFixturesOf(command);
+      // Value readers follow a history step synchronously when it may have
+      // changed values (unknown commands, or touched fixtures whose chasers
+      // differ from the last sync), as a deep reactive config notified.
+      if (!touched || sync.valuesChanged(touched)) channelValuesTick.value++;
       if (!touched) historyTouched = null;
       else if (historyTouched) for (const f of touched) historyTouched.add(f);
     });
