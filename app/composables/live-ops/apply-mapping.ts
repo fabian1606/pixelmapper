@@ -10,7 +10,7 @@ import { setEffectTrigger } from './effect-trigger';
 import { setEffectParam } from './effect-param';
 import { faderToSpeed } from '~/utils/live/speed-fader';
 import { INSTANT_GLOBAL_FUNCTIONS } from '~/utils/live/button-actions';
-import { createIdLookup } from '~/utils/engine/id-index';
+import { createLiveIdLookup } from '~/utils/engine/live-fixture-lookup';
 import type { Fixture } from '~/utils/engine/core/fixture';
 
 /**
@@ -79,7 +79,8 @@ export function getFixturesForDimmerGroup(mapping: LiveMapping): any[] {
   const engineStore = useEngineStore();
 
   if (mapping.fixtureId != null && !mapping.groupId) {
-    const f = engineStore.flatFixtures.find((f: any) => f.id === mapping.fixtureId);
+    // The store's fixture index (first match, as the scan it replaces).
+    const f = createLiveIdLookup(engineStore.flatFixtures as Fixture[], engineStore, 1)(mapping.fixtureId);
     return f ? [f] : [];
   }
 
@@ -157,7 +158,8 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
       }
       engineStore.triggerCanvasSync?.(fixtures); // only the group's fixtures changed (sync hint)
     } else if (mapping.fixtureId != null && mapping.channelOffset != null) {
-      const fixture = engineStore.flatFixtures.find((f: any) => f.id === mapping.fixtureId);
+      // The store's fixture index (first match, as the scan it replaces).
+      const fixture = createLiveIdLookup(engineStore.flatFixtures as Fixture[], engineStore, 1)(mapping.fixtureId);
       const ch = fixture?.channels[mapping.channelOffset];
       if (ch) {
         ch.chaserConfig.stepValues = [dmxValue];
@@ -198,8 +200,8 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
   } else if (mapping.type === 'position-recall' && mapping.positionId && active) {
     const position = store.savedPositions.find((p: any) => p.id === mapping.positionId);
     if (position) {
-      // One id index per recall (was a fixture scan per snapshot channel).
-      const byId = createIdLookup(engineStore.flatFixtures as Fixture[], position.snapshot.length);
+      // The store's fixture index (was a fixture scan per snapshot channel).
+      const byId = createLiveIdLookup(engineStore.flatFixtures as Fixture[], engineStore, position.snapshot.length);
       // Recalled fixtures: the store syncs only these (sync hint).
       const recalled = new Set<Fixture>();
       for (const snap of position.snapshot) {

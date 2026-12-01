@@ -43,6 +43,16 @@ Commands and gesture handlers must stay linear in the size of the edit:
   `indexById` = first match like `find`, `indexPositions` = like `indexOf`,
   `createIdLookup` = plain `find` for a handful of lookups). Never `find`
   over all fixtures per snapshot / changed channel.
+- UI, gesture and live-op code that looks up fixtures of the store's live
+  list uses the engine store's index (`getFixtureById`, `fixtureIndexOf`,
+  `usedUniverseSet`) through `~/utils/engine/live-fixture-lookup.ts`
+  (`createFixtureListLookup`, `createLiveIdLookup`, `liveFixtureByStringId`
+  for `String(id)` matches): the store index when the list IS the live
+  `flatFixtures`, the plain scan / per-call index otherwise (replay
+  contexts, snapshots, tests). Commands keep `id-index.ts` (their list is
+  the replay context's). Sidebar shift-range selection reads a cached
+  visible-row index (`visible-row-order.ts`, rebuilt per tree change /
+  `groupExpandVersion`).
 - Edit sibling lists in bulk (`~/utils/engine/scene-tree-batch.ts`:
   `positionsInContainers`, `removeFromContainers`, `insertAscending`) and
   links via `FixtureGroup.addLinks` / `removeLinks` / `insertLinksAt` /

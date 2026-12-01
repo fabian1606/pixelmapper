@@ -12,6 +12,7 @@
  */
 import { useEngineStore } from '~/stores/engine-store';
 import type { Fixture } from '~/utils/engine/core/fixture';
+import { liveFixtureByStringId } from '~/utils/engine/live-fixture-lookup';
 import type { CoreReadApi, FixtureInfo } from '../read-api';
 
 /** Anything with a fixture / node id. */
@@ -45,13 +46,11 @@ export function createIdResolver(read: CoreReadApi): (id: string | number) => st
 }
 
 /**
- * Lookup of live fixture models by loose id over the store's `flatFixtures`,
- * built on first use. Equals `flatFixtures.find(f => String(f.id) === String(id))`.
+ * Lookup of live fixture models by loose id through the engine store's
+ * fixture index (no per-call index build). Equals
+ * `flatFixtures.find(f => String(f.id) === String(id))`.
  */
 export function createLiveFixtureLookup(): (id: string | number) => Fixture | undefined {
-  let index: Map<string, Fixture> | undefined;
-  return (id) => {
-    index ??= indexByStringId(useEngineStore().flatFixtures as Fixture[]);
-    return index.get(String(id));
-  };
+  const store = useEngineStore();
+  return id => liveFixtureByStringId(store, id);
 }

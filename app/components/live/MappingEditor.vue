@@ -394,7 +394,7 @@ function setDimmerGroup(raw: string) {
           @change="(e) => patch({ ...mapping, channelOffset: Number((e.target as HTMLSelectElement).value) })"
         >
           <option value="">— choose channel —</option>
-          <option v-for="(ch, idx) in engineStore.flatFixtures.find(f => f.id === mapping.fixtureId)?.channels ?? []" :key="idx" :value="idx">
+          <option v-for="(ch, idx) in (mapping.fixtureId != null ? engineStore.getFixtureById(mapping.fixtureId)?.channels : undefined) ?? []" :key="idx" :value="idx">
             {{ ch.oflChannelName || `Ch ${idx}` }}
           </option>
         </select>

@@ -49,7 +49,8 @@ function applyValues(p: Vec2) {
     return;
   }
   if (mapping.type !== 'channel' || mapping.fixtureId == null || mapping.channelOffset == null) return;
-  const fixture = engineStore.flatFixtures.find(f => f.id === mapping.fixtureId);
+  // The store's fixture index (first match; runs per pointer move).
+  const fixture = engineStore.getFixtureById(mapping.fixtureId);
   if (!fixture) return;
   const chX = fixture.channels[mapping.channelOffset];
   const chY = fixture.channels[mapping.channelOffset + 1];
