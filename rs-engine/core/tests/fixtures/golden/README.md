@@ -11,8 +11,12 @@ does not touch them:
 
 | Side | Scenarios | Packets | Engine | Files |
 |------|-----------|---------|--------|-------|
-| TS | `app/utils/engine/golden-frames.test.ts` (+ `golden/*.ts`): app model objects (`Fixture`, `Effect`, `ModifierInstance`, intensity levels, overrides, highlight) | built by the real builders (`binary-encoder.ts`, `intensity.ts`, `overrides.ts`, `highlight-overlay.ts`) at test time | the WASM engine (`rs-engine/core/pkg`) + JS plugin bridge | `ts/*.json` |
-| Rust | `rs-engine/core/tests/golden.rs`: built through the public Rust API (`sync_layout`, `sync_channels`, `sync_effects`, `sync_modifiers`, `set_intensity`, `output.*`) | none | native `EffectEngine`, plugins through `WasmtimeRuntime` | `rust/*.json` |
+| TS | `app/utils/engine/golden-frames.test.ts` + `app/utils/engine/golden/scenarios-{chasers,effects,modifiers,output}.ts`: app model objects (`Fixture`, `Effect`, `ModifierInstance`, intensity levels, overrides, highlight) and a time line of engine calls | built by the real builders (`binary-encoder.ts`, `intensity.ts`, `overrides.ts`, `highlight-overlay.ts`) on every run | the WASM engine (`rs-engine/core/pkg`) + JS plugin bridge | `ts/*.json` |
+| Rust | `rs-engine/core/tests/golden.rs` (harness) + `tests/golden/{chasers,effects,modifiers,output}.rs`: built through the public Rust API (`sync_layout`, `sync_channels`, `sync_effects`, `sync_modifiers`, `set_intensity`, `output.*`, tempo calls) | none | native `EffectEngine`, plugins through `WasmtimeRuntime` | `rust/*.json` |
+
+If a later change renames or reshapes a public API the Rust scenarios use
+(e.g. `head_index: u16` → `u32`), adapt the scenario code mechanically; the
+recorded files stay as they are.
 
 The parity fixtures (`../parity/`) are a different net: they pin native ==
 WASM for the same recorded packets and must be regenerated (`bun run
@@ -42,7 +46,8 @@ the golden frames here still pass unchanged.
       { "t": 1250, "len": 512, "dmx": "00ff80…" },   // bytes 0..last non-zero, hex
       { "t": 1266, "len": 1024, "fnv": "a1b2…" }     // large frames: FNV-1a 64 of all `len` bytes
     ],
-    "digest": "0123456789abcdef" // FNV-1a 64 over every rendered frame (u32 LE length + bytes each)
+    "digest": "0123456789abcdef", // FNV-1a 64 over every rendered frame (u32 LE length + bytes each)
+    "rendered": 250               // Rust files only: number of rendered frames (informational)
   }]
 }
 ```
@@ -59,8 +64,13 @@ the golden frames here still pass unchanged.
 ```bash
 bun run build:wasm                                             # TS side needs a current core pkg
 bunx vitest run app/utils/engine/golden-frames.test.ts        # verify TS goldens
-cd rs-engine && cargo test --features native-runtime --test golden   # verify Rust goldens
+cd rs-engine && cargo test --test golden                      # verify Rust goldens without plugins
+cd rs-engine && cargo test --features native-runtime --test golden   # … including the modifier group
 ```
+
+Related nets: `tests/scale.rs` (every channel of a 10k / 1M "own value per
+pixel" rig equals its programmed value or the per-channel chaser reference)
+and `tests/parity.rs` (native == WASM on the recorded parity packets).
 
 ## Regenerating — only for intended behaviour changes
 

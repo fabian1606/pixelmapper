@@ -27,6 +27,14 @@ cargo run --release --example render_bench --features native-runtime
 | `mod-scalar-1` / `mod-scalar-4` / `mod-rgb-1` | `chasers-shared` + 1 / 4 scalar or 1 rgb modifier on a cheap native stand-in plugin (one sine per sample: engine overhead only) |
 | `plugin-<name>` | `chasers-shared` + one instance of each built-in plugin through `WasmtimeRuntime`, default runtime config; params, signature, output, blend from the plugin's parity fixture (`tests/fixtures/parity/<name>.json`), fixture mask and channel-type filter cleared so it targets every channel / head |
 
+## Safety net (behaviour must not change)
+
+Every performance change must keep these green without regenerating anything:
+
+- Golden frames (`rs-engine/core/tests/fixtures/golden/README.md`): TS scenarios from app model objects through the real packet builders into the WASM engine (`bunx vitest run app/utils/engine/golden-frames.test.ts`) and Rust scenarios through the public API (`cd rs-engine && cargo test --features native-runtime --test golden`); both independent of the packet format.
+- Scale correctness: `cargo test --test scale` / `cargo test --release --test scale -- --ignored`.
+- Parity native == WASM: `cargo test --features native-runtime --test parity` (regenerate its packets with `bun run gen:parity` after a format change, only while the golden frames pass unchanged).
+
 ## Environment
 
 - Date: 2026-12-01
