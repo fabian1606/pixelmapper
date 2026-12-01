@@ -5,7 +5,6 @@ import type { ContentPluginManifest } from '@pixelmapper/plugin-toolchain/types'
 import { encodeParams } from '@pixelmapper/plugin-toolchain/params';
 import { modifierKey } from '~/utils/engine/modifiers';
 import { STAGE_SIZE_METERS } from '~/utils/engine/constants';
-import { fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
 import type { Vec3 } from '~/utils/geometry/fixture-world-3d';
 import { resolveDistribution, usesRanks } from '~/utils/engine/distribution/resolve';
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
@@ -14,7 +13,7 @@ import { patternRanks } from '~/utils/effects/pattern';
 import type { PatternFixture, PatternGroup } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
 import { ChaserGrouper, sliceLength } from './chaser-groups';
-import { fixtureBeamPositions } from './layout-geometry';
+import { ChannelPositions } from './layout-geometry';
 import { VIEW_FACE_ID, viewFaceOrDefault } from '~/utils/views/view-faces';
 import { ELEMENT_BLEND_ID, elementBlend } from '~/utils/effects/element-blend';
 import { rowOf } from '~/utils/effects/element-rows';
@@ -35,6 +34,19 @@ export const TYPE_INTENSITY_BIN = 0x18;
 export const TYPE_OVERRIDES_BIN = 0x19;
 /** Highlight blink slots, on top of everything (ABI 10; see utils/engine/highlight-overlay.ts). */
 export const TYPE_HIGHLIGHT_BIN = 0x1a;
+/**
+ * Channels delta (ABI 12): same payload as `TYPE_CHAN_BIN` for a subset of
+ * the channels. The engine treats both alike; the hosts keep deltas in an
+ * ordered log for replay (a full 0x15 drops the logged 0x1B deltas).
+ */
+export const TYPE_CHAN_DELTA = 0x1b;
+/**
+ * Layout delta (ABI 12): new positions of existing fixtures, no structural
+ * change (`buildLayoutDeltaBin`). A full 0x14 drops the logged 0x1C deltas.
+ */
+export const TYPE_LAYOUT_DELTA = 0x1c;
+/** Intensity factors per class of the intensity map 0x18 (ABI 12; see utils/engine/intensity.ts). */
+export const TYPE_INTENSITY_FACTORS = 0x1d;
 
 /**
  * Bytes of the engine frame header: `u8 type; u32 payloadLength (LE)`. Engine
@@ -196,7 +208,7 @@ export const METERS_PER_WORLD_UNIT = STAGE_SIZE_METERS;
 const LAYOUT_FIXTURE_BYTES = 12;
 const LAYOUT_CHANNEL_BYTES = 32;
 
-export function buildLayoutBin(fixtures: Fixture[]): Uint8Array {
+export function buildLayoutBin(fixtures: readonly Fixture[]): Uint8Array {
   let channelCount = 0;
   for (const f of fixtures) channelCount += f.channels.length;
   const w = new BufWriter(8 + fixtures.length * LAYOUT_FIXTURE_BYTES + channelCount * LAYOUT_CHANNEL_BYTES);
@@ -211,48 +223,20 @@ export function buildLayoutBin(fixtures: Fixture[]): Uint8Array {
     w.u32(fixtureIdHash(f.id));
     w.u32(f.channels.length);
     const base = f.startAddress - 1;
-    // Head index per beam id (the last beam with an id wins, as a `Map`
-    // built from the list); world positions are computed once per beam with
-    // one rotation matrix per fixture (bit-identical to `beamWorld3`).
-    const beams = f.beams;
-    const indexById = new Map<string, number>();
-    for (let b = 0; b < beams.length; b++) indexById.set(beams[b]!.id, b);
-    const position = beams.length > 0 ? fixtureBeamPositions(f) : null;
-    const xyz = new Float64Array(beams.length * 3);
-    const known = new Uint8Array(beams.length);
-    const origin = fixtureOrigin3(f);
-    // Consecutive channels of one head share the lookup.
-    let lastId: string | undefined;
-    let lastIndex: number | undefined;
+    // Head index and world position per channel (shared with the layout
+    // delta 0x1C, so both write bit-identical coordinates).
+    const pos = new ChannelPositions(f);
 
     for (const ch of f.channels) {
-      // Channel position = its beam's world position (kind beams via their
-      // offset, classic beams via the rotated local offset), else the origin.
-      // True 3D position (view faces plan, Phase 1): tilt / roll lift heads
-      // into z, x/y are the top view of that position.
-      const id = ch.beamId;
-      if (id !== lastId || lastIndex === undefined) {
-        lastId = id;
-        lastIndex = id !== undefined ? indexById.get(id) : undefined;
-      }
-      const head = lastIndex;
-      let x = origin.x, y = origin.y, z = origin.z;
-      if (id && head !== undefined) {
-        const o = head * 3;
-        if (!known[head]) {
-          const p3 = position!(beams[head]!);
-          xyz[o] = p3.x; xyz[o + 1] = p3.y; xyz[o + 2] = p3.z;
-          known[head] = 1;
-        }
-        x = xyz[o]!; y = xyz[o + 1]!; z = xyz[o + 2]!;
-      }
+      pos.resolve(ch);
+      const head = pos.head;
 
       w.u32(base + ch.addressOffset);
       w.u8(CHANNEL_TYPE_ID[ch.type] ?? 255);
-      w.f32(x);
-      w.f32(y);
+      w.f32(pos.x);
+      w.f32(pos.y);
       // v3: height above the floor, normalized like x/y — per head.
-      w.f32(z);
+      w.f32(pos.z);
 
       // Send resolution and fine offsets for 16-bit / 24-bit packing
       const res = ch.isFine ? 0 : (ch.resolution ?? 1);
@@ -272,6 +256,37 @@ export function buildLayoutBin(fixtures: Fixture[]): Uint8Array {
   return w.toPacket(TYPE_LAYOUT_BIN);
 }
 
+// ── Layout delta (TYPE_LAYOUT_DELTA 0x1C, ABI 12) ─────────────────────────────
+// `u32 count; { u32 groupIndex; u32 channelCount; { f32 x; f32 y; f32 z } }`:
+// new positions of existing fixtures (same channels, DMX, heads). Every
+// coordinate is the one `buildLayoutBin` writes for that channel.
+
+/**
+ * Encodes the positions of `fixtures[groupIndices[i]]` (group index = position
+ * in the flat fixture list, as in 0x14). The engine rejects the packet when a
+ * group is unknown or its channel count differs from its layout.
+ */
+export function buildLayoutDeltaBin(fixtures: readonly Fixture[], groupIndices: readonly number[]): Uint8Array {
+  let channelCount = 0;
+  for (const g of groupIndices) channelCount += fixtures[g]?.channels.length ?? 0;
+  const w = new BufWriter(4 + groupIndices.length * 8 + channelCount * 12);
+  w.u32(groupIndices.length);
+  for (const g of groupIndices) {
+    const f = fixtures[g];
+    if (!f) throw new RangeError(`buildLayoutDeltaBin: no fixture at group index ${g}`);
+    w.u32(g);
+    w.u32(f.channels.length);
+    const pos = new ChannelPositions(f);
+    for (const ch of f.channels) {
+      pos.resolve(ch);
+      w.f32(pos.x);
+      w.f32(pos.y);
+      w.f32(pos.z);
+    }
+  }
+  return w.toPacket(TYPE_LAYOUT_DELTA);
+}
+
 // ── Channels packet (TYPE_CHAN_BIN 0x15, v3) ──────────────────────────────────
 // Groups channels with identical chaser configs to reduce size. v2 (ABI 2)
 // appends `u8 playback; f32 cycle; u8 lengthCount; f32[] stepLengths` to
@@ -282,8 +297,13 @@ export function buildLayoutBin(fixtures: Fixture[]): Uint8Array {
  * Encodes the chasers of every channel, grouped by equal config
  * (`ChaserGrouper`, chaser-groups.ts). Takes the flat fixture list as today;
  * a later typed-array variant could feed `ChaserGrouper.add` directly.
+ * `type` = `TYPE_CHAN_DELTA` frames the same encoding of a subset of the
+ * fixtures as a delta (ABI 12).
  */
-export function buildChannelsBin(fixtures: Fixture[]): Uint8Array {
+export function buildChannelsBin(
+  fixtures: readonly Fixture[],
+  type: typeof TYPE_CHAN_BIN | typeof TYPE_CHAN_DELTA = TYPE_CHAN_BIN,
+): Uint8Array {
   let channelCount = 0;
   for (const f of fixtures) channelCount += f.channels.length;
   const grouper = new ChaserGrouper(channelCount);
@@ -318,7 +338,7 @@ export function buildChannelsBin(fixtures: Fixture[]): Uint8Array {
     for (let i = 0; i < nLengths; i++) w.f32(lengths![i]!);
   }
 
-  return w.toPacket(TYPE_CHAN_BIN);
+  return w.toPacket(type);
 }
 
 // ── Modifiers packet (TYPE_MODIFIERS_BIN 0x16, version 4) ───────────────────
