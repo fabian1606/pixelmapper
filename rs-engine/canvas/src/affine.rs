@@ -91,6 +91,24 @@ fn singular(m: &Mat2) -> (f32, f32, (f32, f32), (f32, f32)) {
     (l1.sqrt(), l2.sqrt(), v1, v2)
 }
 
+/// Smallest `min_half` for which `regularize(m, hw, hh, min_half)` widens
+/// the matrix (it is returned unchanged for every `min_half` ≤ this value);
+/// infinity when no direction is foreshortened. Lets the renderer keep
+/// per-fixture geometry static and rebuild only fixtures that collapse at
+/// the current zoom.
+pub fn collapse_threshold(m: &Mat2, hw: f32, hh: f32) -> f32 {
+    let (s1, s2, v1, v2) = singular(m);
+    let extent = |v: (f32, f32)| v.0.abs() * hw + v.1.abs() * hh;
+    // Widening along v happens iff σ·e < min(min_half, e), i.e. only for
+    // σ < 1 and then exactly when min_half > σ·e.
+    let mut t = f32::INFINITY;
+    for (s, v) in [(s1, v1), (s2, v2)] {
+        let e = extent(v);
+        if e > 0.0 && s < 1.0 { t = t.min(s * e); }
+    }
+    t
+}
+
 /// Widens a (nearly) degenerate matrix so the transformed rectangle
 /// ±hw × ±hh is at least `min_half` thick in every direction (never thicker
 /// than the unprojected rectangle). Matrices that need no widening are
@@ -184,6 +202,18 @@ mod tests {
         let (_, hy) = rect_half_extents(&r, 10.0, 10.0);
         assert!(hy >= MIN_HALF_EXTENT - 1e-3);
         assert!(det(&r).abs() > 1e-6);
+    }
+
+    #[test]
+    fn collapse_threshold_predicts_regularize() {
+        let cases: [Mat2; 4] = [rot(30.0), [1.0, 0.0, 0.0, 0.0], [0.5, 0.2, -0.3, 1.1], [0.9, 0.0, 0.0, 0.05]];
+        for m in cases {
+            let t = collapse_threshold(&m, 36.0, 18.0);
+            for min_half in [0.5f32, 1.0, 3.0, 6.0, 20.0, 60.0] {
+                let widened = regularize(&m, 36.0, 18.0, min_half) != m;
+                assert_eq!(widened, min_half > t, "m={m:?} min_half={min_half} t={t}");
+            }
+        }
     }
 
     #[test]

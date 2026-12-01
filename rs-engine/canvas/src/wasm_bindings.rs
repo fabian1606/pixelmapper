@@ -97,6 +97,22 @@ pub struct WasmCanvas {
     /// Roles of the focused effect by fixture id (reapplied after a fixture sync).
     #[wasm_bindgen(skip)]
     pub effect_roles: HashMap<String, crate::types::EffectRole>,
+    /// Derived per-layout data (draw bounds, instances) of `fixtures`.
+    #[wasm_bindgen(skip)]
+    pub scene: crate::scene::Scene,
+    /// Per-frame planning scratch.
+    #[wasm_bindgen(skip)]
+    pub planner: crate::frame::Planner,
+    /// Plan of `prepare_frame`, consumed by `render_prepared`.
+    #[wasm_bindgen(skip)]
+    pub prepared: Option<crate::frame::FramePlan>,
+    /// DMX input buffer the host fills in place (`dmx_input`).
+    #[wasm_bindgen(skip)]
+    pub dmx_in: Vec<u8>,
+    /// Instanced shape pass on femtovg's WebGL2 context.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(skip)]
+    pub gpu: Option<crate::gpu::GpuPass>,
 }
 
 #[wasm_bindgen]
@@ -114,6 +130,12 @@ impl WasmCanvas {
             svg_cache: HashMap::new(),
             remote_selection_colors: HashMap::new(),
             effect_roles: HashMap::new(),
+            scene: crate::scene::Scene::default(),
+            planner: crate::frame::Planner::default(),
+            prepared: None,
+            dmx_in: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            gpu: None,
         }
     }
 
@@ -134,8 +156,14 @@ impl WasmCanvas {
     /// WebGL renderer + femtovg canvas + label font (wasm only).
     #[cfg(target_arch = "wasm32")]
     fn init_gl_wasm(&mut self, html_canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
+        use wasm_bindgen::JsCast;
         let renderer = OpenGl::new_from_html_canvas(&html_canvas)
             .map_err(|e| JsValue::from_str(&format!("Failed to create OpenGl renderer: {:?}", e)))?;
+        // The same WebGL2 context (getContext returns the existing one) for the instanced pass.
+        let ctx = html_canvas.get_context("webgl2")?
+            .ok_or_else(|| JsValue::from_str("WebGL2 context unavailable"))?
+            .dyn_into::<web_sys::WebGl2RenderingContext>()?;
+        let gpu = crate::gpu::GpuPass::new(ctx).map_err(|e| JsValue::from_str(&format!("Instanced pass failed: {e}")))?;
 
         let mut femto_canvas = Canvas::new(renderer)
             .map_err(|e| JsValue::from_str(&format!("Failed to create Femtovg Canvas: {:?}", e)))?;
@@ -147,6 +175,9 @@ impl WasmCanvas {
         }
 
         self.canvas = Some(femto_canvas);
+        self.gpu = Some(gpu);
+        // A new context needs every instance uploaded again.
+        self.scene.realloc = true;
         Ok(())
     }
 }
@@ -165,6 +196,25 @@ impl WasmCanvas {
 // ── Pure (non-wasm) helpers, also used by native unit tests ────────────────
 
 impl WasmCanvas {
+    /// Writes the frame's colours and draws it (WebGL only).
+    fn render(&mut self, plan: crate::frame::FramePlan, dmx: &[u8], elapsed_ms: f64) {
+        let t_sec = elapsed_ms / 1000.0;
+        crate::render::update_colors(&mut self.scene, &self.fixtures, &plan, dmx, t_sec);
+        #[cfg(target_arch = "wasm32")]
+        if let (Some(canvas), Some(gpu)) = (&mut self.canvas, &mut self.gpu) {
+            let input = crate::render::FrameInput {
+                state: &self.render_state,
+                fixtures: &self.fixtures,
+                svg_cache: &self.svg_cache,
+                dmx,
+                t_sec,
+            };
+            crate::render::draw_frame(canvas, gpu, &mut self.scene, &mut self.planner, &plan, &input);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = plan;
+    }
+
     /// Replaces the fixture list: depth sort (far → near = draw order; stable,
     /// so equal depths keep the payload order), SVG cache, spatial index and
     /// occlusion flags.
@@ -198,6 +248,13 @@ impl WasmCanvas {
             self.render_state.world_h,
         );
         self.update_occlusion();
+        self.rebuild_scene();
+    }
+
+    /// Rebuilds the derived per-layout data (after fixtures or world changed).
+    fn rebuild_scene(&mut self) {
+        self.scene = crate::scene::Scene::build(&self.fixtures, self.render_state.world());
+        self.prepared = None;
     }
 
     /// Marks fixtures whose center lies on a nearer fixture's body (simple
@@ -300,6 +357,7 @@ impl WasmCanvas {
         for f in &mut self.fixtures {
             f.selected = id_set.contains(&f.id);
         }
+        self.scene.refresh_rings(&self.fixtures);
     }
 
     /// Update remote collaborator selections. Accepts JSON: [{id, r, g, b}]
@@ -312,6 +370,7 @@ impl WasmCanvas {
         for f in &mut self.fixtures {
             f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
         }
+        self.scene.refresh_rings(&self.fixtures);
     }
 
     /// Member mode of the effect timeline. Accepts JSON
@@ -338,6 +397,7 @@ impl WasmCanvas {
         for f in &mut self.fixtures {
             f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
         }
+        self.scene.refresh_rings(&self.fixtures);
     }
 
     #[wasm_bindgen]
@@ -355,8 +415,15 @@ impl WasmCanvas {
 
     #[wasm_bindgen]
     pub fn set_world(&mut self, w: f32, h: f32) {
+        // Called every animation frame: only a real change rebuilds the layout data.
+        if self.render_state.world_w == w && self.render_state.world_h == h { return; }
         self.render_state.world_w = w;
         self.render_state.world_h = h;
+        if !self.fixtures.is_empty() {
+            self.spatial_index.rebuild(&self.fixtures, w, h);
+            self.update_occlusion();
+            self.rebuild_scene();
+        }
     }
 
     /// View face of the canvas (top 0, bottom 1, front 2, back 3, left 4,
@@ -381,11 +448,43 @@ impl WasmCanvas {
         self.render_state.marquee_ey = ey;
     }
 
+    /// Draws one frame with the given DMX buffer (copied in by wasm-bindgen).
     #[wasm_bindgen]
     pub fn draw(&mut self, dmx_buffer: &[u8], elapsed_ms: f64) {
-        if let Some(canvas) = &mut self.canvas {
-            crate::render::draw_frame(canvas, &self.render_state, &self.fixtures, &self.svg_cache, dmx_buffer, elapsed_ms / 1000.0);
-        }
+        let plan = crate::render::prepare_frame(&mut self.planner, &mut self.scene, &self.fixtures, &self.render_state);
+        self.render(plan, dmx_buffer, elapsed_ms);
+    }
+
+    /// First half of a frame without copying the whole DMX buffer: plans
+    /// the frame for the current camera and returns the DMX range
+    /// `[lo, hi)` the visible fixtures read. The host copies that range
+    /// into `dmx_input()` and calls `render_prepared`.
+    #[wasm_bindgen]
+    pub fn prepare_frame(&mut self) -> Vec<u32> {
+        let plan = crate::render::prepare_frame(&mut self.planner, &mut self.scene, &self.fixtures, &self.render_state);
+        let (lo, hi) = crate::render::dmx_range(&self.scene, &plan);
+        self.prepared = Some(plan);
+        vec![lo, hi]
+    }
+
+    /// View of the canvas's own DMX buffer (resized to `len`), filled in
+    /// place by the host. Re-fetch it every frame: a memory growth detaches it.
+    #[wasm_bindgen]
+    pub fn dmx_input(&mut self, len: usize) -> js_sys::Uint8Array {
+        if self.dmx_in.len() != len { self.dmx_in.resize(len, 0); }
+        // SAFETY: the view is used synchronously by the host before any
+        // further call into this module could reallocate the buffer.
+        unsafe { js_sys::Uint8Array::view(&self.dmx_in) }
+    }
+
+    /// Second half of a frame: draws the plan of `prepare_frame` with the
+    /// DMX buffer filled through `dmx_input` (no-op without a plan).
+    #[wasm_bindgen]
+    pub fn render_prepared(&mut self, elapsed_ms: f64) {
+        let Some(plan) = self.prepared.take() else { return };
+        let dmx = std::mem::take(&mut self.dmx_in);
+        self.render(plan, &dmx, elapsed_ms);
+        self.dmx_in = dmx;
     }
 
     /// Hit test in viewport space: the nearest fixture under the point

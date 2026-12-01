@@ -1,0 +1,330 @@
+//! Per-layout derived data of the fixture list: draw bounds (and their
+//! R-tree for culling), label anchors, DMX spans and the instance buffers
+//! of the instanced pass. Built once per `load_fixtures`, never per frame;
+//! selection changes only rewrite ring colours.
+
+use rstar::{AABB, RTree, RTreeObject};
+use crate::affine::{self, MIN_HALF_EXTENT};
+use crate::instances::{self, InstanceBuffers, LightLayout};
+use crate::photometry::PhotoRefs;
+use crate::types::{BodyPrimitive, FixtureCanvasData};
+
+/// Derived, camera-independent data of one fixture (index = draw order).
+#[derive(Debug, Clone)]
+pub struct FixtureInfo {
+    /// First instance and instance count in `Scene::inst`.
+    pub inst_start: u32,
+    pub inst_len: u32,
+    /// World-pixel bounds of everything drawn in world units
+    /// (min x, min y, max x, max y); screen-px extras come on top.
+    pub aabb: [f32; 4],
+    /// Label anchor in world px (centre x, lower edge y of the drawn shape).
+    pub label_anchor: (f32, f32),
+    /// `min_half` above which the fixture matrix gets widened (see `affine::collapse_threshold`).
+    pub t_crit: f32,
+    /// Effective regularization the instances were written with (0 = none).
+    pub built_widening: f32,
+    /// Smallest / largest DMX index the fixture reads (None without channels).
+    pub dmx: Option<(u32, u32)>,
+    /// Kind body (and its outline) drawn by the instanced pass.
+    pub body_instanced: bool,
+    /// Instanced body segments before the emitters (0 unless `body_instanced`).
+    pub body_segs: u32,
+    /// Start in `Scene::direct` of the per-beam R/G/B channel indices when
+    /// every beam is a plain RGB pixel (u32::MAX otherwise).
+    pub direct: u32,
+}
+
+/// Entry of the draw-bounds tree.
+#[derive(Debug, Clone)]
+pub struct BoundsNode {
+    pub index: u32,
+    pub env: AABB<[f32; 2]>,
+}
+
+impl RTreeObject for BoundsNode {
+    type Envelope = AABB<[f32; 2]>;
+
+    fn envelope(&self) -> Self::Envelope {
+        self.env
+    }
+}
+
+/// Derived data of the whole fixture list.
+#[derive(Default)]
+pub struct Scene {
+    pub info: Vec<FixtureInfo>,
+    /// Draw bounds of all fixtures (culling, overlap tests).
+    pub tree: RTree<BoundsNode>,
+    /// Union of all draw bounds.
+    pub bounds: Option<[f32; 4]>,
+    /// Instance buffers (world-space geometry + colours).
+    pub inst: InstanceBuffers,
+    /// Largest matrix stretch of any fixture: screen-px extras (rings,
+    /// marks) drawn in the fixture frame grow with it.
+    pub max_stretch: f32,
+    /// DMX indices [r, g, b] per beam of plain RGB fixtures (fast colour path).
+    pub direct: Vec<u32>,
+    /// Instance ranges whose geometry / colours changed since the last upload.
+    pub geom_dirty: Option<(usize, usize)>,
+    pub color_dirty: Option<(usize, usize)>,
+    /// Instance buffers were reallocated: upload everything.
+    pub realloc: bool,
+}
+
+/// Widening actually applied for `min_half` (0 when the matrix stays as is).
+pub fn effective_widening(t_crit: f32, min_half: f32) -> f32 {
+    if min_half > t_crit { min_half } else { 0.0 }
+}
+
+/// `min_half` of the drawn matrix at a zoom level (collapsed fixtures stay ≥ 1.5 px thick).
+pub fn draw_min_half(scale: f32) -> f32 {
+    MIN_HALF_EXTENT.max(1.5 / scale)
+}
+
+/// Grows an optional range to include [lo, hi).
+pub fn grow(range: &mut Option<(usize, usize)>, lo: usize, hi: usize) {
+    if lo >= hi { return; }
+    *range = Some(match *range {
+        None => (lo, hi),
+        Some((a, b)) => (a.min(lo), b.max(hi)),
+    });
+}
+
+impl Scene {
+    /// Builds all derived data. `fixtures` must be in draw order.
+    pub fn build(fixtures: &[FixtureCanvasData], world: (f32, f32)) -> Scene {
+        let mut scene = Scene { realloc: true, max_stretch: 1.0, ..Default::default() };
+        let mut nodes = Vec::with_capacity(fixtures.len());
+        for (i, f) in fixtures.iter().enumerate() {
+            let start = scene.inst.len();
+            let (hw, hh) = f.half_size();
+            let t_crit = if f.is_kind() { f32::INFINITY } else { affine::collapse_threshold(&f.transform, hw, hh) };
+            let widening = effective_widening(t_crit, MIN_HALF_EXTENT);
+            instances::push_fixture(&mut scene.inst, f, world, MIN_HALF_EXTENT);
+            let aabb = draw_bounds(f, world, t_crit.is_finite());
+            let body_segs = if f.is_kind() { instances::instanced_body(f).map(|s| s.len()) } else { None };
+            if !f.is_kind() {
+                scene.max_stretch = scene.max_stretch.max(affine::max_scale(&f.matrix(MIN_HALF_EXTENT)));
+            }
+            scene.bounds = Some(match scene.bounds {
+                None => aabb,
+                Some(b) => [b[0].min(aabb[0]), b[1].min(aabb[1]), b[2].max(aabb[2]), b[3].max(aabb[3])],
+            });
+            nodes.push(BoundsNode { index: i as u32, env: AABB::from_corners([aabb[0], aabb[1]], [aabb[2], aabb[3]]) });
+            scene.info.push(FixtureInfo {
+                inst_start: start as u32,
+                inst_len: (scene.inst.len() - start) as u32,
+                aabb,
+                label_anchor: label_anchor_world(f, world),
+                t_crit,
+                built_widening: widening,
+                dmx: dmx_span(f),
+                body_instanced: body_segs.is_some(),
+                body_segs: body_segs.unwrap_or(0) as u32,
+                direct: push_direct(&mut scene.direct, f),
+            });
+        }
+        scene.tree = RTree::bulk_load(nodes);
+        scene
+    }
+
+    /// Rewrites the ring colours after a selection / role change.
+    pub fn refresh_rings(&mut self, fixtures: &[FixtureCanvasData]) {
+        for (f, info) in fixtures.iter().zip(&self.info) {
+            if info.inst_len == 0 { continue; }
+            let min_half = if info.built_widening > 0.0 { info.built_widening } else { MIN_HALF_EXTENT };
+            if let Some((lo, hi)) = instances::write_ring_paint(&mut self.inst, info.inst_start as usize, f, min_half) {
+                grow(&mut self.geom_dirty, lo, hi);
+                grow(&mut self.color_dirty, lo, hi);
+            }
+        }
+    }
+
+    /// Rebuilds the geometry of a collapsed fixture for the current zoom
+    /// when its widening changed (no-op for all other fixtures).
+    pub fn rewiden(&mut self, i: usize, f: &FixtureCanvasData, world: (f32, f32), scale: f32) {
+        let info = &mut self.info[i];
+        if !info.t_crit.is_finite() || info.inst_len == 0 { return; }
+        let widening = effective_widening(info.t_crit, draw_min_half(scale));
+        if widening == info.built_widening { return; }
+        info.built_widening = widening;
+        let min_half = if widening > 0.0 { widening } else { MIN_HALF_EXTENT };
+        let (lo, hi) = (info.inst_start as usize, (info.inst_start + info.inst_len) as usize);
+        instances::write_fixture(&mut self.inst, lo, f, world, min_half);
+        grow(&mut self.geom_dirty, lo, hi);
+        grow(&mut self.color_dirty, lo, hi);
+    }
+}
+
+/// DMX indices [r, g, b] of a beam whose colour is exactly its red, green
+/// and blue channel (no dimmer, wheel or shutter): its light colour is then
+/// (dmx[r], dmx[g], dmx[b]), the same bytes `resolve_rgb` computes.
+fn direct_rgb(p: &PhotoRefs) -> Option<[u32; 3]> {
+    if !p.color_luts.is_empty() || !p.shutter_channels.is_empty() || !p.dimmer_indices.is_empty()
+        || p.legacy_dimmer.is_some() || p.color_channels.len() != 3 {
+        return None;
+    }
+    let mut out = [u32::MAX; 3];
+    for ch in p.color_channels {
+        let slot = match (ch.r, ch.g, ch.b) {
+            (255, 0, 0) => 0,
+            (0, 255, 0) => 1,
+            (0, 0, 255) => 2,
+            _ => return None,
+        };
+        if out[slot] != u32::MAX { return None; }
+        out[slot] = ch.index as u32;
+    }
+    Some(out)
+}
+
+/// Appends the direct RGB indices of all lit beams of a fixture; returns
+/// their start, or u32::MAX when any beam needs the general formula.
+fn push_direct(direct: &mut Vec<u32>, f: &FixtureCanvasData) -> u32 {
+    let refs: Vec<PhotoRefs> = match instances::light_layout(f) {
+        LightLayout::Single => vec![f.beams.first().map_or_else(|| PhotoRefs::from_fixture(f), PhotoRefs::from_beam)],
+        LightLayout::Multi => f.beams.iter().map(PhotoRefs::from_beam).collect(),
+        LightLayout::Kind => f.beams.iter().filter(|b| !b.emitters.is_empty()).map(PhotoRefs::from_beam).collect(),
+        LightLayout::None => return u32::MAX,
+    };
+    let mut idx = Vec::with_capacity(refs.len() * 3);
+    for r in &refs {
+        match direct_rgb(r) {
+            Some(rgb) => idx.extend_from_slice(&rgb),
+            None => return u32::MAX,
+        }
+    }
+    let start = direct.len() as u32;
+    direct.extend_from_slice(&idx);
+    start
+}
+
+/// Smallest / largest DMX index of all beams and the fixture-level channels.
+fn dmx_span(f: &FixtureCanvasData) -> Option<(u32, u32)> {
+    let spans = f.beams.iter().map(|b| PhotoRefs::from_beam(b).dmx_span())
+        .chain(std::iter::once(PhotoRefs::from_fixture(f).dmx_span()));
+    spans.flatten().fold(None, |acc, (lo, hi)| match acc {
+        None => Some((lo as u32, hi as u32)),
+        Some((a, b)) => Some((a.min(lo as u32), b.max(hi as u32))),
+    })
+}
+
+/// World-pixel bounds of everything a fixture draws in world units.
+/// `collapsible`: the matrix may get widened at low zoom, so the bounds
+/// also cover the unprojected footprint.
+fn draw_bounds(f: &FixtureCanvasData, world: (f32, f32), collapsible: bool) -> [f32; 4] {
+    let wx = f.world_x * world.0;
+    let wy = f.world_y * world.1;
+    if f.is_kind() {
+        return kind_bounds(f, wx, wy);
+    }
+    let m = f.matrix(MIN_HALF_EXTENT);
+    let (hw, hh) = f.half_size();
+    let max_r = (f.width * 16.0).max(f.height * 16.0);
+    // Row norms: half extents of a transformed circle of radius 1.
+    let (nx, ny) = ((m[0] * m[0] + m[2] * m[2]).sqrt(), (m[1] * m[1] + m[3] * m[3]).sqrt());
+    let mut ex = nx * max_r;
+    let mut ey = ny * max_r;
+    let head_r = if instances::light_layout(f) == LightLayout::Multi { instances::multi_head_radius(f) } else { 0.0 };
+    let (rx, ry) = affine::rect_half_extents(&m, hw + head_r, hh + head_r);
+    ex = ex.max(rx);
+    ey = ey.max(ry);
+    if collapsible {
+        // Widening never exceeds the unprojected footprint.
+        let r = (hw * hw + hh * hh).sqrt().max(max_r) + head_r;
+        ex = ex.max(r);
+        ey = ey.max(r);
+    }
+    [wx - ex, wy - ey, wx + ex, wy + ey]
+}
+
+/// Bounds of a kind fixture: body, emitters, handles and the AABB outline.
+fn kind_bounds(f: &FixtureCanvasData, wx: f32, wy: f32) -> [f32; 4] {
+    let (hw, hh) = f.half_size();
+    let mut b = [wx - hw, wy - hh, wx + hw, wy + hh];
+    let mut add = |x: f32, y: f32, r: f32| {
+        b[0] = b[0].min(x - r);
+        b[1] = b[1].min(y - r);
+        b[2] = b[2].max(x + r);
+        b[3] = b[3].max(y + r);
+    };
+    for p in &f.body {
+        match p {
+            BodyPrimitive::Polyline { points, width, .. } => {
+                for q in points { add(q[0], q[1], width / 2.0); }
+            }
+            BodyPrimitive::Polygon { points, .. } => {
+                for q in points { add(q[0], q[1], 0.0); }
+            }
+            BodyPrimitive::Circle { center, radius, .. } => add(center[0], center[1], *radius),
+            BodyPrimitive::Rect { rect, .. } => {
+                add(rect[0], rect[1], 0.0);
+                add(rect[0] + rect[2], rect[1] + rect[3], 0.0);
+            }
+        }
+    }
+    for beam in &f.beams {
+        let r = if beam.emitter_radius > 0.0 { beam.emitter_radius } else { 4.0 };
+        for e in &beam.emitters { add(e[0], e[1], r); }
+    }
+    for h in &f.handles { add(h.x, h.y, 0.0); }
+    b
+}
+
+/// Returns the label anchor in WORLD pixels: (center x, lower edge y) of the
+/// shape actually drawn for the fixture, so the label sits right below it
+/// regardless of shape, aspect ratio or rotation.
+pub fn label_anchor_world(fixture: &FixtureCanvasData, world: (f32, f32)) -> (f32, f32) {
+    let wx = fixture.world_x * world.0;
+    let wy = fixture.world_y * world.1;
+
+    if fixture.is_kind() {
+        // Kind geometry is already in world pixels → use its bounding box.
+        let (mut min_x, mut max_x, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let mut add = |x: f32, y: f32| {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        };
+        for p in &fixture.body {
+            match p {
+                BodyPrimitive::Polyline { points, width, .. } => {
+                    for q in points { add(q[0], q[1] + width / 2.0); }
+                }
+                BodyPrimitive::Polygon { points, .. } => {
+                    for q in points { add(q[0], q[1]); }
+                }
+                BodyPrimitive::Circle { center, radius, .. } => {
+                    add(center[0] - radius, center[1] + radius);
+                    add(center[0] + radius, center[1] + radius);
+                }
+                BodyPrimitive::Rect { rect, .. } => {
+                    add(rect[0], rect[1] + rect[3]);
+                    add(rect[0] + rect[2], rect[1] + rect[3]);
+                }
+            }
+        }
+        for beam in &fixture.beams {
+            let r = if beam.emitter_radius > 0.0 { beam.emitter_radius } else { 4.0 };
+            for e in &beam.emitters { add(e[0], e[1] + r); }
+        }
+        if max_y.is_finite() {
+            return ((min_x + max_x) / 2.0, max_y);
+        }
+        // No geometry at all → AABB outline used for the selection ring.
+        return (wx, wy + fixture.height * 18.0);
+    }
+
+    // Projected matrix (top view without tilt: the plain rotation).
+    let m = fixture.matrix(MIN_HALF_EXTENT);
+    let half_extent_y = if fixture.svg.is_some() || fixture.beams.len() > 1 {
+        // Transformed rectangle (half sizes 18·w / 18·h).
+        let (hw, hh) = fixture.half_size();
+        affine::rect_half_extents(&m, hw, hh).1
+    } else {
+        // Transformed ellipse (radii 16·w / 16·h).
+        affine::ellipse_half_extent_y(&m, 16.0 * fixture.width, 16.0 * fixture.height)
+    };
+    (wx, wy + half_extent_y)
+}
