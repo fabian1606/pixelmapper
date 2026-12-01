@@ -10,12 +10,17 @@
 //
 // (from rs-engine/; an old checkout: `git archive <rev> rs-engine | tar -x`).
 // `RAYON_NUM_THREADS=1` runs the chunked loops in one chunk (thread-count
-// independence).
+// independence). With `--features native-runtime` it also digests stacks of
+// real plugins (the six built-ins and the golden probe) through
+// `WasmtimeRuntime` (`plugins-*` rows).
 
 #[path = "../tests/support/scale.rs"]
 mod scale;
 #[path = "../tests/support/stacks.rs"]
 mod stacks;
+#[cfg(feature = "native-runtime")]
+#[path = "../tests/support/plugins.rs"]
+mod plugins;
 
 use rs_engine_core::effects::EffectDef;
 use rs_engine_core::engine::{EffectEngine, ModifierInstance};
@@ -107,5 +112,38 @@ fn main() {
         // 16-bit dimmer / pan / tilt + RGBW fixtures (10 channels each).
         let mut e = stacks::wide_engine(n / 10, Box::new(NativeStandIn));
         println!("{n} wide-16bit {:016x}", digest(&mut e, &times));
+        #[cfg(feature = "native-runtime")]
+        plugin_digests(n, &times);
     }
+}
+
+/// Real plugins through wasmtime on own playing values: every plugin of the
+/// table alone (scalar ones on every channel, rgb ones on every head), then
+/// all of them stacked under the realistic effects. A plugin error is a
+/// failure (it would hide a difference behind a disabled instance).
+#[cfg(feature = "native-runtime")]
+fn plugin_digests(n: usize, times: &[f32]) {
+    let (table, blobs) = plugins::table();
+    let check = |e: &EffectEngine, events: &plugins::Events, name: &str| {
+        let errors: Vec<_> = events.lock().unwrap().iter().filter(|ev| matches!(ev, rs_engine_core::runtime_wasmtime::RuntimeEvent::PluginError { .. })).cloned().collect();
+        assert!(errors.is_empty() && e.instances.iter().all(|i| !i.disabled), "{name}: plugin errors {errors:?}");
+    };
+    for p in &table {
+        let (runtime, events) = plugins::runtime(&blobs);
+        let mut e = scale::build(n, Variant::OwnPlaying, false, Box::new(runtime)).engine;
+        e.sync_modifiers(vec![plugins::instance(0x300 + p.index, p)]);
+        let d = digest(&mut e, times);
+        check(&e, &events, &p.name);
+        println!("{n} plugins-{} {d:016x}", p.name);
+    }
+    let (runtime, events) = plugins::runtime(&blobs);
+    let mut e = scale::build(n, Variant::OwnPlaying, false, Box::new(runtime)).engine;
+    e.sync_effects(vec![
+        scale::effect(1, vec![scale::travel_segment()], vec![scale::texture(TextureKind::Noise, 7)]),
+        scale::effect(2, vec![scale::travel_segment()], vec![scale::texture(TextureKind::Sparkle, 8)]),
+    ]);
+    e.sync_modifiers(table.iter().map(|p| plugins::instance(0x400 + p.index, p)).collect());
+    let d = digest(&mut e, times);
+    check(&e, &events, "stack");
+    println!("{n} plugins-stack {d:016x}");
 }

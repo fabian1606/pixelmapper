@@ -13,6 +13,8 @@
 //   --sizes a,b,…   channel counts (k = 1,000, M = 1,000,000); default 10k,65k,250k,1M
 //   --frames n      max measured frames per case (default 100; fewer when a
 //                   case is slow, see FRAME_BUDGET)
+//   --time s        measuring time per case that limits the frame count
+//                   (default 3 s; `--frames 600 --time 60` = 600 frames)
 //   --case s        only cases whose id contains `s`
 //   --markdown      print the result table as Markdown
 //   --serial        render on one thread (`EffectEngine::set_parallel(false)`,
@@ -23,9 +25,15 @@
 // the default config. Plugin params, signature, output and blend are read by
 // replaying the single-plugin parity fixtures. An instance the runtime
 // disables (trap, memory cap, budget, timeout) is reported as `TRAP`.
+// `realistic-plugins-2` / `-4` are the realistic stack with real built-in
+// plugins (golden default params, `tests/support/plugins.rs`) instead of
+// the stand-in: waveform (scalar, every channel) + color-adjust (rgb, every
+// head), and additionally sequencer (scalar) + corner-wave (rgb).
 
 #[path = "../tests/support/scale.rs"]
 mod scale;
+#[path = "../tests/support/plugins.rs"]
+mod plugins;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -62,6 +70,8 @@ struct Args {
     case: Option<String>,
     markdown: bool,
     serial: bool,
+    /// Measuring time per case (limits the frame count).
+    time: Duration,
 }
 
 /// Parses `10k`, `65000`, `1M`.
@@ -78,7 +88,7 @@ fn parse_size(s: &str) -> usize {
 
 /// Reads the command line (see the header).
 fn parse_args() -> Args {
-    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false, serial: false };
+    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false, serial: false, time: FRAME_BUDGET };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -87,8 +97,9 @@ fn parse_args() -> Args {
             "--case" => args.case = it.next(),
             "--markdown" => args.markdown = true,
             "--serial" => args.serial = true,
+            "--time" => args.time = Duration::from_secs_f64(it.next().expect("--time s").parse::<f64>().expect("--time s")),
             "-h" | "--help" => {
-                println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown] [--serial]");
+                println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown] [--serial] [--time s]");
                 std::process::exit(0);
             }
             other => panic!("unknown argument {other:?} (see --help)"),
@@ -214,7 +225,8 @@ fn trap_reason(e: &EffectEngine, events: &Events) -> Option<String> {
 }
 
 /// Renders warm-up frames, then up to `max_frames` measured 16 ms frames.
-fn measure(e: &mut EffectEngine, max_frames: usize, events: &Events) -> Outcome {
+/// `budget`: measuring time (about; limits the frame count).
+fn measure(e: &mut EffectEngine, max_frames: usize, budget: Duration, events: &Events) -> Outcome {
     events.lock().unwrap().clear();
     let mut time = 1000.0f32;
     let mut frame = |e: &mut EffectEngine| {
@@ -232,7 +244,7 @@ fn measure(e: &mut EffectEngine, max_frames: usize, events: &Events) -> Outcome 
     }
     // Adaptive frame count: about FRAME_BUDGET of measuring per case.
     let per_frame = (warm / WARMUP_FRAMES as u32).max(Duration::from_micros(1));
-    let frames = ((FRAME_BUDGET.as_secs_f64() / per_frame.as_secs_f64()) as usize).clamp(MIN_FRAMES.min(max_frames), max_frames);
+    let frames = ((budget.as_secs_f64() / per_frame.as_secs_f64()) as usize).clamp(MIN_FRAMES.min(max_frames), max_frames);
     let mut ms: Vec<f64> = Vec::with_capacity(frames);
     for _ in 0..frames {
         ms.push(frame(e).as_secs_f64() * 1e3);
@@ -305,11 +317,11 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
     // Own values: one ChannelEntry per channel.
     if want("static-own") {
         let mut e = build(Variant::OwnStatic, Box::new(NativeStandIn), res, "sync_channels (own)");
-        res.put("static-own", n, measure(&mut e, args.frames, &events));
+        res.put("static-own", n, measure(&mut e, args.frames, args.time, &events));
     }
     if want("chasers-own") {
         let mut e = build(Variant::OwnPlaying, Box::new(NativeStandIn), res, "sync_channels (own)");
-        res.put("chasers-own", n, measure(&mut e, args.frames, &events));
+        res.put("chasers-own", n, measure(&mut e, args.frames, args.time, &events));
     }
 
     // Own timing per channel: one distinct timing (step length) per channel.
@@ -318,7 +330,7 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
         let t = Instant::now();
         e.sync_channels(own_timing_entries(n));
         res.put("sync_channels (own timing)", n, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
-        res.put("chasers-own-timing", n, measure(&mut e, args.frames, &events));
+        res.put("chasers-own-timing", n, measure(&mut e, args.frames, args.time, &events));
     }
 
     // Realistic stack: own playing chasers + 2 effects (segment + texture
@@ -332,10 +344,26 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
         let t = Instant::now();
         e.render(1000.0 - TICK_MS, TICK_MS);
         res.put("realistic first frame", n, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
-        res.put("realistic", n, measure(&mut e, args.frames, &events));
+        res.put("realistic", n, measure(&mut e, args.frames, args.time, &events));
         if want("realistic-edit") {
             measure_edits(&mut e, n, args.frames, res);
         }
+    }
+
+    // Realistic stack with real built-in plugins through wasmtime.
+    for (id, names) in [("realistic-plugins-2", &["waveform", "color-adjust"][..]), ("realistic-plugins-4", &["waveform", "color-adjust", "sequencer", "corner-wave"][..])] {
+        if !want(id) {
+            continue;
+        }
+        let (table, blobs) = plugins::table();
+        let (runtime, plugin_events) = plugins::runtime(&blobs);
+        let mut e = build(Variant::OwnPlaying, Box::new(runtime), res, "sync_channels (own)");
+        e.sync_effects(realistic_effects());
+        e.sync_modifiers(names.iter().enumerate().map(|(k, name)| plugins::instance(0x200 + k as u32, plugins::find(&table, name))).collect());
+        let t = Instant::now();
+        e.render(1000.0 - TICK_MS, TICK_MS);
+        res.put(&format!("{id} first frame"), n, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
+        res.put(id, n, measure(&mut e, args.frames, args.time, &plugin_events));
     }
 
     // Shared playing chaser + effects / stand-in modifiers on top.
@@ -343,12 +371,12 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
     if shared.iter().any(|c| want(c)) {
         let mut e = build(Variant::SharedPlaying, Box::new(NativeStandIn), res, "sync_channels (shared)");
         if want("chasers-shared") {
-            res.put("chasers-shared", n, measure(&mut e, args.frames, &events));
+            res.put("chasers-shared", n, measure(&mut e, args.frames, args.time, &events));
         }
         for (id, effects) in [("effect-segment", scale::effects_segment()), ("effect-segment-noise", scale::effects_segment_noise()), ("effects-heavy-3", scale::effects_heavy())] {
             if want(id) {
                 e.sync_effects(effects);
-                res.put(id, n, measure(&mut e, args.frames, &events));
+                res.put(id, n, measure(&mut e, args.frames, args.time, &events));
                 e.sync_effects(vec![]);
             }
         }
@@ -360,7 +388,7 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
         for (id, list) in mods {
             if want(id) {
                 e.sync_modifiers(list);
-                res.put(id, n, measure(&mut e, args.frames, &events));
+                res.put(id, n, measure(&mut e, args.frames, args.time, &events));
                 e.sync_modifiers(vec![]);
             }
         }
@@ -396,7 +424,7 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
             e.sync_modifiers(vec![inst]);
             let outcome = match trap_reason(&e, &events) {
                 Some(r) => Outcome::Trap(format!("prepare: {r}")),
-                None => match measure(&mut e, args.frames, &events) {
+                None => match measure(&mut e, args.frames, args.time, &events) {
                     // Name the sample count: the memory cap is per call.
                     Outcome::Trap(r) => Outcome::Trap(format!("{samples} samples: {r}")),
                     timed => timed,

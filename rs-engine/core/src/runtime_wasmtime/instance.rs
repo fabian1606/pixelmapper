@@ -6,13 +6,26 @@
 // `env.abort`, `pm.budget`, `pm.log`), the same buffer protocol through
 // `pm_alloc` and the same budget accounting. Any deviation from the JS
 // runtime breaks parity (ADR 0005 D9), so keep both in lockstep.
+//
+// Samples are written straight into plugin memory from a `SampleFill` and
+// outputs read straight out of it (f32 in wasm memory is little-endian like
+// every supported host). A parallel render (parallel.rs) runs several
+// instances of one modifier on the thread pool; their stores then draw the
+// frame budget in batches from one shared pool (`set_pool`).
+
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 
 use wasmtime::{
     Caller, Extern, ExternType, Func, Instance, Memory, MemoryType, Module, ResourceLimiter, Store, Trap, TypedFunc,
 };
 
-use crate::runtime::{CTX_FIELDS, SAMPLE_FIELDS};
+use crate::runtime::{Sample, SampleFill, CTX_FIELDS, SAMPLE_FIELDS};
 use super::RuntimeConfig;
+
+// Samples and outputs are reinterpreted in place (`write_samples`, `read_f32`).
+#[cfg(target_endian = "big")]
+compile_error!("the native plugin runtime needs a little-endian host (wasm memory is little-endian)");
 
 // ── ABI constants ────────────────────────────────
 
@@ -24,6 +37,11 @@ pub const ALLOWED_IMPORTS: [&str; 4] = ["env.abort", "env.memory", "pm.budget", 
 const PAGE_BYTES: usize = 65_536;
 /// Arity slot of the frame context.
 const CTX_ARITY: usize = 4;
+/// Budget units a store takes from a shared frame budget at a time
+/// (parallel renders; few atomic operations, little budget held back).
+const BUDGET_BATCH: i64 = 1 << 14;
+/// Message of a budget overrun (as the JS runtime's).
+const BUDGET_MESSAGE: &str = "iteration budget exceeded (infinite loop?)";
 
 // ── Failures ─────────────────────────────────────
 
@@ -63,6 +81,10 @@ impl PluginTrap {
     fn trap(message: impl Into<String>) -> Self {
         Self::new(TrapReason::Trap, message)
     }
+    /// A budget overrun (`pm.budget` ran out).
+    pub(super) fn budget() -> Self {
+        Self::new(TrapReason::Budget, BUDGET_MESSAGE)
+    }
 }
 
 // ── Store state ──────────────────────────────────
@@ -71,12 +93,22 @@ impl PluginTrap {
 pub(super) struct HostState {
     /// Remaining `pm.budget` calls (the JS runtime's `budget.left`).
     budget: i64,
+    /// Budget units given to the store for the running call(s): the whole
+    /// budget when it is set, plus every batch taken from `pool`; units
+    /// used = `claimed − budget`.
+    claimed: i64,
+    /// Shared frame budget of a parallel render: when `budget` runs out the
+    /// store takes another batch from it, the call fails when it is empty.
+    pool: Option<Arc<AtomicI64>>,
     /// Set by a host function right before it fails the call, so the caller
     /// can report the exact reason (budget / abort) and message.
     pending: Option<PluginTrap>,
     /// `pm.log` messages of the running call (emitted after it returns, so
     /// the event sink never runs inside wasm or under the runtime lock).
     pub(super) logs: Vec<String>,
+    /// Budget units used when each of `logs` was written (parallel renders
+    /// keep only the logs a serial call would have reached).
+    log_marks: Vec<i64>,
     /// The plugin's imported memory.
     memory: Option<Memory>,
     /// Memory cap in pages (256 = 16 MiB).
@@ -152,7 +184,16 @@ impl PluginInstance {
         let engine = module.engine();
         let mut store = Store::new(
             engine,
-            HostState { budget: cfg.start_budget, pending: None, logs: Vec::new(), memory: None, max_pages: cfg.max_pages },
+            HostState {
+                budget: cfg.start_budget,
+                claimed: cfg.start_budget,
+                pool: None,
+                pending: None,
+                logs: Vec::new(),
+                log_marks: Vec::new(),
+                memory: None,
+                max_pages: cfg.max_pages,
+            },
         );
         store.limiter(|s| s as &mut dyn ResourceLimiter);
         let deadline_ticks = cfg.deadline_ticks();
@@ -241,7 +282,7 @@ impl PluginInstance {
         }
         let cap = 16.max(slots).max(region.map_or(0, |r| r.cap) * 2);
         let alloc = self.alloc.clone().ok_or_else(|| PluginTrap::trap("trap: pm_alloc is not exported"))?;
-        self.store.data_mut().budget = i64::MAX;
+        self.set_budget(i64::MAX);
         self.store.set_epoch_deadline(self.deadline_ticks);
         let ptr = alloc.call(&mut self.store, (cap * 4) as i32).map_err(|e| classify(&mut self.store, e))?;
         Ok(Region { ptr: ptr as u32, cap })
@@ -253,14 +294,13 @@ impl PluginInstance {
         self.param_region = Some(region);
         self.write_f32(region.ptr, params)?;
         let f = self.prepare_fn.clone().ok_or_else(|| PluginTrap::trap("trap: pm_prepare is not exported"))?;
-        self.store.data_mut().budget = self.budget_base;
+        self.set_budget(self.budget_base);
         self.store.set_epoch_deadline(self.deadline_ticks);
         f.call(&mut self.store, (region.ptr as i32, params.len() as i32)).map_err(|e| classify(&mut self.store, e))
     }
 
-    /// Renders `count` samples of one frame (`ctx` = CTX_FIELDS f32,
-    /// `samples` = count × SAMPLE_FIELDS f32) and writes count × arity f32
-    /// into `out`.
+    /// Renders the `count` samples of `fill` (one frame; `ctx` =
+    /// CTX_FIELDS f32) and writes count × arity f32 into `out`.
     ///
     /// Calls `pm_render` once per chunk of at most `chunk_samples` samples
     /// (the ctx rewritten before each), so the buffers in plugin memory stay
@@ -268,39 +308,137 @@ impl PluginInstance {
     /// budget_per_sample × count`) is set once per frame and shared by the
     /// chunks; the runaway deadline applies per call, as before. Mirrors
     /// `PluginInstance.render` in the JS runtime.
-    pub(super) fn render(&mut self, ctx: &[f32], samples: &[f32], count: usize, out: &mut [f32]) -> Result<(), PluginTrap> {
+    pub(super) fn render(&mut self, ctx: &[f32], fill: &dyn SampleFill, out: &mut [f32]) -> Result<(), PluginTrap> {
+        let count = fill.count();
         if count == 0 {
             return Ok(());
         }
+        let budget = self.budget_base + self.budget_per_sample * count as i64;
+        self.render_from(ctx, fill, 0, count.min(self.chunk_samples), budget, out)
+    }
+
+    /// Renders samples `from..` of `fill` in consecutive chunks of `chunk`
+    /// samples with `budget` units for all of them (`render`, and the
+    /// serial completion of a parallel render).
+    pub(super) fn render_from(&mut self, ctx: &[f32], fill: &dyn SampleFill, from: usize, chunk: usize, budget: i64, out: &mut [f32]) -> Result<(), PluginTrap> {
+        let count = fill.count();
+        let regions = self.regions(ctx, chunk)?;
+        // After the allocations (they run with an unlimited budget).
+        self.set_budget(budget);
+        let ctx = &ctx[..CTX_FIELDS.min(ctx.len())];
+        let arity = regions.arity;
+        let mut start = from;
+        while start < count {
+            let n = chunk.min(count - start);
+            self.call(&regions, ctx, fill, start, n)?;
+            // Read after the call: the plugin may have grown its memory.
+            let range = start * arity..(start + n) * arity;
+            if out.len() < range.end {
+                return Err(PluginTrap::trap("trap: output buffer too small"));
+            }
+            self.read_out(&regions, &mut out[range])?;
+            start += n;
+        }
+        Ok(())
+    }
+
+    /// Ensures the frame buffers for chunks of up to `chunk` samples (ctx,
+    /// samples, outputs, in this order; trusted allocation, unlimited budget).
+    pub(super) fn regions(&mut self, ctx: &[f32], chunk: usize) -> Result<Regions, PluginTrap> {
         let arity = js_arity(ctx.get(CTX_ARITY).copied());
-        let chunk = count.min(self.chunk_samples);
         let ctx_r = self.ensure(self.ctx_region, CTX_FIELDS)?;
         self.ctx_region = Some(ctx_r);
         let sample_r = self.ensure(self.sample_region, chunk * SAMPLE_FIELDS)?;
         self.sample_region = Some(sample_r);
         let out_r = self.ensure(self.out_region, chunk * arity)?;
         self.out_region = Some(out_r);
-        // After the allocations (they run with an unlimited budget).
-        self.store.data_mut().budget = self.budget_base + self.budget_per_sample * count as i64;
-        let ctx = &ctx[..CTX_FIELDS.min(ctx.len())];
-        let mut start = 0;
-        while start < count {
-            let n = chunk.min(count - start);
-            let from = (start * SAMPLE_FIELDS).min(samples.len());
-            let to = ((start + n) * SAMPLE_FIELDS).min(samples.len());
-            self.write_f32(ctx_r.ptr, ctx)?;
-            self.write_f32(sample_r.ptr, &samples[from..to])?;
-            self.store.set_epoch_deadline(self.deadline_ticks);
-            self.render_fn
-                .call(&mut self.store, (ctx_r.ptr as i32, sample_r.ptr as i32, n as i32, out_r.ptr as i32))
-                .map_err(|e| classify(&mut self.store, e))?;
-            // Read after the call: the plugin may have grown its memory.
-            let range = start * arity..(start + n) * arity;
-            if out.len() < range.end {
-                return Err(PluginTrap::trap("trap: output buffer too small"));
+        Ok(Regions { ctx: ctx_r, samples: sample_r, out: out_r, arity })
+    }
+
+    /// One `pm_render` call over samples `start..start + n` of `fill`: ctx
+    /// and samples written into plugin memory, then the call under the
+    /// runaway deadline (outputs stay in plugin memory, `read_out`).
+    pub(super) fn call(&mut self, r: &Regions, ctx: &[f32], fill: &dyn SampleFill, start: usize, n: usize) -> Result<(), PluginTrap> {
+        self.write_f32(r.ctx.ptr, ctx)?;
+        self.write_samples(r.samples.ptr, fill, start, n)?;
+        self.store.set_epoch_deadline(self.deadline_ticks);
+        self.render_fn
+            .call(&mut self.store, (r.ctx.ptr as i32, r.samples.ptr as i32, n as i32, r.out.ptr as i32))
+            .map_err(|e| classify(&mut self.store, e))
+    }
+
+    /// Copies the outputs of the last call (`out.len()` f32) out of plugin memory.
+    pub(super) fn read_out(&mut self, r: &Regions, out: &mut [f32]) -> Result<(), PluginTrap> {
+        self.read_f32(r.out.ptr, out)
+    }
+
+    // ── Budget and logs ───────────────────────────
+
+    /// Sets the budget of the next call(s) (no shared pool).
+    fn set_budget(&mut self, budget: i64) {
+        let state = self.store.data_mut();
+        state.budget = budget;
+        state.claimed = budget;
+        state.pool = None;
+    }
+
+    /// Makes the store draw its budget from `pool` (parallel render): it
+    /// starts with nothing and takes batches as it goes.
+    pub(super) fn set_pool(&mut self, pool: Arc<AtomicI64>) {
+        let state = self.store.data_mut();
+        state.budget = 0;
+        state.claimed = 0;
+        state.pool = Some(pool);
+    }
+
+    /// Detaches the shared pool and gives back the unused part of the last
+    /// batch (other stores of the frame may still need it).
+    pub(super) fn release_pool(&mut self) {
+        let state = self.store.data_mut();
+        if let Some(pool) = state.pool.take() {
+            if state.budget > 0 {
+                pool.fetch_add(state.budget, Ordering::Relaxed);
             }
-            self.read_f32(out_r.ptr, &mut out[range])?;
-            start += n;
+        }
+        state.claimed -= state.budget.max(0);
+        state.budget = 0;
+    }
+
+    /// Budget units used since the budget was set (or the pool attached).
+    pub(super) fn used(&self) -> i64 {
+        let state = self.store.data();
+        state.claimed - state.budget.max(0)
+    }
+
+    /// Takes the buffered `pm.log` messages with the budget units used when
+    /// each was written.
+    pub(super) fn take_logs(&mut self) -> Vec<(i64, String)> {
+        let state = self.store.data_mut();
+        let marks = std::mem::take(&mut state.log_marks);
+        marks.into_iter().zip(std::mem::take(&mut state.logs)).collect()
+    }
+
+    // ── Memory access ─────────────────────────────
+
+    /// Writes samples `start..start + n` of `fill` into plugin memory at
+    /// `ptr` (bounds and alignment checked like a JS `Float32Array` view).
+    fn write_samples(&mut self, ptr: u32, fill: &dyn SampleFill, start: usize, n: usize) -> Result<(), PluginTrap> {
+        let data = self.memory.data_mut(&mut self.store);
+        let range = f32_range(ptr, n * SAMPLE_FIELDS, data.len())?;
+        let bytes = &mut data[range];
+        if (bytes.as_ptr() as usize) % std::mem::align_of::<Sample>() == 0 {
+            // SAFETY: the range holds exactly `n` samples' bytes, is aligned
+            // for `Sample` (repr(C) [f32; 20], any bit pattern is valid) and
+            // borrowed mutably for the whole write; wasm memory is
+            // little-endian like the host (compile-time check above).
+            let samples = unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut Sample, n) };
+            fill.write(start, samples);
+        } else {
+            let mut tmp = vec![Sample::default(); n];
+            fill.write(start, &mut tmp);
+            for (chunk, v) in bytes.chunks_exact_mut(4).zip(crate::runtime::samples_as_f32(&tmp)) {
+                chunk.copy_from_slice(&v.to_le_bytes());
+            }
         }
         Ok(())
     }
@@ -320,17 +458,33 @@ impl PluginInstance {
     fn read_f32(&mut self, ptr: u32, out: &mut [f32]) -> Result<(), PluginTrap> {
         let data = self.memory.data(&self.store);
         let range = f32_range(ptr, out.len(), data.len())?;
-        for (v, chunk) in out.iter_mut().zip(data[range].chunks_exact(4)) {
-            *v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let bytes = &data[range];
+        if (bytes.as_ptr() as usize) % std::mem::align_of::<f32>() == 0 {
+            // SAFETY: `out.len()` aligned little-endian f32 (see `write_samples`).
+            out.copy_from_slice(unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f32, out.len()) });
+        } else {
+            for (v, chunk) in out.iter_mut().zip(bytes.chunks_exact(4)) {
+                *v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
         }
         Ok(())
     }
 }
 
+/// The frame buffers of an instance in its memory (`regions`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Regions {
+    ctx: Region,
+    samples: Region,
+    out: Region,
+    /// Output values per sample.
+    pub(super) arity: usize,
+}
+
 // ── Helpers ──────────────────────────────────────
 
 /// `Math.max(1, Math.round(ctx[arity] ?? 1))` (JS rounds .5 towards +∞).
-fn js_arity(v: Option<f32>) -> usize {
+pub(super) fn js_arity(v: Option<f32>) -> usize {
     let r = (v.unwrap_or(1.0) as f64 + 0.5).floor();
     if r.is_nan() || r < 1.0 { 1 } else { r as usize }
 }
@@ -399,14 +553,37 @@ fn host_abort(mut caller: Caller<'_, HostState>, msg: i32, file: i32, line: i32,
     Err(fail(&mut caller, PluginTrap::new(TrapReason::Abort, text)))
 }
 
-/// `pm.budget()`: one unit per function entry / loop iteration.
+/// `pm.budget()`: one unit per function entry / loop iteration. A store on
+/// a shared frame budget takes the next batch when its own runs out; the
+/// call fails when no budget is left (the units used stay `claimed −
+/// budget`: the failing call does not count).
 fn host_budget(mut caller: Caller<'_, HostState>) -> wasmtime::Result<()> {
     let state = caller.data_mut();
-    state.budget = state.budget.saturating_sub(1);
-    if state.budget < 0 {
-        return Err(fail(&mut caller, PluginTrap::new(TrapReason::Budget, "iteration budget exceeded (infinite loop?)")));
+    if state.budget > 0 {
+        state.budget -= 1;
+        return Ok(());
     }
-    Ok(())
+    if let Some(got) = state.pool.as_deref().map(claim).filter(|&got| got > 0) {
+        state.claimed += got;
+        state.budget = got - 1;
+        return Ok(());
+    }
+    Err(fail(&mut caller, PluginTrap::budget()))
+}
+
+/// Takes up to `BUDGET_BATCH` units from a shared frame budget (0 = empty).
+fn claim(pool: &AtomicI64) -> i64 {
+    let mut left = pool.load(Ordering::Relaxed);
+    loop {
+        if left <= 0 {
+            return 0;
+        }
+        let take = left.min(BUDGET_BATCH);
+        match pool.compare_exchange_weak(left, left - take, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return take,
+            Err(now) => left = now,
+        }
+    }
 }
 
 /// `pm.log(ptr, len)`: UTF-8 text (lossy), buffered until the call returns.
@@ -417,6 +594,9 @@ fn host_log(mut caller: Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtime::
         return Err(fail(&mut caller, PluginTrap::trap("trap: pm.log out of bounds")));
     };
     let text = String::from_utf8_lossy(bytes).into_owned();
-    caller.data_mut().logs.push(text);
+    let state = caller.data_mut();
+    let used = state.claimed - state.budget.max(0);
+    state.logs.push(text);
+    state.log_marks.push(used);
     Ok(())
 }

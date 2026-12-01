@@ -10,8 +10,11 @@
 // when any of them differs (checked every frame, so direct edits of
 // `EffectEngine::instances` are seen too) or the layout revision changed.
 //
-// Per frame: `fill` writes BASE and PHASE (parallel chunks, reads only),
-// the runtime renders all samples in one call, `blend` writes the outputs
+// Per frame: a runtime that supports it (`render_fill`, wasmtime) gets the
+// samples through `frame` and writes them, cached fields + BASE and PHASE,
+// straight into plugin memory; otherwise `fill` writes BASE and PHASE into
+// the cache (parallel chunks, reads only) and the runtime renders the
+// cached samples. Either way all samples render in one call, `blend` writes the outputs
 // back (parallel when the slots of different samples are pairwise distinct,
 // `disjoint`, else serially in sample order). Every value is computed with
 // the same operations as before, so the output is bit-identical.
@@ -24,7 +27,7 @@ use crate::engine::{blend, channel_seed, sample_seed, Head, HeadColor, ModifierI
 use crate::engine::layout::LayoutIndex;
 use crate::engine::par::{self, Scatter};
 use crate::room::Room;
-use crate::runtime::{sample, Sample};
+use crate::runtime::{sample, Sample, SampleFill};
 use crate::signatures::{from_dmx16, rgb_read, rgb_write, to_dmx16, Signature};
 use crate::types::{BlendMode, OutputMode, RenderTarget};
 use crate::view::{FaceCache, ViewCache, ViewFace};
@@ -301,22 +304,17 @@ impl SampleCache {
         let signature = inst.signature;
         par::for_slices(&mut self.samples, parallel, 8192, |start, out| {
             for (k, s) in out.iter_mut().enumerate() {
-                match refs[start + k] {
-                    SampleRef::Channel(d) => s.0[sample::BASE0] = buf[d as usize] / 255.0,
-                    SampleRef::Head(h) => {
-                        let head = &heads[h as usize];
-                        if let (Signature::Rgb, Some(c)) = (signature, head.color.as_ref()) {
-                            let rgb = read_rgb(buf, c);
-                            s.0[sample::BASE0..sample::BASE0 + 3].copy_from_slice(&rgb);
-                        } else if let (Some((pc, pf)), Some((tc, tf))) = (head.pan, head.tilt) {
-                            s.0[sample::BASE0] = read_pair(buf, pc, pf);
-                            s.0[sample::BASE0 + 1] = read_pair(buf, tc, tf);
-                        }
-                    }
-                }
-                s.0[sample::PHASE] = sp - s.0[sample::SPATIAL];
+                frame_fields(s, refs[start + k], signature, heads, buf, sp);
             }
         });
+    }
+
+    /// The samples of this frame as a fill source (`ModifierRuntime::
+    /// render_fill`): each requested sample is the cached one with the
+    /// per-frame fields written as `fill` writes them, so a runtime gets
+    /// the same bytes without the cache being rewritten first.
+    pub fn frame<'a>(&'a self, inst: &ModifierInstance, heads: &'a [Head], buf: &'a [f32], sp: f32) -> FrameSamples<'a> {
+        FrameSamples { cache: self, signature: inst.signature, heads, buf, sp }
     }
 
     /// Blends the runtime outputs `out` (arity per sample) into `buf`
@@ -359,6 +357,56 @@ impl SampleCache {
             for n in 0..self.refs.len() {
                 blend_sample(buf, base, heads, self.refs[n], &out[n * arity..n * arity + arity], signature, strength, &f);
             }
+        }
+    }
+}
+
+/// Writes the per-frame fields of sample `s`: BASE from the working values
+/// `buf` (what the sample refers to: a channel or a head's rgb / pan-tilt)
+/// and PHASE = speed phase `sp` − spatial (legacy phase, ABI v1).
+#[inline]
+fn frame_fields(s: &mut Sample, r: SampleRef, signature: Signature, heads: &[Head], buf: &[f32], sp: f32) {
+    match r {
+        SampleRef::Channel(d) => s.0[sample::BASE0] = buf[d as usize] / 255.0,
+        SampleRef::Head(h) => {
+            let head = &heads[h as usize];
+            if let (Signature::Rgb, Some(c)) = (signature, head.color.as_ref()) {
+                let rgb = read_rgb(buf, c);
+                s.0[sample::BASE0..sample::BASE0 + 3].copy_from_slice(&rgb);
+            } else if let (Some((pc, pf)), Some((tc, tf))) = (head.pan, head.tilt) {
+                s.0[sample::BASE0] = read_pair(buf, pc, pf);
+                s.0[sample::BASE0 + 1] = read_pair(buf, tc, tf);
+            }
+        }
+    }
+    s.0[sample::PHASE] = sp - s.0[sample::SPATIAL];
+}
+
+/// One frame's samples of a `SampleCache` (`SampleCache::frame`).
+pub(crate) struct FrameSamples<'a> {
+    cache: &'a SampleCache,
+    signature: Signature,
+    heads: &'a [Head],
+    /// Working values before the instance (BASE source).
+    buf: &'a [f32],
+    /// Speed phase of the frame.
+    sp: f32,
+}
+
+impl SampleFill for FrameSamples<'_> {
+    fn count(&self) -> usize {
+        self.cache.samples.len()
+    }
+
+    /// Cached sample + per-frame fields. A cached sample's fields that
+    /// `frame_fields` writes for it are overwritten here; the others are
+    /// the same in the cache whether `fill` ran on it or not (it writes the
+    /// same fields of a sample every frame), so the bytes equal `fill`'s.
+    fn write(&self, start: usize, dst: &mut [Sample]) {
+        let (statics, refs) = (&self.cache.samples[start..start + dst.len()], &self.cache.refs[start..start + dst.len()]);
+        for ((d, s), &r) in dst.iter_mut().zip(statics).zip(refs) {
+            *d = *s;
+            frame_fields(d, r, self.signature, self.heads, self.buf, self.sp);
         }
     }
 }

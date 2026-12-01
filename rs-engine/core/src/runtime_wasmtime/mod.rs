@@ -12,10 +12,19 @@
 //
 // `WasmtimeRuntime` is a cheap handle (`Clone`): the host keeps one clone to
 // load plugins and hands another to `EffectEngine::with_runtime`.
+//
+// A large frame of one modifier instance renders on the engine's thread
+// pool (parallel.rs): its chunks run on a few extra instances of the same
+// module, prepared with the same params, with one shared budget. The
+// result, the failure and the logs equal the serial call's for any plugin
+// that keeps the purity contract (see parallel.rs).
 
 mod instance;
+mod parallel;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod parallel_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,7 +32,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wasmtime::{Config, Engine, Module};
 
-use crate::runtime::{ctx_as_f32, samples_as_f32, FrameCtx, ModifierRuntime, PluginRef, RuntimeError, Sample};
+use crate::runtime::{ctx_as_f32, FrameCtx, ModifierRuntime, PluginRef, RuntimeError, Sample, SampleFill};
 use instance::PluginInstance;
 pub use instance::{forbidden_imports, PluginTrap, TrapReason, ABI_VERSION, ALLOWED_IMPORTS};
 
@@ -70,6 +79,11 @@ pub struct RuntimeConfig {
     pub call_timeout: Duration,
     /// Epoch tick of the guard thread.
     pub epoch_tick: Duration,
+    /// Frames with at least this many samples render in parallel when the
+    /// engine renders on the thread pool (smaller ones stay serial).
+    pub parallel_min_samples: usize,
+    /// Smallest chunk of a parallel render (samples per `pm_render` call).
+    pub parallel_min_chunk: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -82,6 +96,8 @@ impl Default for RuntimeConfig {
             chunk_samples: RENDER_CHUNK_SAMPLES,
             call_timeout: Duration::from_secs(1),
             epoch_tick: Duration::from_millis(10),
+            parallel_min_samples: PARALLEL_MIN_SAMPLES,
+            parallel_min_chunk: PARALLEL_MIN_CHUNK,
         }
     }
 }
@@ -100,6 +116,11 @@ pub const LOG_RATE: u32 = 10;
 /// packages/plugin-toolchain/src/runtime.ts). 16,384 samples = 1.3 MB of
 /// sample buffer in plugin memory.
 pub const RENDER_CHUNK_SAMPLES: usize = 16_384;
+/// Default `RuntimeConfig::parallel_min_samples` (measured with
+/// `render_bench`, architecture/performance-baseline.md).
+pub const PARALLEL_MIN_SAMPLES: usize = 8_192;
+/// Default `RuntimeConfig::parallel_min_chunk`.
+pub const PARALLEL_MIN_CHUNK: usize = 2_048;
 
 // ── Runtime ──────────────────────────────────────
 
@@ -107,6 +128,19 @@ pub const RENDER_CHUNK_SAMPLES: usize = 16_384;
 struct Bound {
     hash: String,
     plugin: PluginInstance,
+    /// Module of `plugin` (helpers are instantiated from it).
+    module: Module,
+    /// Params of the latest `prepare` (helpers are prepared with them).
+    params: Vec<f32>,
+    /// Bumped by every `prepare`: a helper prepared under an older one
+    /// re-prepares before it renders again.
+    generation: u64,
+    /// Extra instances for parallel chunks, created on first use (at most
+    /// pool threads − 1; `None` = not created or dropped after a failure).
+    helpers: Vec<Option<parallel::Helper>>,
+    /// Parallel frames and serial completions of this instance (tests).
+    #[cfg(test)]
+    stats: (u32, u32),
 }
 
 /// Shared state behind the handle.
@@ -347,11 +381,17 @@ impl Inner {
     /// Moves buffered `pm.log` messages of `instance` into `events` (rate-limited).
     fn drain_logs(&mut self, instance: u32, events: &mut Vec<RuntimeEvent>) {
         let Some(b) = self.instances.get_mut(&instance) else { return };
-        let logs = std::mem::take(&mut b.plugin.store.data_mut().logs);
+        let logs: Vec<String> = b.plugin.take_logs().into_iter().map(|(_, m)| m).collect();
+        let hash = b.hash.clone();
+        self.push_logs(&hash, logs, events);
+    }
+
+    /// Turns `pm.log` messages of plugin `hash` into events (rate-limited).
+    fn push_logs(&mut self, hash: &str, logs: Vec<String>, events: &mut Vec<RuntimeEvent>) {
         if logs.is_empty() {
             return;
         }
-        let hash = b.hash.clone();
+        let hash = hash.to_string();
         let second = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         for message in logs {
             let entry = self.log_budget.entry(hash.clone()).or_insert((second, 0));
@@ -379,12 +419,27 @@ impl Inner {
         if self.instances.get(&instance).is_none_or(|b| b.hash != hash) {
             match PluginInstance::create(&module, &self.config) {
                 Ok(plugin) => {
-                    self.instances.insert(instance, Bound { hash: hash.clone(), plugin });
+                    let bound = Bound {
+                        hash: hash.clone(),
+                        plugin,
+                        module,
+                        params: Vec::new(),
+                        generation: 0,
+                        helpers: Vec::new(),
+                        #[cfg(test)]
+                        stats: (0, 0),
+                    };
+                    self.instances.insert(instance, bound);
                 }
                 Err(trap) => return Err(self.fail(instance, &hash, trap, events)),
             }
         }
-        let result = self.instances.get_mut(&instance).map(|b| b.plugin.prepare(params));
+        let result = self.instances.get_mut(&instance).map(|b| {
+            // Helpers follow on their next render (`generation`).
+            b.params = params.to_vec();
+            b.generation += 1;
+            b.plugin.prepare(params)
+        });
         self.drain_logs(instance, events);
         match result {
             Some(Err(trap)) => Err(self.fail(instance, &hash, trap, events)),
@@ -392,12 +447,24 @@ impl Inner {
         }
     }
 
-    /// `WorkerPluginBridge.render`.
-    fn render(&mut self, instance: u32, ctx: &[f32], samples: &[f32], count: usize, out: &mut [f32], events: &mut Vec<RuntimeEvent>) -> Result<(), RuntimeError> {
+    /// `WorkerPluginBridge.render`. With `parallel` (the engine renders on
+    /// the thread pool), a frame of at least `parallel_min_samples` samples
+    /// is spread over the pool (parallel.rs); same result either way.
+    fn render(&mut self, instance: u32, ctx: &[f32], fill: &dyn SampleFill, out: &mut [f32], parallel: bool, events: &mut Vec<RuntimeEvent>) -> Result<(), RuntimeError> {
         let Some(b) = self.instances.get_mut(&instance) else { return Err(RuntimeError::NotLoaded) };
-        let result = b.plugin.render(ctx, samples, count, out);
+        let threads = if parallel { crate::engine::par::threads() } else { 1 };
+        let count = fill.count();
+        let arity = instance::js_arity(ctx.get(crate::runtime::ctx::ARITY).copied());
+        // An output buffer that is too small fails inside the serial loop (after a call).
+        let split = threads > 1 && count >= self.config.parallel_min_samples.max(1) && out.len() >= count * arity;
+        let (result, logs) = if split {
+            parallel::render(b, &self.config, ctx, fill, out, threads)
+        } else {
+            let r = b.plugin.render(ctx, fill, out);
+            (r, b.plugin.take_logs().into_iter().map(|(_, m)| m).collect())
+        };
         let hash = b.hash.clone();
-        self.drain_logs(instance, events);
+        self.push_logs(&hash, logs, events);
         result.map_err(|trap| self.fail(instance, &hash, trap, events))
     }
 }
@@ -412,13 +479,19 @@ impl ModifierRuntime for WasmtimeRuntime {
         r
     }
 
+    /// Serial (tests, direct callers): the engine uses `render_fill`.
     fn render(&mut self, instance: u32, ctx: &FrameCtx, samples: &[Sample], _arity: usize, out: &mut [f32]) -> Result<(), RuntimeError> {
         let mut events = Vec::new();
-        let r = self.with(&mut events, |inner, events| {
-            inner.render(instance, ctx_as_f32(ctx), samples_as_f32(samples), samples.len(), out, events)
-        });
+        let r = self.with(&mut events, |inner, events| inner.render(instance, ctx_as_f32(ctx), &samples, out, false, events));
         self.emit(events);
         r
+    }
+
+    fn render_fill(&mut self, instance: u32, ctx: &FrameCtx, fill: &dyn SampleFill, _arity: usize, out: &mut [f32], parallel: bool) -> Option<Result<(), RuntimeError>> {
+        let mut events = Vec::new();
+        let r = self.with(&mut events, |inner, events| inner.render(instance, ctx_as_f32(ctx), fill, out, parallel, events));
+        self.emit(events);
+        Some(r)
     }
 
     fn release(&mut self, instance: u32) {

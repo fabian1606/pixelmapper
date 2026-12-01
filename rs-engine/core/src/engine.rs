@@ -922,12 +922,21 @@ impl EffectEngine {
         fctx.0[ctx::WORLD_DEPTH] = room.depth;
         fctx.0[ctx::METERS_PER_UNIT] = room.meters_per_unit;
 
-        // Per-frame sample fields (base = working value before this modifier).
-        cache.fill(inst, &self.heads, &self.render_buffer, sp, parallel);
+        // Per-frame sample fields (base = working value before this modifier):
+        // written by the runtime straight into plugin memory when it can
+        // (`render_fill`), else into the cache before `render`.
         self.out.clear();
         self.out.resize(cache.samples.len() * arity, 0.0);
         let key = inst.key;
-        if self.runtime.render(key, &fctx, &cache.samples, arity, &mut self.out).is_err() {
+        let frame = cache.frame(inst, &self.heads, &self.render_buffer, sp);
+        let result = match self.runtime.render_fill(key, &fctx, &frame, arity, &mut self.out, parallel) {
+            Some(r) => r,
+            None => {
+                cache.fill(inst, &self.heads, &self.render_buffer, sp, parallel);
+                self.runtime.render(key, &fctx, &cache.samples, arity, &mut self.out)
+            }
+        };
+        if result.is_err() {
             self.instances[idx].disabled = true;
             self.sample_caches.insert(key, cache);
             return;
