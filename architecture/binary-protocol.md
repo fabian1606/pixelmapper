@@ -8,7 +8,7 @@ All configuration from the engine-store to the render engine uses one compact bi
 
 ## Frame Format
 
-The builders (`buildLayoutBin`, `buildChannelsBin`, `buildModifiersBin`, `buildEffectsBin`) return an *engine frame* with a 5-byte header (ABI 11):
+The builders (`buildLayoutBin`, `buildLayoutDeltaBin`, `buildChannelsBin`, `buildModifiersBin`, `buildEffectsBin`) return an *engine frame* with a 5-byte header (since ABI 11; the current ABI is 12):
 
 ```
 [type: u8][len: u32 LE][payload × len]
@@ -34,9 +34,12 @@ The ESP serial/WebSocket protocol (`extensions/connector-esp/protocol.ts`, `[0xA
 | `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v3 since ABI 11) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v4 since ABI 11) |
 | `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v7 since ABI 11) |
-| `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
+| `TYPE_INTENSITY_BIN` | `0x18` | Intensity map: every intensity slot with its dimmer class (ABI 12; a factor list ABI 4–11) |
 | `TYPE_OVERRIDES_BIN` | `0x19` | Fader overrides on the final output (ABI 10, ADR 0005 D1) |
 | `TYPE_HIGHLIGHT_BIN` | `0x1A` | Highlight blink slots on the final output (ABI 10, ADR 0005 D1) |
+| `TYPE_CHAN_DELTA` | `0x1B` | Chaser configs of some channels, 0x15 format (delta, ABI 12) |
+| `TYPE_LAYOUT_DELTA` | `0x1C` | New positions of existing fixtures (delta, ABI 12) |
+| `TYPE_INTENSITY_FACTORS` | `0x1D` | One intensity factor per class of the 0x18 map (ABI 12) |
 
 Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives plugin modules (`plugin-load`) and, next to each modifiers packet, the plugin table (index → content hash); these are worker messages, not framed packets.
 
@@ -45,9 +48,15 @@ Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives 
 Packets are sent **only on change**, tracked via revision counters (and input identities for 0x18–0x1A) in `engine-store.ts`. Since ADR 0005 P1 a change is dispatched in a microtask of the same task (coalesced, one dispatch per packet type per task), not on the next animation frame (see [engine.md](engine.md#engine-storets--packets-and-dispatch)):
 
 - On engine start (and on a worker respawn / native engine rebuild): all packets, replayed by the host
-- Afterwards: only the packet whose inputs changed
+- Afterwards: only the packet whose inputs changed — or, for edits that touch part of the layout or the chasers, a *delta* (0x1B, 0x1C) that costs in proportion to the change instead of the whole project (32 MB of layout at 1M channels)
 
 In steady state nothing is sent.
+
+**Full packets and deltas (ABI 12).** Every packet type except 0x1B / 0x1C replaces the whole state of its kind. A delta changes part of the state of its *base* type (0x1B → 0x15, 0x1C → 0x14). Consequences for everything between the store and the engine:
+
+- *Replay cache* (`PacketReplay`, `app/utils/engine/packet-replay.ts`, used by `WorkerEngineHost`; the native `EngineCore`, `src-tauri/src/engine/core.rs`, has the same rule): full packets are kept per type in first-dispatch order; deltas are appended to an ordered log; a full packet of a base type drops that base's logged deltas; `reset` clears both. Replay = full packets in first-dispatch order, then the delta log in arrival order. This is correct because chaser configs are carried per DMX slot across layout syncs (a newer full layout replayed before older channel deltas gives the same state), and the store sends channel deltas for every fixture whose DMX assignment changes with a full layout.
+- *Coalescing:* a state command directly followed by one of the same kind is skipped (Tauri `CommandLane`, native runner `superseded_by`). Deltas are exempt (`isDeltaPacket` / `delta_base`); 0x18 and 0x1D are full replacements and still coalesce.
+- The delta log grows until the next full packet of its base; the sender decides when a full packet is cheaper.
 
 ## Payload Formats
 
@@ -126,9 +135,42 @@ v2 (ABI 2, effect-editor plan §3.1) appends the last four fields; v3 (ABI 11) w
 
 Channels with identical `chaserConfig` objects (all encoded fields, v2 fields included) are grouped into a single entry by `buildChannelsBin` (`ChaserGrouper`, `chaser-groups.ts`: the same object joins its group directly, other configs are bucketed by a numeric hash and compared field by field; entries and their indices keep first-seen order). This is critical for packet size: if all 80 channels have the same value (common case), the packet contains just **1 entry** regardless of fixture count.
 
-### TYPE_INTENSITY_BIN (0x18)
+### TYPE_INTENSITY_BIN (0x18, intensity map, ABI 12)
 
-`u32 count; { u32 dmxIndex; f32 factor (0..1) }` — replaces the whole list; channels not listed stay at full (an empty list = no dimming). Built by `utils/engine/intensity.ts` (factor = master × covering group levels; DIMMER channels, or COLOR channels of fixtures without one). The engine multiplies the working values after the modifiers, before the range remap, so the DMX output and the 2D canvas preview both show it.
+```
+[class_count: u32 LE]
+[count: u32 LE]
+for each intensity slot:      // fixture order, then slot order (`intensitySlots`)
+  [dmx_index: u32 LE]         // 0-based absolute buffer index
+  [class_index: u32 LE]       // < class_count, else the packet is rejected
+```
+
+Sent when the patch or the group membership changes. A *class* is the list of group dimmers covering a fixture (class 0 = no group); every slot of every fixture is listed (DIMMER channels, or the COLOR channels of fixtures without one). Built by `buildIntensityMap(fixtures, groups)` (`utils/engine/intensity.ts`), which also returns the group keys per class. Truncated payloads and trailing bytes are rejected (-1).
+
+### TYPE_INTENSITY_FACTORS (0x1D, ABI 12)
+
+```
+[count: u32 LE]
+[factor: f32 LE] × count      // one per class of the map
+```
+
+Sent on every master / group fader tick (no work per channel). `encodeIntensityFactors(classes, master, groupLevels)`: factor = `Math.max(0, master) × product`, the product starting at 1 and multiplying `Math.max(0, level)` of every group in `groupLevels` iteration order that covers the class and is below 1 (once per listing) — the same double arithmetic as the former per-fixture factor, then f32. The engine (`intensity.rs`) expands map + factors into its `(slot, factor)` list whenever either arrives: map order, entries with a factor ≥ 1.0 skipped (NaN kept), clamped to 0..1; a class without factor (index ≥ count) stays at full, surplus factors are unused. It multiplies the working values after the modifiers, before the range remap, so the DMX output and the 2D canvas preview both show it. Truncated payloads and trailing bytes are rejected (-1). The output is bit-identical to the former explicit factor list.
+
+### TYPE_CHAN_DELTA (0x1B, ABI 12)
+
+Payload byte-identical in format to 0x15 (`buildChannelsBin(fixtures, TYPE_CHAN_DELTA)` for the changed fixtures). The engine parses it like 0x15 — which only assigns the listed DMX indices and clears nothing; the type only tells hosts it is a delta.
+
+### TYPE_LAYOUT_DELTA (0x1C, ABI 12)
+
+```
+[count: u32 LE]
+for each fixture:
+  [group_index: u32 LE]       // a fixture of the last 0x14
+  [channel_count: u32 LE]     // must equal its channel count in the last 0x14
+  [x: f32 LE][y: f32 LE][z: f32 LE] × channel_count   // bit-identical to what 0x14 writes for that channel
+```
+
+Moves existing fixtures; DMX, channel types, heads and everything else stay. `buildLayoutDeltaBin(fixtures, groupIndices)` writes the coordinates through the same per-fixture routine as `buildLayoutBin` (`ChannelPositions`, `layout-geometry.ts`). The engine parses the whole payload and validates every record (known group index that occurs once in the layout, matching channel count) before changing anything; a mismatch, truncated payload or trailing bytes → -1 with no state change. It then writes the targets' positions and updates what depends on them (heads, room, the `LayoutIndex` cluster split — checked inside each moved fixture, re-derived only when it changed — view projections, and `layout_rev`, which rebuilds effect plans and modifier sample caches on the next frame). Chaser slots and the DMX mapping are untouched. Every later frame equals the one of an engine that got the full layout with the new positions (`rs-engine/core/tests/layout_delta.rs`).
 
 ### TYPE_OVERRIDES_BIN (0x19)
 
@@ -276,4 +318,4 @@ At 921,600 baud = **115,200 bytes/sec**:
 | 40 fixtures, 4ch, 8 steps (grouped) | layout ~3,527B + channels ~300B + modifiers ~800B | ~39 ms |
 | 40 fixtures, 4ch, 8 steps (all unique) | layout ~3,527B + channels ~9,600B + modifiers ~800B | ~120 ms |
 
-After the initial sync, only changed packets are sent. Moving a single fixture → only `TYPE_LAYOUT_BIN` + `TYPE_CHAN_BIN` resent. Changing a modifier → only `TYPE_MODIFIERS_BIN` resent. Changing an effect's motion or texture → only `TYPE_EFFECTS_BIN` resent.
+After the initial sync, only changed packets are sent. Moving a fixture → a `TYPE_LAYOUT_DELTA` of that fixture (ABI 12). Changing a modifier → only `TYPE_MODIFIERS_BIN` resent. Changing an effect's motion or texture → only `TYPE_EFFECTS_BIN` resent.
