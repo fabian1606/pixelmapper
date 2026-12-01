@@ -22,6 +22,9 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 // The engine expands both into its (slot, factor) list, skipping factors
 // ≥ 1 — the same list the host used to send.
 
+/** True when typed arrays are little-endian (the wire byte order). */
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
 /** One group dimmer: the fixtures it covers and its level (0..1). */
 export interface GroupLevel {
   fixtureIds: readonly (string | number)[];
@@ -72,35 +75,51 @@ export function buildIntensityMap(fixtures: readonly Fixture[], groups: Iterable
   // Class index per distinct key list (class 0 = covered by no group).
   const classes: string[][] = [[]];
   const classOf = new Map<string, number>();
-  const slots: number[] = [];
-  const slotClass: number[] = [];
+  // Upper bound of slots: every channel (typed arrays, no per-fixture lists).
+  let channels = 0;
+  for (const fixture of fixtures) channels += fixture.channels.length;
+  const words = new Uint32Array(2 + channels * 2);
+  let n = 0;
   for (const fixture of fixtures) {
-    const keys = covering.get(fixture.id);
     let cls = 0;
-    if (keys) {
-      // Unambiguous signature of the key list.
-      const sig = JSON.stringify(keys);
-      const known = classOf.get(sig);
-      if (known !== undefined) cls = known;
-      else {
-        cls = classes.length;
-        classes.push(keys);
-        classOf.set(sig, cls);
+    if (covering.size > 0) {
+      const keys = covering.get(fixture.id);
+      if (keys) {
+        // Unambiguous signature of the key list.
+        const sig = keys.length === 1 ? `1:${keys[0]!}` : JSON.stringify(keys);
+        const known = classOf.get(sig);
+        if (known !== undefined) cls = known;
+        else {
+          cls = classes.length;
+          classes.push(keys);
+          classOf.set(sig, cls);
+        }
       }
     }
-    for (const slot of intensitySlots(fixture)) {
-      slots.push(slot);
-      slotClass.push(cls);
+    // `intensitySlots(fixture)` without the intermediate arrays.
+    const chs = fixture.channels;
+    let hasDimmer = false;
+    for (let c = 0; c < chs.length; c++) if (chs[c]!.role === 'DIMMER') { hasDimmer = true; break; }
+    const role = hasDimmer ? 'DIMMER' : 'COLOR';
+    const base = fixture.startAddress - 1;
+    for (let c = 0; c < chs.length; c++) {
+      const ch = chs[c]!;
+      if (ch.role !== role) continue;
+      words[2 + n * 2] = base + ch.addressOffset;
+      words[3 + n * 2] = cls;
+      n++;
     }
   }
-  const view = new DataView(new ArrayBuffer(8 + slots.length * 8));
-  view.setUint32(0, classes.length, true);
-  view.setUint32(4, slots.length, true);
-  for (let i = 0; i < slots.length; i++) {
-    view.setUint32(8 + i * 8, slots[i]!, true);
-    view.setUint32(12 + i * 8, slotClass[i]!, true);
+  words[0] = classes.length;
+  words[1] = n;
+  // Little-endian wire: the words are written byte by byte on big-endian hosts.
+  const bytes = new Uint8Array(8 + n * 8);
+  if (LITTLE_ENDIAN) bytes.set(new Uint8Array(words.buffer, 0, bytes.length));
+  else {
+    const view = new DataView(bytes.buffer);
+    for (let i = 0; i < 2 + n * 2; i++) view.setUint32(i * 4, words[i]!, true);
   }
-  return { payload: new Uint8Array(view.buffer), classes };
+  return { payload: bytes, classes };
 }
 
 /**

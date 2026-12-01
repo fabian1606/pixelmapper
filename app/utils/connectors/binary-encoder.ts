@@ -214,46 +214,108 @@ export function buildLayoutBin(fixtures: readonly Fixture[]): Uint8Array {
   const w = new BufWriter(8 + fixtures.length * LAYOUT_FIXTURE_BYTES + channelCount * LAYOUT_CHANNEL_BYTES);
   w.f32(METERS_PER_WORLD_UNIT);
   w.u32(fixtures.length);
+  for (let i = 0; i < fixtures.length; i++) writeLayoutFixture(w, fixtures[i]!, i);
+  return w.toPacket(TYPE_LAYOUT_BIN);
+}
 
-  for (let i = 0; i < fixtures.length; i++) {
-    const f = fixtures[i]!;
-    const groupIndex = i;
-    // Layout v2: fixture id hash (stable per-fixture seeds) …
-    w.u32(groupIndex);
-    w.u32(fixtureIdHash(f.id));
-    w.u32(f.channels.length);
-    const base = f.startAddress - 1;
-    // Head index and world position per channel (shared with the layout
-    // delta 0x1C, so both write bit-identical coordinates).
-    const pos = new ChannelPositions(f);
+/** Writes one fixture record of the layout packet (group index = flat index). */
+function writeLayoutFixture(w: BufWriter, f: Fixture, groupIndex: number): void {
+  // Layout v2: fixture id hash (stable per-fixture seeds) …
+  w.u32(groupIndex);
+  w.u32(fixtureIdHash(f.id));
+  w.u32(f.channels.length);
+  const base = f.startAddress - 1;
+  // Head index and world position per channel (shared with the layout
+  // delta 0x1C, so both write bit-identical coordinates).
+  const pos = new ChannelPositions(f);
 
-    for (const ch of f.channels) {
-      pos.resolve(ch);
-      const head = pos.head;
+  for (const ch of f.channels) {
+    pos.resolve(ch);
+    const head = pos.head;
 
-      w.u32(base + ch.addressOffset);
-      w.u8(CHANNEL_TYPE_ID[ch.type] ?? 255);
-      w.f32(pos.x);
-      w.f32(pos.y);
-      // v3: height above the floor, normalized like x/y — per head.
-      w.f32(pos.z);
+    w.u32(base + ch.addressOffset);
+    w.u8(CHANNEL_TYPE_ID[ch.type] ?? 255);
+    w.f32(pos.x);
+    w.f32(pos.y);
+    // v3: height above the floor, normalized like x/y — per head.
+    w.f32(pos.z);
 
-      // Send resolution and fine offsets for 16-bit / 24-bit packing
-      const res = ch.isFine ? 0 : (ch.resolution ?? 1);
-      w.u8(res);
-      const fine = ch.fineAddressOffsets;
-      w.u32(fine?.[0] !== undefined ? base + fine[0] : NO_FINE_BYTE);
-      w.u32(fine?.[1] !== undefined ? base + fine[1] : NO_FINE_BYTE);
+    // Send resolution and fine offsets for 16-bit / 24-bit packing
+    const res = ch.isFine ? 0 : (ch.resolution ?? 1);
+    w.u8(res);
+    const fine = ch.fineAddressOffsets;
+    w.u32(fine?.[0] !== undefined ? base + fine[0] : NO_FINE_BYTE);
+    w.u32(fine?.[1] !== undefined ? base + fine[1] : NO_FINE_BYTE);
 
-      // Per-channel DMX range (remap bounds). Defaults to full 0-255.
-      w.u8(ch.rangeMin ?? 0);
-      w.u8(ch.rangeMax ?? 255);
-      // … and the head (beam) index of every channel.
-      w.u32(head ?? 0);
+    // Per-channel DMX range (remap bounds). Defaults to full 0-255.
+    w.u8(ch.rangeMin ?? 0);
+    w.u8(ch.rangeMax ?? 255);
+    // … and the head (beam) index of every channel.
+    w.u32(head ?? 0);
+  }
+}
+
+/**
+ * Cache of encoded layout fixture records (12 + 32 × channels bytes; the
+ * group index in the first 4 bytes is patched on assembly). The engine
+ * store keeps one per fixture and drops it when the fixture's layout
+ * changes, so a full layout after an add / delete copies records instead
+ * of re-encoding 1M channels.
+ */
+export interface LayoutFragments {
+  get(f: Fixture): Uint8Array | undefined;
+  set(f: Fixture, record: Uint8Array): void;
+}
+
+/**
+ * `buildLayoutBin(fixtures)` from cached fixture records (byte-identical):
+ * records missing from `fragments` are encoded (and cached), the rest are
+ * copied with their group index patched.
+ */
+export function buildLayoutBinCached(fixtures: readonly Fixture[], fragments: LayoutFragments): Uint8Array {
+  const missing: number[] = [];
+  for (let i = 0; i < fixtures.length; i++) if (!fragments.get(fixtures[i]!)) missing.push(i);
+  if (missing.length === fixtures.length) {
+    // Nothing cached: one plain build, its records become the cache.
+    const packet = buildLayoutBin(fixtures);
+    let o = ENGINE_FRAME_HEADER + 8;
+    for (const f of fixtures) {
+      const len = LAYOUT_FIXTURE_BYTES + f.channels.length * LAYOUT_CHANNEL_BYTES;
+      fragments.set(f, packet.subarray(o, o + len));
+      o += len;
+    }
+    return packet;
+  }
+  if (missing.length > 0) {
+    let channels = 0;
+    for (const i of missing) channels += fixtures[i]!.channels.length;
+    const w = new BufWriter(missing.length * LAYOUT_FIXTURE_BYTES + channels * LAYOUT_CHANNEL_BYTES);
+    for (const i of missing) writeLayoutFixture(w, fixtures[i]!, i);
+    const encoded = w.toPacket(TYPE_LAYOUT_BIN);
+    let o = ENGINE_FRAME_HEADER;
+    for (const i of missing) {
+      const f = fixtures[i]!;
+      const len = LAYOUT_FIXTURE_BYTES + f.channels.length * LAYOUT_CHANNEL_BYTES;
+      fragments.set(f, encoded.subarray(o, o + len));
+      o += len;
     }
   }
-
-  return w.toPacket(TYPE_LAYOUT_BIN);
+  let size = 8;
+  for (const f of fixtures) size += fragments.get(f)!.length;
+  const out = new Uint8Array(ENGINE_FRAME_HEADER + size);
+  const dv = new DataView(out.buffer);
+  dv.setUint8(0, TYPE_LAYOUT_BIN);
+  dv.setUint32(1, size, true);
+  dv.setFloat32(ENGINE_FRAME_HEADER, METERS_PER_WORLD_UNIT, true);
+  dv.setUint32(ENGINE_FRAME_HEADER + 4, fixtures.length, true);
+  let o = ENGINE_FRAME_HEADER + 8;
+  for (let i = 0; i < fixtures.length; i++) {
+    const record = fragments.get(fixtures[i]!)!;
+    out.set(record, o);
+    dv.setUint32(o, i, true);
+    o += record.length;
+  }
+  return out;
 }
 
 // ── Layout delta (TYPE_LAYOUT_DELTA 0x1C, ABI 12) ─────────────────────────────

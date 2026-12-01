@@ -85,6 +85,8 @@ export interface FixtureRec {
   slot: number;
   /** Channel count at the last sync. */
   count: number;
+  /** Encoded layout record (`buildLayoutBinCached`), dropped on any layout change. */
+  layout?: Uint8Array;
 }
 
 /** Result of `updateList`. */
@@ -227,6 +229,7 @@ export class ModelShadow {
       if (this.restructure(rec, f)) onOverlap();
       result = LAYOUT_STRUCTURAL;
     }
+    if (result !== LAYOUT_SAME) rec.layout = undefined;
     return result;
   }
 

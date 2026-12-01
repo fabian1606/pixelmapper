@@ -30,7 +30,7 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Effect } from '~/utils/effects/types';
 import {
   buildChannelsBin,
-  buildLayoutBin,
+  buildLayoutBinCached,
   buildLayoutDeltaBin,
   ENGINE_FRAME_HEADER,
   TYPE_CHAN_BIN,
@@ -256,6 +256,8 @@ export class EngineSync {
     const changed = new Set<Fixture>(structural);
     let timingMember = false;
     let valueMember = false;
+    /** Non-members whose timing changed: a cycle written to them may be stale. */
+    const timingOthers: Fixture[] = [];
     trace('sync.chasers', () => {
       const bases = this.deps.globalBases();
       for (const f of candidates) {
@@ -264,7 +266,10 @@ export class EngineSync {
         const bits = own | (carried.size > 0 ? carried.get(f) ?? 0 : 0);
         if (bits === 0) continue;
         if (own !== 0) changed.add(f);
-        if (bits & RECORD_TIMING && this.cycleMemberSet.has(f)) timingMember = true;
+        if (bits & RECORD_TIMING) {
+          if (this.cycleMemberSet.has(f)) timingMember = true;
+          else timingOthers.push(f);
+        }
         if (this.gradientMemberSet.has(f)) valueMember = true;
       }
       for (const f of added) if (!all) this.shadow.diffChasers(f, bases);
@@ -272,9 +277,9 @@ export class EngineSync {
     const touched = new Set<Fixture>();
     trace('sync.effects', () => {
       // Common cycles: rerun on the members when their set or a member's
-      // timing changed, or when a non-member still carries a cycle.
-      const pool = all ? fixtures : [...candidates, ...added];
-      const stale = pool.filter(f => !this.cycleMemberSet.has(f) && hasCycle(f));
+      // timing changed, or when a non-member may carry a cycle (its timing
+      // changed, it is new, or its id / patch changed).
+      const stale = [...timingOthers, ...structural].filter(f => !this.cycleMemberSet.has(f) && hasCycle(f));
       const membersChanged = list.structure || timingMember || structural.size > 0;
       if ((membersChanged && this.cycleMembers.length > 0) || stale.length > 0) {
         applyEffectCycles(this.deps.cycleEffects(), this.union(this.cycleMembers, stale, fixtures), touched);
@@ -317,7 +322,13 @@ export class EngineSync {
 
   /** Full layout packet of `fixtures`. */
   private emitFullLayout(fixtures: readonly Fixture[]): void {
-    const packet = trace('packet.layout', () => buildLayoutBin(fixtures as Fixture[]));
+    const packet = trace('packet.layout', () => buildLayoutBinCached(fixtures, {
+      get: f => this.shadow.get(f)?.layout,
+      set: (f, record) => {
+        const rec = this.shadow.get(f);
+        if (rec) rec.layout = record;
+      },
+    }));
     this.push(TYPE_LAYOUT_BIN, packet.subarray(ENGINE_FRAME_HEADER));
     this.needFullLayout = false;
     this.layoutFullBytes = packet.length;

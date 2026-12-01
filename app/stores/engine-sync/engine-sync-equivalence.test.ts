@@ -293,6 +293,8 @@ describe.skipIf(!coreReady)('incremental engine sync = full rebuild (randomized)
           c.isPlaying = rand() < 0.7;
           c.stepDuration = { mode: rand() < 0.5 ? 'beat' : 'time', timeMs: 200 + Math.floor(rand() * 800), beatValue: 0.25 + rand(), beatOffset: 0 };
           if (rand() < 0.3) c.stepLengths = [1, 2];
+          // A stray common cycle (restored snapshots carry one): the flush re-derives it.
+          if (rand() < 0.3) c.cycle = 1 + Math.floor(rand() * 4);
           store.markChannelsDirty([f]);
           if (rand() < 0.5) store.flushEngineOutput([f]);
           else onlyMarked = markedThisStep = true;
