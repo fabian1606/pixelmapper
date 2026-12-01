@@ -19,6 +19,7 @@
 // result, the failure and the logs equal the serial call's for any plugin
 // that keeps the purity contract (see parallel.rs).
 
+mod budget_inline;
 mod instance;
 mod parallel;
 #[cfg(test)]
@@ -30,10 +31,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use wasmtime::{Config, Engine, Module};
+use wasmtime::{Config, Engine};
 
 use crate::runtime::{ctx_as_f32, FrameCtx, ModifierRuntime, PluginRef, RuntimeError, Sample, SampleFill};
-use instance::PluginInstance;
+use instance::{PluginInstance, PluginModule};
 pub use instance::{forbidden_imports, PluginTrap, TrapReason, ABI_VERSION, ALLOWED_IMPORTS};
 
 // ── Public types ─────────────────────────────────
@@ -129,9 +130,7 @@ struct Bound {
     hash: String,
     plugin: PluginInstance,
     /// Module of `plugin` (helpers are instantiated from it).
-    module: Module,
-    /// The runtime's budget counter module (`instance::budget_module`).
-    counter: Module,
+    module: PluginModule,
     /// Params of the latest `prepare` (helpers are prepared with them).
     params: Vec<f32>,
     /// Bumped by every `prepare`: a helper prepared under an older one
@@ -148,10 +147,8 @@ struct Bound {
 /// Shared state behind the handle.
 struct Inner {
     engine: Engine,
-    /// Budget counter module of every store (`instance::budget_module`).
-    counter: Module,
     config: RuntimeConfig,
-    modules: HashMap<String, Module>,
+    modules: HashMap<String, PluginModule>,
     /// Plugin index → hash, from the latest modifiers sync.
     table: Vec<String>,
     /// Hashes that must not run (suspended by the watchdog).
@@ -195,6 +192,10 @@ impl WasmtimeRuntime {
     pub fn with_config(config: RuntimeConfig) -> Result<Self, RuntimeError> {
         let mut wcfg = Config::new();
         wcfg.epoch_interruption(true);
+        // Cranelift inlines the plugin's own calls (the SDK's `pm_render`
+        // loop → `Modifier.render` → helpers): no call, prologue and epoch
+        // check per sample. Same float operations, so the same output.
+        wcfg.compiler_inlining(wasmtime::Inlining::Yes);
         let engine = Engine::new(&wcfg).map_err(|e| RuntimeError::Trap(format!("wasmtime engine: {e}")))?;
         let weak = engine.weak();
         let tick = config.epoch_tick;
@@ -208,10 +209,8 @@ impl WasmtimeRuntime {
                 }
             })
             .map_err(|e| RuntimeError::Trap(format!("epoch thread: {e}")))?;
-        let counter = instance::budget_module(&engine).map_err(|e| RuntimeError::Trap(format!("budget counter: {e}")))?;
         let inner = Inner {
             engine,
-            counter,
             config,
             modules: HashMap::new(),
             table: Vec::new(),
@@ -251,7 +250,7 @@ impl WasmtimeRuntime {
             }
             inner.engine.clone()
         };
-        match Module::new(&engine, wasm) {
+        match PluginModule::compile(&engine, wasm) {
             Ok(m) => {
                 self.lock().modules.entry(hash.to_string()).or_insert(m);
                 Ok(())
@@ -354,7 +353,7 @@ impl Inner {
         if self.modules.contains_key(hash) {
             return Ok(());
         }
-        match Module::new(&self.engine, wasm) {
+        match PluginModule::compile(&self.engine, wasm) {
             Ok(m) => {
                 self.modules.insert(hash.to_string(), m);
                 Ok(())
@@ -423,13 +422,12 @@ impl Inner {
             return Err(RuntimeError::NotLoaded);
         };
         if self.instances.get(&instance).is_none_or(|b| b.hash != hash) {
-            match PluginInstance::create(&module, &self.counter, &self.config) {
+            match PluginInstance::create(&module, &self.config) {
                 Ok(plugin) => {
                     let bound = Bound {
                         hash: hash.clone(),
                         plugin,
                         module,
-                        counter: self.counter.clone(),
                         params: Vec::new(),
                         generation: 0,
                         helpers: Vec::new(),

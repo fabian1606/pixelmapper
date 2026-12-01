@@ -11,17 +11,19 @@
 // outputs read straight out of it (f32 in wasm memory is little-endian like
 // every supported host). A parallel render (parallel.rs) runs several
 // instances of one modifier on the thread pool; their stores then draw the
-// frame budget in batches from one shared pool (`set_pool`).
+// frame budget in batches from one shared pool (`set_pool`). Modules are
+// compiled with the budget counter inlined (budget_inline.rs).
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use wasmtime::{
-    AsContextMut, Caller, Engine, Extern, ExternType, Func, Global, Instance, Memory, MemoryType, Module, ResourceLimiter, Store, Trap,
-    TypedFunc, Val,
+    AsContextMut, Caller, Engine, Extern, ExternType, Func, Global, GlobalType, Instance, Memory, MemoryType, Module, Mutability,
+    ResourceLimiter, Store, Trap, TypedFunc, Val, ValType,
 };
 
 use crate::runtime::{Sample, SampleFill, CTX_FIELDS, SAMPLE_FIELDS};
+use super::budget_inline::{inline_budget, LEFT_IMPORT};
 use super::RuntimeConfig;
 
 // Samples and outputs are reinterpreted in place (`write_samples`, `read_f32`).
@@ -46,51 +48,41 @@ const BUDGET_MESSAGE: &str = "iteration budget exceeded (infinite loop?)";
 
 // ── Budget counter ───────────────────────────────
 //
-// `pm.budget` runs once per loop iteration / function entry of a plugin, so
-// a host function call (trampoline + unwind guard per call) cost as much as
-// the plugin's own work. The counter lives in a tiny wasm module instead,
-// one instance per store: `budget` decrements the global `left` (a
-// wasm-to-wasm call) and only calls the host (`refill`) when it is used up,
-// which takes a batch from a shared frame budget or fails the call exactly
-// like the host function did (same reason and message, the failing call not
-// counted).
+// `pm.budget` runs once per loop iteration / function entry of a plugin.
+// The remaining units live in a mutable i64 global of the store (`left`).
+// A plugin compiled with the inline counter (budget_inline.rs) imports that
+// global and decrements it itself; it calls `pm.budget` — the host function
+// `host_budget` — only when it is used up, which takes a batch from a
+// shared frame budget or fails the call (reason budget, the failing call not
+// counted). A module that could not be rewritten calls `host_budget` for
+// every unit, with the same counting.
 
-/// WAT of the budget counter module
-/// (no `$names`: they would add a name section to the assembled bytes.)
-#[cfg(test)]
-const BUDGET_WAT: &str = r#"(module
-  (import "host" "refill" (func (result i32)))
-  (global (export "left") (mut i64) (i64.const 0))
-  (func (export "budget")
-    (if (i64.gt_s (global.get 0) (i64.const 0))
-      (then (global.set 0 (i64.sub (global.get 0) (i64.const 1))) (return)))
-    (if (i32.eqz (call 0)) (then unreachable))))"#;
-
-/// `BUDGET_WAT` assembled (wasmtime is built without the text parser; a
-/// test checks both stay equal).
-const BUDGET_WASM: [u8; 95] = [
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic, version
-    0x01, 0x08, 0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, // types: () -> i32, () -> ()
-    0x02, 0x0f, 0x01, 0x04, b'h', b'o', b's', b't', 0x06, b'r', b'e', b'f', b'i', b'l', b'l', 0x00, 0x00, // import host.refill
-    0x03, 0x02, 0x01, 0x01, // func budget: () -> ()
-    0x06, 0x06, 0x01, 0x7e, 0x01, 0x42, 0x00, 0x0b, // global left: mut i64 = 0
-    0x07, 0x11, 0x02, 0x04, b'l', b'e', b'f', b't', 0x03, 0x00, 0x06, b'b', b'u', b'd', b'g', b'e', b't', 0x00, 0x01, // exports
-    0x0a, 0x1b, 0x01, 0x19, 0x00, // code: one body, no locals
-    0x23, 0x00, 0x42, 0x00, 0x55, 0x04, 0x40, // if left > 0
-    0x23, 0x00, 0x42, 0x01, 0x7d, 0x24, 0x00, 0x0f, 0x0b, //   left -= 1; return
-    0x10, 0x00, 0x45, 0x04, 0x40, 0x00, 0x0b, // if !refill() unreachable
-    0x0b, // end
-];
-
-/// Compiles the budget counter module for `engine` (once per runtime).
-pub(super) fn budget_module(engine: &Engine) -> wasmtime::Result<Module> {
-    Module::new(engine, BUDGET_WASM)
+/// A compiled plugin module.
+#[derive(Clone)]
+pub(super) struct PluginModule {
+    pub(super) module: Module,
+    /// Compiled from the rewrite with the inline counter (imports `left`).
+    inline_budget: bool,
 }
 
-#[cfg(test)]
-#[test]
-fn budget_counter_bytes_match_the_wat() {
-    assert_eq!(wat::parse_str(BUDGET_WAT).expect("valid wat"), BUDGET_WASM.to_vec());
+impl PluginModule {
+    /// Compiles `wasm` with the inline budget counter when the module
+    /// qualifies, else unchanged (same errors as before for bad modules).
+    pub(super) fn compile(engine: &Engine, wasm: &[u8]) -> wasmtime::Result<Self> {
+        if let Some(rewritten) = inline_budget(wasm) {
+            if let Ok(module) = Module::new(engine, &rewritten) {
+                return Ok(Self { module, inline_budget: true });
+            }
+        }
+        Module::new(engine, wasm).map(|module| Self { module, inline_budget: false })
+    }
+
+    /// Disallowed imports of the plugin as loaded (the budget global of the
+    /// rewrite is the runtime's own; the original had only allowed imports).
+    fn forbidden_imports(&self) -> Vec<String> {
+        let left = format!("{}.{}", LEFT_IMPORT.0, LEFT_IMPORT.1);
+        forbidden_imports(&self.module).into_iter().filter(|n| !(self.inline_budget && *n == left)).collect()
+    }
 }
 
 // ── Failures ─────────────────────────────────────
@@ -141,8 +133,8 @@ impl PluginTrap {
 
 /// Per-store host state: budget, pending host trap, buffered logs, limits.
 pub(super) struct HostState {
-    /// Remaining `pm.budget` calls (the JS runtime's `budget.left`): the
-    /// `left` global of the store's budget counter instance.
+    /// Remaining `pm.budget` calls (the JS runtime's `budget.left`): a
+    /// mutable i64 global of the store (imported by an inlined counter).
     left: Option<Global>,
     /// Budget units given to the store for the running call(s): the whole
     /// budget when it is set, plus every batch taken from `pool`; units
@@ -177,9 +169,9 @@ impl ResourceLimiter for HostState {
         Ok(desired <= 10_000)
     }
 
-    /// The plugin and its budget counter.
+    /// The plugin.
     fn instances(&self) -> usize {
-        2
+        1
     }
 
     fn memories(&self) -> usize {
@@ -228,8 +220,9 @@ impl PluginInstance {
     /// Instantiates `module` (`PluginInstance.createSync`): import check,
     /// memory (declared minimum, max `max_pages`), start code under the start
     /// budget, then the ABI check.
-    pub(super) fn create(module: &Module, budget: &Module, cfg: &RuntimeConfig) -> Result<Self, PluginTrap> {
-        let bad = forbidden_imports(module);
+    pub(super) fn create(plugin: &PluginModule, cfg: &RuntimeConfig) -> Result<Self, PluginTrap> {
+        let module = &plugin.module;
+        let bad = plugin.forbidden_imports();
         if !bad.is_empty() {
             return Err(PluginTrap::trap(format!("forbidden imports: {}", bad.join(", "))));
         }
@@ -251,12 +244,10 @@ impl PluginInstance {
         let deadline_ticks = cfg.deadline_ticks();
 
         // Budget counter (start budget for the module's start code).
-        let refill = Func::wrap(&mut store, host_refill);
-        let counter = Instance::new(&mut store, budget, &[refill.into()]).map_err(|e| PluginTrap::trap(format!("trap: {e}")))?;
-        let left = counter.get_global(&mut store, "left").ok_or_else(|| PluginTrap::trap("trap: budget counter"))?;
-        let budget_fn = counter.get_func(&mut store, "budget").ok_or_else(|| PluginTrap::trap("trap: budget counter"))?;
+        let left = Global::new(&mut store, GlobalType::new(ValType::I64, Mutability::Var), Val::I64(cfg.start_budget))
+            .map_err(|e| PluginTrap::trap(format!("trap: {e}")))?;
         store.data_mut().left = Some(left);
-        set_left(&mut store, cfg.start_budget);
+        let budget_fn = Func::wrap(&mut store, host_budget);
 
         // Memory: the module's declared minimum (at least 1), max `max_pages`.
         let min = module
@@ -283,6 +274,7 @@ impl PluginInstance {
                 ("env", "abort") => Func::wrap(&mut store, host_abort).into(),
                 ("pm", "budget") => budget_fn.into(),
                 ("pm", "log") => Func::wrap(&mut store, host_log).into(),
+                (m, n) if plugin.inline_budget && (m, n) == LEFT_IMPORT => left.into(),
                 _ => unreachable!("forbidden imports were rejected above"),
             };
             imports.push(ext);
@@ -628,19 +620,24 @@ fn set_left(mut store: impl AsContextMut<Data = HostState>, v: i64) {
     }
 }
 
-/// `refill()`: the budget counter ran out (`pm.budget` with `left` ≤ 0). A
-/// store on a shared frame budget takes the next batch (one unit of it for
-/// this call) and returns 1; otherwise the budget is exhausted: the reason
-/// is recorded and 0 makes the counter trap (the failing call does not
-/// count: units used stay `claimed − left`).
-fn host_refill(mut caller: Caller<'_, HostState>) -> i32 {
+/// `pm.budget()` (module header of the counter): takes one unit while
+/// `left` > 0 (an inlined counter does that itself and only calls here when
+/// it is used up). Otherwise a store on a shared frame budget takes the next
+/// batch (one unit of it for this call); without one the budget is exhausted
+/// and the call fails with reason budget (the failing call does not count:
+/// units used stay `claimed − left`).
+fn host_budget(mut caller: Caller<'_, HostState>) -> wasmtime::Result<()> {
+    let left = get_left(&mut caller);
+    if left > 0 {
+        set_left(&mut caller, left - 1);
+        return Ok(());
+    }
     if let Some(got) = caller.data().pool.as_deref().map(claim).filter(|&got| got > 0) {
         caller.data_mut().claimed += got;
         set_left(&mut caller, got - 1);
-        return 1;
+        return Ok(());
     }
-    caller.data_mut().pending = Some(PluginTrap::budget());
-    0
+    Err(fail(&mut caller, PluginTrap::budget()))
 }
 
 /// Takes up to `BUDGET_BATCH` units from a shared frame budget (0 = empty).
