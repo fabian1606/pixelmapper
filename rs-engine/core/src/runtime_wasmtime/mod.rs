@@ -130,6 +130,8 @@ struct Bound {
     plugin: PluginInstance,
     /// Module of `plugin` (helpers are instantiated from it).
     module: Module,
+    /// The runtime's budget counter module (`instance::budget_module`).
+    counter: Module,
     /// Params of the latest `prepare` (helpers are prepared with them).
     params: Vec<f32>,
     /// Bumped by every `prepare`: a helper prepared under an older one
@@ -146,6 +148,8 @@ struct Bound {
 /// Shared state behind the handle.
 struct Inner {
     engine: Engine,
+    /// Budget counter module of every store (`instance::budget_module`).
+    counter: Module,
     config: RuntimeConfig,
     modules: HashMap<String, Module>,
     /// Plugin index → hash, from the latest modifiers sync.
@@ -204,8 +208,10 @@ impl WasmtimeRuntime {
                 }
             })
             .map_err(|e| RuntimeError::Trap(format!("epoch thread: {e}")))?;
+        let counter = instance::budget_module(&engine).map_err(|e| RuntimeError::Trap(format!("budget counter: {e}")))?;
         let inner = Inner {
             engine,
+            counter,
             config,
             modules: HashMap::new(),
             table: Vec::new(),
@@ -417,12 +423,13 @@ impl Inner {
             return Err(RuntimeError::NotLoaded);
         };
         if self.instances.get(&instance).is_none_or(|b| b.hash != hash) {
-            match PluginInstance::create(&module, &self.config) {
+            match PluginInstance::create(&module, &self.counter, &self.config) {
                 Ok(plugin) => {
                     let bound = Bound {
                         hash: hash.clone(),
                         plugin,
                         module,
+                        counter: self.counter.clone(),
                         params: Vec::new(),
                         generation: 0,
                         helpers: Vec::new(),

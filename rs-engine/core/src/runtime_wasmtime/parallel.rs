@@ -122,7 +122,7 @@ pub(super) fn render(b: &mut Bound, cfg: &RuntimeConfig, ctx: &[f32], fill: &dyn
             records: (0..chunks).map(|_| Mutex::new(None)).collect(),
             outs: out[..count * arity].chunks_mut(chunk * arity).map(|s| Mutex::new(Some(s))).collect(),
         };
-        let (module, params, generation) = (&b.module, &b.params, b.generation);
+        let (modules, params, generation) = ((&b.module, &b.counter), &b.params, b.generation);
         let mut list: Vec<Member> = std::iter::once(Member::Primary(&mut b.plugin))
             .chain(b.helpers.iter_mut().take(members - 1).map(Member::Helper))
             .collect();
@@ -131,7 +131,7 @@ pub(super) fn render(b: &mut Bound, cfg: &RuntimeConfig, ctx: &[f32], fill: &dyn
             .map(|m| {
                 let plugin = match m {
                     Member::Primary(p) => &mut **p,
-                    Member::Helper(slot) => match ready(slot, module, cfg, params, generation) {
+                    Member::Helper(slot) => match ready(slot, modules, cfg, params, generation) {
                         Some(p) => p,
                         None => return false,
                     },
@@ -235,7 +235,7 @@ fn resume(b: &mut Bound, cfg: &RuntimeConfig, ctx: &[f32], fill: &dyn SampleFill
         let helper = b.helpers.iter_mut().find_map(|h| h.take_if(|h| h.generation == b.generation));
         match helper {
             Some(h) => b.plugin = h.plugin,
-            None => match fresh(&b.module, cfg, &b.params) {
+            None => match fresh(&b.module, &b.counter, cfg, &b.params) {
                 Ok(p) => b.plugin = p,
                 Err(trap) => return (Err(trap), logs),
             },
@@ -248,8 +248,8 @@ fn resume(b: &mut Bound, cfg: &RuntimeConfig, ctx: &[f32], fill: &dyn SampleFill
 
 /// A new instance of `module` prepared with `params` (its start and prepare
 /// logs dropped: a serial render does not produce them).
-fn fresh(module: &Module, cfg: &RuntimeConfig, params: &[f32]) -> Result<PluginInstance, PluginTrap> {
-    let mut plugin = PluginInstance::create(module, cfg)?;
+fn fresh(module: &Module, counter: &Module, cfg: &RuntimeConfig, params: &[f32]) -> Result<PluginInstance, PluginTrap> {
+    let mut plugin = PluginInstance::create(module, counter, cfg)?;
     plugin.prepare(params)?;
     plugin.take_logs();
     Ok(plugin)
@@ -258,7 +258,7 @@ fn fresh(module: &Module, cfg: &RuntimeConfig, params: &[f32]) -> Result<PluginI
 /// The helper of `slot`, created and / or prepared under `generation` when
 /// needed; `None` (slot emptied) when that fails — the other members take
 /// its chunks.
-fn ready<'a>(slot: &'a mut Option<Helper>, module: &Module, cfg: &RuntimeConfig, params: &[f32], generation: u64) -> Option<&'a mut PluginInstance> {
+fn ready<'a>(slot: &'a mut Option<Helper>, (module, counter): (&Module, &Module), cfg: &RuntimeConfig, params: &[f32], generation: u64) -> Option<&'a mut PluginInstance> {
     if !slot.as_ref().is_some_and(|h| h.generation == generation) {
         let plugin = match slot.take() {
             Some(mut h) => {
@@ -266,7 +266,7 @@ fn ready<'a>(slot: &'a mut Option<Helper>, module: &Module, cfg: &RuntimeConfig,
                 h.plugin.take_logs();
                 h.plugin
             }
-            None => fresh(module, cfg, params).ok()?,
+            None => fresh(module, counter, cfg, params).ok()?,
         };
         *slot = Some(Helper { plugin, generation });
     }
