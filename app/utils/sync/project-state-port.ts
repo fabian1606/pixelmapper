@@ -31,6 +31,11 @@ export interface ProjectStatePort {
    */
   apply(doc: SnapshotDoc): void;
   /**
+   * Optional: parse `doc`'s fixtures ahead of `apply(doc)` in short slices
+   * (project open at 1M channels), so the synchronous apply stays short.
+   */
+  prepare?(doc: SnapshotDoc): Promise<void>;
+  /**
    * Apply one change to the live state without persisting or broadcasting
    * it. Returns false when no handler exists for the type.
    */

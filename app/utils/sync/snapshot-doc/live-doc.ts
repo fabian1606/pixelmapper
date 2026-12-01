@@ -2,10 +2,10 @@ import { toRaw } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { serializeHead, type ProjectParts, type RestoredProject } from '~/utils/engine/serialize';
-import { deserializeDoc } from './doc-deserialize';
+import { deserializeDoc, fixtureOfFragment } from './doc-deserialize';
 import { FragmentCache } from './fragment-cache';
 import type { FixtureFragment } from './fixture-fragment';
-import type { DocGroup, DocNode, SnapshotDoc } from './snapshot-doc';
+import { forEachFragment, type DocGroup, type DocNode, type SnapshotDoc } from './snapshot-doc';
 
 /**
  * Save / load of the live project as `SnapshotDoc`s, backed by the
@@ -33,6 +33,10 @@ export interface LiveDocHost {
 
 export class LiveDoc {
   readonly cache = new FragmentCache();
+  /** Fixtures parsed ahead of an apply (`prepare`), consumed by `deserialize`. */
+  private prepared = new WeakMap<FixtureFragment, Fixture>();
+  /** Resume state of `prepare` (doc and its fragments in order). */
+  private preparing: { doc: SnapshotDoc; fragments: FixtureFragment[]; at: number } | null = null;
 
   constructor(private readonly host: LiveDocHost) {}
 
@@ -82,6 +86,28 @@ export class LiveDoc {
   }
 
   /**
+   * Parses the fixtures of `doc` ahead of `deserialize(doc)` until
+   * `deadline` (`performance.now()` value); true when all are parsed. Run in
+   * slices before an apply (project open), so the synchronous apply only
+   * assembles the tree. Fixtures equal to a live one are skipped (reused).
+   */
+  prepare(doc: SnapshotDoc, deadline: number): boolean {
+    if (this.preparing?.doc !== doc) {
+      const fragments: FixtureFragment[] = [];
+      forEachFragment(doc.nodes, f => fragments.push(f));
+      this.preparing = { doc, fragments, at: 0 };
+    }
+    const job = this.preparing;
+    while (job.at < job.fragments.length) {
+      if ((job.at & 31) === 0 && performance.now() >= deadline) return false;
+      const fragment = job.fragments[job.at++]!;
+      if (!this.prepared.has(fragment)) this.prepared.set(fragment, fixtureOfFragment(fragment));
+    }
+    this.preparing = null;
+    return true;
+  }
+
+  /**
    * Live state of `doc`; the cache is seeded with every fixture's fragment.
    * `reuse` keeps live fixtures whose current fragment equals the doc's.
    */
@@ -105,10 +131,23 @@ export class LiveDoc {
       taken.add(live);
       return live;
     };
+    const prepared = this.prepared;
+    /** A fixture parsed by `prepare` (each used once), else a live one. */
+    const reuseAny = (fragment: FixtureFragment): Fixture | undefined => {
+      const ready = prepared.get(fragment);
+      if (ready) {
+        prepared.delete(fragment);
+        preparedHits.add(ready);
+        return ready;
+      }
+      return reuse ? reuseOf(fragment) : undefined;
+    };
+    const preparedHits = new Set<Fixture>();
     const restored = deserializeDoc(doc, {
-      reuse: reuse ? reuseOf : undefined,
+      reuse: reuseAny,
       loaded: (fixture, fragment, reused) => {
-        if (reused) return;
+        // A live fixture keeps its cache entry; a prepared one is new.
+        if (reused && !preparedHits.has(fixture)) return;
         // Kind fixtures are rebuilt from their config on load: their live
         // serialization may differ from the stored one, so they stay stale.
         if (fixture.kind) cache.note([fixture]);

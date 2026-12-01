@@ -1559,6 +1559,7 @@ export const useEngineStore = defineStore('engine', () => {
     statePort ??= createEngineStatePort({
       captureDoc: buildSnapshot,
       applyDoc: applyProjectDoc,
+      prepareDoc: (doc, deadline) => liveDoc.prepare(doc, deadline),
       noteChanged: fixtures => liveDoc.note(fixtures),
       replayContext: getReplayContext,
       engineStore: useEngineStore(),
@@ -1985,6 +1986,10 @@ export const useEngineStore = defineStore('engine', () => {
     scheduleWorkingSnapshot: () => session?.writer.schedule(),
     applyProjectSnapshot,
     applyProjectDoc,
+    /** Doc of the live project (save path capture; tests, benchmarks). */
+    captureProjectDoc: buildSnapshot,
+    /** Rebuilds stale fragments until `deadline` (see `LiveDoc.prewarm`). */
+    prewarmProjectDoc: (deadline: number) => liveDoc.prewarm(deadline),
     getReplayContext,
     commitPendingPersistence,
     saveSnapshotNow,

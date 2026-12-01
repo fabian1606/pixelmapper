@@ -56,6 +56,8 @@ function guardPort(port: ProjectStatePort, allowed: () => boolean): ProjectState
       if (!allowed()) throw new SyncBlockedError('port.apply');
       port.apply(snapshot);
     },
+    // Read-only preparation (no live state touched): passed through.
+    ...(port.prepare ? { prepare: (doc: Parameters<NonNullable<ProjectStatePort['prepare']>>[0]) => port.prepare!(doc) } : {}),
     replay: (change) => {
       if (!allowed()) throw new SyncBlockedError('port.replay');
       return port.replay(change);

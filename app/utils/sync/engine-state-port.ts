@@ -5,6 +5,7 @@ import type { ProjectStatePort, ReplayableChange } from '~/utils/sync/project-st
 import { handleRestoreMarker } from '~/utils/sync/remote-restore';
 import { serialTouchedFixtures } from '~/utils/sync/snapshot-doc/serial-touched';
 import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import { runSliced } from '~/utils/sync/snapshot-doc/yield-task';
 
 /**
  * `ProjectStatePort` over the engine store (ADR 0004 §3.2): the same snapshot
@@ -17,6 +18,8 @@ export interface EngineStatePortHost {
   captureDoc(): SnapshotDoc;
   /** Replace the live project (`applyProjectDoc`). */
   applyDoc(doc: SnapshotDoc): void;
+  /** One slice of parsing `doc` ahead of `applyDoc` (`LiveDoc.prepare`); true when done. */
+  prepareDoc?(doc: SnapshotDoc, deadline: number): boolean;
   /**
    * Fixtures a replayed command may have changed (null = unknown). Live-ops
    * hint the store themselves (`triggerCanvasSync` / `markChannelsDirty`).
@@ -85,6 +88,9 @@ export function createEngineStatePort(host: EngineStatePortHost): ProjectStatePo
   return {
     capture: () => host.captureDoc(),
     apply: doc => host.applyDoc(doc),
+    prepare: async (doc) => {
+      if (host.prepareDoc) await runSliced(deadline => host.prepareDoc!(doc, deadline));
+    },
     replay: change => replayChange(change, host.replayContext(), liveCtx, f => host.noteChanged(f)),
   };
 }

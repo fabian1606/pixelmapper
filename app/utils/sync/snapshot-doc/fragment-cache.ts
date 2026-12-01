@@ -46,6 +46,10 @@ export class FragmentCache {
   private epoch = 1;
   /** Position of the rotating scrub window. */
   private scrubAt = 0;
+  /** Resume point of `prewarm` in `prewarmList` (valid for `prewarmEpoch`). */
+  private prewarmAt = 0;
+  private prewarmList: readonly Fixture[] | null = null;
+  private prewarmEpoch = 0;
   readonly stats: FragmentCacheStats = { built: 0, scrubHits: 0 };
 
   /** Notes changed fixtures; no argument / null = unknown (all stale). */
@@ -114,19 +118,30 @@ export class FragmentCache {
    */
   prewarm(fixtures: readonly Fixture[], deadline: number): boolean {
     // Hinted fixtures first (usually the whole work).
-    for (const f of [...this.dirty]) {
+    for (const f of this.dirty) {
       if (performance.now() >= deadline) return false;
       this.fragment(f);
     }
-    // Then the whole list after an unknown change (cheap check per fixture).
-    for (let i = 0; i < fixtures.length; i++) {
+    // Then the whole list (new fixtures, or everything after an unknown
+    // change), resuming where the previous slice stopped: a fixture before
+    // the resume point that changes again is noted (`dirty`) or bumps the epoch.
+    if (fixtures !== this.prewarmList || this.prewarmEpoch !== this.epoch) {
+      this.prewarmList = fixtures;
+      this.prewarmEpoch = this.epoch;
+      this.prewarmAt = 0;
+    }
+    for (let i = this.prewarmAt; i < fixtures.length; i++) {
       const f = toRaw(fixtures[i]!);
       const entry = this.entries.get(f);
       if (entry && entry.epoch === this.epoch && !this.dirty.has(f)) continue;
       // Check the clock every fixture that needed work (a strip is ~1 ms).
-      if (performance.now() >= deadline) return false;
+      if (performance.now() >= deadline) {
+        this.prewarmAt = i;
+        return false;
+      }
       this.rebuild(f, entry);
     }
+    this.prewarmAt = fixtures.length;
     return true;
   }
 

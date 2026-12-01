@@ -2,9 +2,12 @@ import { toRaw } from 'vue';
 
 /**
  * Canonical JSON text in one pass: exactly
- * `JSON.stringify(sortKeys(JSON.parse(JSON.stringify(value))))` (object keys
- * sorted at every level, UTF-16 code unit order), without the intermediate
- * string and object copies.
+ * `JSON.stringify(sortKeys(JSON.parse(JSON.stringify(value))))` without the
+ * intermediate string and object copies. Key order is that of a rebuilt
+ * object with sorted insertion: array-index keys (`"0"`, `"9"`, `"10"`)
+ * first in numeric order — JS objects always enumerate them so — then all
+ * other keys sorted by UTF-16 code units. `JSON.stringify(JSON.parse(text))`
+ * of a canonical text is the same text.
  *
  * JSON rules applied directly:
  * - `toJSON` is honoured (with the holder key, as `JSON.stringify` does);
@@ -104,10 +107,32 @@ function writeArray(arr: readonly unknown[]): string {
   return `${out}]`;
 }
 
-/** Canonical text of a plain (or class) object: sorted own enumerable keys. */
-function writeObject(obj: Record<string, unknown>): string {
+/** True for an array-index key (enumerated first, in numeric order). */
+function isIndexKey(key: string): boolean {
+  const c = key.charCodeAt(0);
+  if (c < 48 || c > 57) return false;
+  if (key.length > 1 && c === 48) return false;
+  for (let i = 1; i < key.length; i++) {
+    const d = key.charCodeAt(i);
+    if (d < 48 || d > 57) return false;
+  }
+  return key.length < 10 || Number(key) < 4294967295;
+}
+
+/** Canonical key order of an object (see the file header). */
+function canonicalKeys(obj: object): string[] {
   const keys = Object.keys(obj);
-  keys.sort();
+  // Own index keys come first, already in numeric order: sort the rest.
+  let split = 0;
+  while (split < keys.length && isIndexKey(keys[split]!)) split++;
+  if (split === 0) return keys.sort();
+  if (split === keys.length) return keys;
+  return [...keys.slice(0, split), ...keys.slice(split).sort()];
+}
+
+/** Canonical text of a plain (or class) object: own enumerable keys in canonical order. */
+function writeObject(obj: Record<string, unknown>): string {
+  const keys = canonicalKeys(obj);
   let out = '{';
   let first = true;
   for (let i = 0; i < keys.length; i++) {

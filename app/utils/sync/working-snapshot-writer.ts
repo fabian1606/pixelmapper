@@ -2,6 +2,7 @@ import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { ProjectStore } from '~/utils/persistence/project-store';
 import type { OutboxAccess } from '~/utils/sync/sync-context';
 import { packSnapshot, type SyncPosition } from '~/utils/sync/sync-position';
+import { runSliced } from '~/utils/sync/snapshot-doc/yield-task';
 
 /**
  * Debounced writer of the working snapshot (ADR 0004 §3.1: base + pending
@@ -58,15 +59,10 @@ export interface WorkingSnapshotWriter {
 /** Writes per project are serialized across writer instances. */
 let writeChain: Promise<void> = Promise.resolve();
 
-/** Length of one prewarm slice (ms): short enough for the UI to stay responsive. */
-const PREWARM_SLICE_MS = 8;
 /** Budget of the scrub per write (ms). */
 const SCRUB_MS = 2;
 
-/** Yields to the event loop (input, rendering, timers run in between). */
-function yieldTask(): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, 0));
-}
+
 
 // ── Factory ──────────────────────────────────────────────────────────────────
 
@@ -89,9 +85,7 @@ export function createWorkingSnapshotWriter(deps: WorkingWriterDeps): WorkingSna
     try {
       // Rebuild stale fragments in slices first (a full revalidation after an
       // unknown change is ~1 s at 1M channels; never in one piece).
-      if (deps.prewarm) {
-        while (!disposed && !deps.prewarm(performance.now() + PREWARM_SLICE_MS)) await yieldTask();
-      }
+      if (deps.prewarm) await runSliced(deps.prewarm, () => disposed);
       // Make queued outbox rows durable so their orders are known.
       if (deps.outbox) {
         for (let i = 0; i < 10 && deps.outbox.unconfirmed().length > 0; i++) await deps.outbox.flush();

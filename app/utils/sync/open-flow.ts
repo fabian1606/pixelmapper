@@ -98,9 +98,12 @@ function replayRows(port: ProjectStatePort, rows: OutboxEntry[]): void {
 export async function openFromLocal(host: OpenFlowHost, local: LocalOpenData | null, meta: LocalProjectMeta | null): Promise<OpenResult> {
   const requires = local?.snapshot.head.requires ?? [];
   if (!host.gate(requires, (local?.replay ?? []).flatMap(r => flattenCommandTypes(r.type, r.payload)))) return { ok: false, error: 'missing-extensions' };
+  const doc = local?.snapshot ?? emptyProjectSnapshot();
+  // Parse the fixtures in slices first: the apply itself only assembles them.
+  await host.port.prepare?.(doc);
   await host.reset();
   // Meta-only local project (just created): the empty default state.
-  const failed = applySnapshot(host.port, local?.snapshot ?? emptyProjectSnapshot());
+  const failed = applySnapshot(host.port, doc);
   if (failed) return { ok: false, error: failed };
   if (local) replayRows(host.port, local.replay);
   return {
@@ -139,9 +142,11 @@ export async function openFromServer(host: OpenFlowHost, input: ServerOpenInput)
   const data = res.data;
   if (!host.gate(data.snapshot?.requires ?? [], data.tail.flatMap(c => flattenCommandTypes(c.commandType, c.payload)))) return { ok: false, error: 'missing-extensions' };
 
+  const doc = data.snapshot ? docFromSnapshot(data.snapshot) : emptyProjectSnapshot();
+  await host.port.prepare?.(doc);
   await host.reset();
   // No server snapshot yet: start from the empty state, not the previous project.
-  const failed = applySnapshot(host.port, data.snapshot ? docFromSnapshot(data.snapshot) : emptyProjectSnapshot());
+  const failed = applySnapshot(host.port, doc);
   if (failed) return { ok: false, error: failed };
   for (const c of data.tail) {
     try { host.port.replay({ type: c.commandType, payload: c.payload, userId: c.userId }); }

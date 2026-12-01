@@ -1,17 +1,14 @@
 // @vitest-environment node
 /**
  * Waveform 1.x → Wave 2 (plan M6.4, M6.5): the TS port matches the former
- * goldens, migrated instances render within 2 % RMS at base 100 %, and a
- * project saved before M6 opens on the current Wave without "missing plugin".
+ * goldens and migrated instances render within 2 % RMS at base 100 %
+ * (snapshots of older schemas no longer open: no migrations).
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildPackage, CTX, CTX_FIELDS, encodeParams, PluginInstance, SAMPLE, SAMPLE_FIELDS, type ContentPluginManifest } from '@pixelmapper/plugin-toolchain';
 import { migrateWaveformV1, waveformV1Output, type WaveformV1Params } from './waveform-v1';
-import { migrateSnapshot, type ProjectSnapshot } from '~/utils/engine/serialize';
-import { BUILTIN_BY_ALIAS } from '../builtin-index';
-import { getManifest } from '../plugin-store';
 
 const DIR = join(__dirname, '../../../../plugins/waveform');
 const OLD_HASH = 'sha256:ba72269469df1be8318d4e2d924dcc23c2a09f6a5efe60a2c00f2e4d1f5392df';
@@ -63,20 +60,4 @@ describe('migration to Wave 2', () => {
     expect(n).toBeGreaterThan(1500);
     expect(Math.sqrt(sq / n)).toBeLessThan(0.02);
   }, 120_000);
-
-  it('a project saved before M6 opens on the current Wave', () => {
-    const old = {
-      id: 'm', plugin: OLD_HASH, signature: 'scalar', targetChannels: ['DIMMER'], blendMode: 'add', strength: 1,
-      speed: { mode: 'beat', timeMs: 2000, beatValue: 1, beatOffset: 0 },
-      direction: 'LINEAR', originX: 0.2, originY: 0.5, angle: 0, fanning: 0.3, reverse: false,
-      params: { shape: 'square', param: 0.5, start: 0, end: 1, offset: 0, useFloor: false, floor: 0 },
-    };
-    const snap = migrateSnapshot({ schemaVersion: 2, sceneNodes: [], globalBases: {}, savedPresets: [], pinnedModifiers: [], modifiers: [old] } as unknown as ProjectSnapshot);
-    const m = snap.modifiers[0]!;
-    expect(m.plugin).toBe(BUILTIN_BY_ALIAS['@pixelmapper/waveform']);
-    expect(getManifest(m.plugin)?.name).toBe('Wave');
-    expect(m.params).toHaveProperty('profile');
-    expect(m.params.motion).toEqual({ shape: 'run', args: {} });
-    expect(m.distribution.mode).toBe('linear');
-  });
 });

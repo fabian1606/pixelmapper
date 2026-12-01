@@ -10,7 +10,10 @@ import { describe, expect, it } from 'vitest';
 import { buildPackage, CTX, CTX_FIELDS, encodeParams, PluginInstance, SAMPLE, SAMPLE_FIELDS, type ContentPluginManifest } from '@pixelmapper/plugin-toolchain';
 import { migrateColorAdjustV1, type ColorAdjustV1Params } from './color-adjust-v1';
 import { evaluateShapeV1 } from './waveform-v1';
-import { migrateModifiersDeep } from '~/utils/persistence/migrations/v3-distribution';
+import { migrateLegacyPlugin } from '../builtin-legacy';
+
+/** Former built-in hash redirect of one instance list (was `migrateModifiersDeep`, removed with the v3 migration). */
+const migrateModifiersDeep = <T,>(list: T[]): T[] => list.map(m => migrateLegacyPlugin(m as never) as T);
 import { BUILTIN_BY_ALIAS } from '../builtin-index';
 
 const DIR = join(__dirname, '../../../../plugins/color-adjust');
