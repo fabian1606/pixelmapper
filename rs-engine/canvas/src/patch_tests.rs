@@ -418,3 +418,35 @@ fn one_fixture_patch_does_not_scale_with_the_scene() {
     let f = &c.fixtures[c.key_index[&1001]];
     assert!(c.hit_stack(f.world_x * 20_000.0, f.world_y * 20_000.0).iter().any(|id| id == "p1000"));
 }
+
+/// 200k pixels: a reorder sent as references (no record bytes) must cost far
+/// less than a complete payload (catches decoding or per-fixture hashing of
+/// known records), and a hit-test mirror defers its tree work entirely.
+#[test]
+fn reference_reorder_does_not_decode_the_scene() {
+    const N: u32 = 200_000;
+    let head = |i: u32| format!(r#"{{"id":"p{i}","name":"P","worldX":{},"worldY":{},"width":1,"height":1,"svg":null,"channelStart":0}}"#,
+        (i % 500) as f32 * 0.002 + 0.001, (i / 500) as f32 * 0.002 + 0.001);
+    let recs: Vec<(u32, Vec<u8>)> = (0..N).map(|i| (i + 1, record(&head(i), &[(0.0, 0.0, &[(i * 3, [255, 0, 0])])]))).collect();
+    let full = payload(&recs);
+    let mut c = WasmCanvas::new();
+    c.render_state.world_w = 20_000.0;
+    c.render_state.world_h = 20_000.0;
+    c.hit_test_only = true;
+    let t = std::time::Instant::now();
+    c.apply_scene(&full).unwrap();
+    let complete = t.elapsed().as_secs_f64();
+    // Move the last record to the front, every record a reference.
+    let mut reordered = recs.clone();
+    reordered.rotate_right(1);
+    let refs: std::collections::HashSet<u32> = (1..=N).collect();
+    let p = payload_with_refs(&reordered, &refs);
+    let t = std::time::Instant::now();
+    c.apply_scene(&p).unwrap();
+    let reorder = t.elapsed().as_secs_f64();
+    println!("200k: complete payload {:.1} ms, reference reorder {:.1} ms", complete * 1e3, reorder * 1e3);
+    assert!(reorder * 2.0 < complete, "reorder {:.1} ms vs complete {:.1} ms", reorder * 1e3, complete * 1e3);
+    assert_eq!(c.fixtures[0].id, format!("p{}", N - 1));
+    c.flush_spatial();
+    assert_eq!(c.hit_stack(0.001 * 20_000.0, 0.001 * 20_000.0), vec!["p0".to_string()]);
+}

@@ -330,17 +330,20 @@ impl WasmCanvas {
                 return Ok(());
             }
         }
-        let mut old: HashMap<u32, FixtureCanvasData> = self.fixtures.drain(..).map(|f| (f.key, f)).collect();
+        // Previous fixtures by draw index (found through `key_index`): no
+        // hashing or moving of every fixture into a map.
+        let mut old: Vec<Option<FixtureCanvasData>> = self.fixtures.drain(..).map(Some).collect();
         let mut list = Vec::with_capacity(parts.len());
         for (p, fresh) in parts.iter().zip(decoded) {
             let f = match fresh {
                 Some(f) => f,
                 // Known record: its fixture is in the previous list (decode if it went missing).
-                None => match old.remove(&p.key) {
+                None => match self.key_index.get(&p.key).and_then(|&i| old.get_mut(i)).and_then(Option::take).filter(|f| f.key == p.key) {
                     Some(f) => f,
                     None => {
                         let mut f = crate::scene_codec::decode_record(p.bytes)?;
                         f.key = p.key;
+                        f.selected = self.selected_keys.contains(&p.key);
                         f
                     }
                 },
@@ -603,7 +606,15 @@ impl WasmCanvas {
     /// so equal depths keep the payload order), SVG cache, spatial index and
     /// occlusion flags.
     pub fn load_fixtures(&mut self, mut fixtures: Vec<FixtureCanvasData>) {
-        fixtures.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+        // Stable sort far → near: the permutation is sorted (indices, not the
+        // large fixture structs), and skipped when the list is in order already.
+        let far_first = |a: &FixtureCanvasData, b: &FixtureCanvasData| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal);
+        if !fixtures.windows(2).all(|w| far_first(&w[0], &w[1]) != std::cmp::Ordering::Greater) {
+            let mut order: Vec<usize> = (0..fixtures.len()).collect();
+            order.sort_by(|&a, &b| far_first(&fixtures[a], &fixtures[b]));
+            let mut slots: Vec<Option<FixtureCanvasData>> = fixtures.into_iter().map(Some).collect();
+            fixtures = order.into_iter().map(|i| slots[i].take().expect("permutation")).collect();
+        }
 
         // Rebuild SVG cache: parse new/changed SVGs, drop removed ones
         let mut new_cache: HashMap<String, SvgCachedFixture> = HashMap::new();
