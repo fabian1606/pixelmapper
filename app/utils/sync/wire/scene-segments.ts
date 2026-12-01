@@ -13,6 +13,11 @@ import { base64ToBytes, bytesToBase64 } from './base64';
  * segment is cached by the fragment hashes it holds: the next save of the
  * same project recompresses only segments with a changed fixture (a
  * single-pixel edit: one segment of ≤ 1 MB).
+ *
+ * Encoding never blocks the main thread for long: the scene is walked
+ * lazily (no array of all parts), the walk yields every `SLICE_MS` and
+ * after every compressed segment (one `deflateSync` of ≤ 1 MB per task), so
+ * the first save of a session — every segment new — runs in slices too.
  */
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -44,33 +49,51 @@ function isCut(hash: string): boolean {
   return hash.endsWith('00');
 }
 
-/** Parts of a doc node (groups as their JSON around the children); appended to `out`. */
-function pushParts(node: DocNode, out: ScenePart[]): void {
+/** The part of a fixture fragment (`part` is reused: the consumer reads it before the next one). */
+function fixturePart(node: DocNode & { kind: 'fixture' }, part: ScenePart): ScenePart {
+  part.text = node.json;
+  part.key = `F${node.hash}`;
+  part.cut = isCut(node.hash);
+  return part;
+}
+
+/** A structural part (brackets, commas, group heads). */
+function plainPart(text: string, part: ScenePart): ScenePart {
+  part.text = text;
+  part.key = text;
+  part.cut = false;
+  return part;
+}
+
+/** Parts of a doc node (groups as their JSON around the children), in text order. */
+function* nodeParts(node: DocNode, part: ScenePart): Generator<ScenePart> {
   if (node.kind !== 'group') {
-    out.push({ text: node.json, key: `F${node.hash}`, cut: isCut(node.hash) });
+    yield fixturePart(node, part);
     return;
   }
   // Same text as `docJsonParts` (snapshot-doc.ts).
   const fields: Record<string, unknown> = { _type: 'group', id: node.id, name: node.name, expanded: node.expanded };
   if (node.links !== undefined) fields.links = node.links;
-  const open = `${JSON.stringify(fields).slice(0, -1)},"children":[`;
-  out.push({ text: open, key: open, cut: false });
-  node.children.forEach((child, i) => {
-    if (i > 0) out.push({ text: ',', key: ',', cut: false });
-    pushParts(child, out);
-  });
-  out.push({ text: ']}', key: ']}', cut: false });
+  yield plainPart(`${JSON.stringify(fields).slice(0, -1)},"children":[`, part);
+  for (let i = 0; i < node.children.length; i++) {
+    if (i > 0) yield plainPart(',', part);
+    yield* nodeParts(node.children[i]!, part);
+  }
+  yield plainPart(']}', part);
 }
 
-/** All parts of the `sceneNodes` array text (`[` … `]`). */
-function sceneParts(nodes: readonly DocNode[]): ScenePart[] {
-  const out: ScenePart[] = [{ text: '[', key: '[', cut: false }];
-  nodes.forEach((node, i) => {
-    if (i > 0) out.push({ text: ',', key: ',', cut: false });
-    pushParts(node, out);
-  });
-  out.push({ text: ']', key: ']', cut: false });
-  return out;
+/** All parts of the `sceneNodes` array text (`[` … `]`), lazily (one reused part object). */
+function* sceneParts(nodes: readonly DocNode[]): Generator<ScenePart> {
+  const part: ScenePart = { text: '', key: '', cut: false };
+  yield plainPart('[', part);
+  for (let i = 0; i < nodes.length; i++) {
+    if (i > 0) yield plainPart(',', part);
+    const node = nodes[i]!;
+    // Top-level fixtures without a nested generator (the common pixel case).
+    if (node.kind !== 'group') yield fixturePart(node, part);
+    else yield* nodeParts(node, part);
+  }
+  yield plainPart(']', part);
 }
 
 // ── Encode ───────────────────────────────────────────────────────────────────
@@ -78,9 +101,11 @@ function sceneParts(nodes: readonly DocNode[]): ScenePart[] {
 /** Compressed segments of the last encode, by segment key (reused by the next one). */
 let cache = new Map<string, string>();
 
-/** Compressed scene text (base64 segments) of `nodes`. Sliced: yields between segments. */
+/**
+ * Compressed scene text (base64 segments) of `nodes`. Sliced: the walk
+ * yields every `SLICE_MS`, and after every segment it had to compress.
+ */
 export async function encodeSceneSegments(nodes: readonly DocNode[]): Promise<string[]> {
-  const parts = sceneParts(nodes);
   const next = new Map<string, string>();
   const out: string[] = [];
   let texts: string[] = [];
@@ -92,10 +117,9 @@ export async function encodeSceneSegments(nodes: readonly DocNode[]): Promise<st
     let encoded = next.get(key) ?? cache.get(key);
     if (encoded === undefined) {
       encoded = bytesToBase64(deflateSync(new TextEncoder().encode(texts.join('')), { level: LEVEL }));
-      if (performance.now() - sliceStart > SLICE_MS) {
-        await yieldTask();
-        sliceStart = performance.now();
-      }
+      // One compression per task: the next segment starts after a yield.
+      await yieldTask();
+      sliceStart = performance.now();
     }
     next.set(key, encoded);
     out.push(encoded);
@@ -103,11 +127,17 @@ export async function encodeSceneSegments(nodes: readonly DocNode[]): Promise<st
     keys = [];
     chars = 0;
   };
-  for (const part of parts) {
+  let n = 0;
+  for (const part of sceneParts(nodes)) {
     texts.push(part.text);
     keys.push(part.key);
     chars += part.text.length;
     if (chars >= MAX_SEGMENT_CHARS || (part.cut && chars >= MIN_SEGMENT_CHARS)) await close();
+    // The walk itself (cached segments: no compression) in slices too.
+    if ((++n & 1023) === 0 && performance.now() - sliceStart > SLICE_MS) {
+      await yieldTask();
+      sliceStart = performance.now();
+    }
   }
   if (texts.length > 0) await close();
   // Keep only what this snapshot uses: the cache never outgrows one compact scene.

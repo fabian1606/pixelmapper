@@ -60,11 +60,25 @@ export async function snapshotWireBody(
   const plain = snapshotRequestJson(fields, doc, Math.min(maxBytes, limits.plainMaxBytes ?? maxBytes));
   if (plain.json !== null) return { ...plain, compact: false };
   const segments = await encodeSceneSegments(doc.nodes);
-  const snapshotJson = JSON.stringify({ ...doc.head, [COMPACT_SCENE_KEY]: segments });
-  const head = JSON.stringify(fields);
-  const json = head === '{}' ? `{"snapshot":${snapshotJson}}` : `${head.slice(0, -1)},"snapshot":${snapshotJson}}`;
-  const bytes = utf8Length(json);
-  return { json: bytes > maxBytes ? null : json, bytes, compact: true };
+  // `JSON.stringify({ ...head, [COMPACT_SCENE_KEY]: segments })` assembled
+  // without one stringify of the ~20 MB segment list: base64 segments need
+  // no escaping, so their JSON is `"<segment>"` and their UTF-8 length is
+  // their length (the head is measured on its own).
+  if (Object.hasOwn(doc.head, COMPACT_SCENE_KEY)) {
+    // (Never for a live doc.) The key keeps its place in the head: plain stringify.
+    const json = `{${JSON.stringify(fields).slice(1, -1)}${Object.keys(fields).length ? ',' : ''}"snapshot":${JSON.stringify({ ...doc.head, [COMPACT_SCENE_KEY]: segments })}}`;
+    const bytes = utf8Length(json);
+    return { json: bytes > maxBytes ? null : json, bytes, compact: true };
+  }
+  const headJson = JSON.stringify({ ...doc.head, [COMPACT_SCENE_KEY]: [] });
+  const fieldsJson = JSON.stringify(fields);
+  const prefix = (fieldsJson === '{}' ? '{"snapshot":' : `${fieldsJson.slice(0, -1)},"snapshot":`) + headJson.slice(0, -3) + '[';
+  const suffix = ']}}';
+  let bytes = utf8Length(prefix) + suffix.length + Math.max(0, segments.length - 1);
+  for (const segment of segments) bytes += segment.length + 2;
+  if (bytes > maxBytes) return { json: null, bytes, compact: true };
+  const json = `${prefix}"${segments.join('","')}"${suffix}`;
+  return { json, bytes, compact: true };
 }
 
 // ── Decode ───────────────────────────────────────────────────────────────────

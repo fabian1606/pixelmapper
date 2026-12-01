@@ -3,6 +3,7 @@ import { canonicalStringify } from '~/utils/sync/snapshot-doc/canonical-json';
 import { hash128 } from '~/utils/sync/snapshot-doc/fragment-hash';
 import type { FixtureFragment } from '~/utils/sync/snapshot-doc/fixture-fragment';
 import type { DocNode, SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import { SLICE_MS, yieldTask } from '~/utils/sync/snapshot-doc/yield-task';
 
 /**
  * Content hash of a serialized project (`ProjectSnapshot` JSON), used to
@@ -80,24 +81,37 @@ const HASH_BLOCK = 1024;
 /** Block digests of fragment-only blocks, keyed by the block's first fragment (verified by identity). */
 const blockMemo = new WeakMap<FixtureFragment, { fragments: FixtureFragment[]; digest: string }>();
 
+/** Time slices of a hash walk: yields to the event loop once a slice is used up. */
+class HashSlicer {
+  private sliceStart = performance.now();
+  /** Yields when the current slice is over (call between blocks). */
+  async tick(): Promise<void> {
+    if (performance.now() - this.sliceStart < SLICE_MS) return;
+    await yieldTask();
+    this.sliceStart = performance.now();
+  }
+}
+
 /** Token of one node (a fixture's hash, or a group's fields and children). */
-function nodeToken(node: DocNode): string {
+async function nodeToken(node: DocNode, slicer: HashSlicer): Promise<string> {
   if (node.kind !== 'group') return `F${node.hash}`;
   // Group fields without `expanded` (UI state), children as nested tokens.
   const fields: Record<string, unknown> = { _type: 'group', id: node.id, name: node.name };
   if (node.links !== undefined) fields.links = node.links;
-  return `G${canonicalStringify(fields)}(${treeTokens(node.children)})`;
+  return `G${canonicalStringify(fields)}(${await treeTokens(node.children, slicer)})`;
 }
 
 /**
  * Token text of a node list (see the file header): one digest per block of
  * `HASH_BLOCK` consecutive nodes. Blocks of fixtures only are memoized by
  * fragment identity, so hashing a doc after an edit re-digests the edited
- * blocks only (fragments are shared between docs).
+ * blocks only (fragments are shared between docs). Yields between blocks
+ * once a time slice is used up (the first hash of a session digests every block).
  */
-function treeTokens(nodes: readonly DocNode[]): string {
+async function treeTokens(nodes: readonly DocNode[], slicer: HashSlicer): Promise<string> {
   let out = '';
   for (let start = 0; start < nodes.length; start += HASH_BLOCK) {
+    await slicer.tick();
     const end = Math.min(nodes.length, start + HASH_BLOCK);
     const first = nodes[start]!;
     let digest: string | null = null;
@@ -115,7 +129,7 @@ function treeTokens(nodes: readonly DocNode[]): string {
       for (let i = start; i < end; i++) {
         const node = nodes[i]!;
         if (node.kind === 'group') fragmentsOnly = false;
-        text += nodeToken(node);
+        text += node.kind === 'group' ? await nodeToken(node, slicer) : `F${node.hash}`;
       }
       digest = hash128(text);
       if (fragmentsOnly) blockMemo.set(first as FixtureFragment, { fragments: nodes.slice(start, end) as FixtureFragment[], digest });
@@ -128,7 +142,7 @@ function treeTokens(nodes: readonly DocNode[]): string {
 /** Content hash of a doc (hash tree; see the file header). */
 export async function docContentHash(doc: SnapshotDoc): Promise<string> {
   const { clockEpoch: _clockEpoch, ...head } = doc.head;
-  return sha256Hex(`${canonicalStringify(head)}\n${treeTokens(doc.nodes)}`);
+  return sha256Hex(`${canonicalStringify(head)}\n${await treeTokens(doc.nodes, new HashSlicer())}`);
 }
 
 /**
