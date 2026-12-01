@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, shallowRef, computed, onMounted } from 'vue';
+import { useWindowedRows } from '~/composables/use-windowed-rows';
+import { useColumnWidthRows } from '~/composables/use-column-width-rows';
+import { indexColumnCandidates } from '~/utils/table/index-column-candidates';
+import type { TextMeasurer } from '~/utils/table/text-width-candidates';
 import { Search, Columns3 } from 'lucide-vue-next';
 import { Input } from '~/components/ui/input';
 import { Button } from '~/components/ui/button';
@@ -53,7 +57,8 @@ const supabase = useSupabaseClient();
 const loading = ref(true);
 const notFound = ref(false);
 const projectName = ref('');
-const fixtures = ref<PatchRow[]>([]);
+// Read-only after load: shallow, so 100k+ rows are not wrapped in proxies.
+const fixtures = shallowRef<PatchRow[]>([]);
 
 const search = ref('');
 const visible = ref<Record<ColKey, boolean>>(
@@ -62,15 +67,20 @@ const visible = ref<Record<ColKey, boolean>>(
 
 const shownColumns = computed(() => COLUMNS.filter((c) => visible.value[c.key]));
 
+/** Lower-cased search text per row, built once per load (not per keystroke). */
+const haystacks = computed(() =>
+  fixtures.value.map((f) =>
+    [f.name, f.manufacturer, f.fixtureType, `u${f.universe}`, String(f.localAddress)]
+      .join(' ')
+      .toLowerCase(),
+  ),
+);
+
 const filteredFixtures = computed(() => {
   const q = search.value.trim().toLowerCase();
   if (!q) return fixtures.value;
-  return fixtures.value.filter((f) =>
-    [f.name, f.manufacturer, f.fixtureType, `u${f.universe}`, String(f.localAddress)]
-      .join(' ')
-      .toLowerCase()
-      .includes(q),
-  );
+  const hay = haystacks.value;
+  return fixtures.value.filter((_, i) => hay[i]!.includes(q));
 });
 
 function cellValue(row: PatchRow, key: ColKey, idx: number): string | number {
@@ -86,6 +96,84 @@ function cellValue(row: PatchRow, key: ColKey, idx: number): string | number {
 function alignClass(align: ColumnDef['align']): string {
   return align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
 }
+
+/** Classes of a body cell (shared by data rows and width rows). */
+function cellClass(col: ColumnDef): string[] {
+  return [
+    alignClass(col.align),
+    col.mono ? 'font-mono' : '',
+    col.key === 'name' ? 'font-medium' : '',
+    (col.key === 'manufacturer' || col.key === 'fixtureType' || col.key === 'channels' || col.key === 'index') ? 'text-muted-foreground' : '',
+  ];
+}
+
+// ── Windowing ──────────────────────────────────────────────────────────────
+// Only rows in/near the window viewport are rendered; spacer rows keep the
+// page height and row positions, hidden width rows keep the column widths
+// of the full table (see use-windowed-rows.ts / use-column-width-rows.ts).
+
+const bodyRef = ref<HTMLElement | null>(null);
+
+/** Rendered fixture rows (auxiliary width/spacer rows are excluded). */
+const renderedRows = () =>
+  bodyRef.value ? Array.from(bodyRef.value.querySelectorAll<HTMLElement>(':scope > tr:not([data-table-aux])')) : [];
+
+const windowed = useWindowedRows({
+  count: () => filteredFixtures.value.length,
+  scroller: () => (typeof window === 'undefined' ? null : window),
+  body: () => bodyRef.value,
+  rows: renderedRows,
+});
+
+/** Rows of the rendered window. */
+const windowFixtures = computed(() =>
+  filteredFixtures.value.slice(windowed.start.value, windowed.end.value),
+);
+
+/**
+ * Feeds every text of a column to `add`, exactly as `cellValue` renders
+ * it. Numeric columns pass each distinct value once; the index column
+ * passes only the numbers that can be the widest.
+ */
+function collectColumnTexts(key: ColKey, add: (text: string) => void, measurer: TextMeasurer): void {
+  const list = filteredFixtures.value;
+  const n = list.length;
+  switch (key) {
+    case 'index':
+      for (const text of indexColumnCandidates(n, (d) => measurer.estimate(String(d)))) add(text);
+      return;
+    case 'name':
+      for (let i = 0; i < n; i++) add(String(list[i]!.name ?? ''));
+      return;
+    case 'manufacturer':
+      for (let i = 0; i < n; i++) add(list[i]!.manufacturer || 'Generic');
+      return;
+    case 'fixtureType':
+      for (let i = 0; i < n; i++) add(list[i]!.fixtureType || 'Standard');
+      return;
+    default: {
+      const seen = new Set<unknown>();
+      for (let i = 0; i < n; i++) {
+        const v = list[i]![key];
+        if (seen.has(v)) continue;
+        seen.add(v);
+        add(key === 'channels' ? `${v}ch` : String(v ?? ''));
+      }
+    }
+  }
+}
+
+const widthRows = useColumnWidthRows<ColKey>({
+  columns: () => shownColumns.value.map((c) => c.key),
+  // The index column only changes with the row count.
+  source: (key) => (key === 'index' ? filteredFixtures.value.length : filteredFixtures.value),
+  collect: collectColumnTexts,
+  body: () => bodyRef.value,
+  active: () => filteredFixtures.value.length > 0,
+});
+
+/** Inline style collapsing a width-row cell to zero height (width kept). */
+const WIDTH_CELL_STYLE = { paddingTop: '0', paddingBottom: '0', height: '0', lineHeight: '0' };
 
 onMounted(async () => {
   const token = String(route.params.token ?? '');
@@ -174,9 +262,16 @@ onMounted(async () => {
                 </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody ref="bodyRef">
+              <!-- Spacer for the rows above the rendered window -->
+              <tr v-if="windowed.start.value > 0" data-table-aux aria-hidden="true" class="border-t border-border/30">
+                <td :colspan="shownColumns.length" class="p-0">
+                  <div :style="{ height: `${windowed.topSpacer()}px` }" />
+                </td>
+              </tr>
+
               <tr
-                v-for="(fixture, idx) in filteredFixtures"
+                v-for="(fixture, i) in windowFixtures"
                 :key="fixture.id"
                 class="border-t border-border/30"
               >
@@ -191,7 +286,41 @@ onMounted(async () => {
                     (col.key === 'manufacturer' || col.key === 'fixtureType' || col.key === 'channels' || col.key === 'index') ? 'text-muted-foreground' : '',
                   ]"
                 >
-                  {{ cellValue(fixture, col.key, idx) }}
+                  {{ cellValue(fixture, col.key, windowed.start.value + i) }}
+                </td>
+              </tr>
+
+              <!-- Spacer for the rows below the rendered window -->
+              <tr
+                v-if="windowed.end.value < filteredFixtures.length"
+                data-table-aux
+                aria-hidden="true"
+                class="border-t border-border/30"
+              >
+                <td :colspan="shownColumns.length" class="p-0">
+                  <div :style="{ height: `${windowed.bottomSpacer()}px` }" />
+                </td>
+              </tr>
+
+              <!-- Invisible zero-height rows holding each column's widest texts
+                   (last: rows carry top borders, so nothing collapses into them) -->
+              <tr
+                v-for="(w, wi) in widthRows.rows.value"
+                :key="`w${wi}`"
+                data-table-aux
+                aria-hidden="true"
+                class="border-0"
+                style="visibility: hidden"
+              >
+                <td
+                  v-for="col in shownColumns"
+                  :key="col.key"
+                  :data-width-col="col.key"
+                  class="py-2 px-3 whitespace-nowrap"
+                  :class="cellClass(col)"
+                  :style="WIDTH_CELL_STYLE"
+                >
+                  {{ w[col.key] }}
                 </td>
               </tr>
             </tbody>
