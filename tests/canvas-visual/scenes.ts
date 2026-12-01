@@ -191,6 +191,39 @@ export const SCENES: Scene[] = [
     },
   },
   {
+    name: 'mirrored-transforms',
+    build: () => {
+      const rig = new Rig();
+      // Mirrored matrices (det < 0, e.g. the bottom face): femtovg culls the fills' fans.
+      const mats: [number, number, number, number][] = [[1, 0, 0, -1], [-1, 0, 0, 1], [0.8, 0.3, 0.3, -0.8], [-0.5, 0, 0, 0.9]];
+      mats.forEach((m, i) => rig.rgbHead(C - 300 + i * 200, C - 120, hue(i / 4 + 0.2), { w: 2, h: 1.5, transform: m }));
+      rig.matrix(C - 200, C + 120, 6, 3, { transform: [1, 0, 0, -1] });
+      rig.matrix(C + 150, C + 120, 6, 3, { transform: [-0.9, 0.2, 0.2, 0.9] });
+      return { rig, center: [C, C], scale: 1.3, selected: [] };
+    },
+  },
+  {
+    name: 'tiny-heads-zoom-0.25',
+    build: () => {
+      const rig = new Rig();
+      // Far zoomed out: heads, matrices and strips shrink below a pixel.
+      for (let r = 0; r < 20; r++) for (let c = 0; c < 30; c++) rig.rgbHead(C - 1400 + c * 60, C - 900 + r * 50, hue((c + r) / 50));
+      for (let i = 0; i < 6; i++) rig.matrix(C - 1000 + i * 380, C + 500, 16, 8, { cell: 12 });
+      for (let i = 0; i < 8; i++) rig.kindStrip([[C - 1300, C + 800 + i * 30], [C + 1300, C + 800 + i * 30]], 120, { name: `S${i}` });
+      return { rig, center: [C, C], scale: 0.25 };
+    },
+  },
+  {
+    name: 'tiny-heads-zoom-0.12',
+    build: () => {
+      const rig = new Rig();
+      for (let r = 0; r < 20; r++) for (let c = 0; c < 30; c++) rig.rgbHead(C - 1400 + c * 60, C - 900 + r * 50, hue((c + r) / 50), { w: 0.6, h: 0.6 });
+      for (let i = 0; i < 6; i++) rig.matrix(C - 1000 + i * 380, C + 500, 16, 8, { cell: 12 });
+      for (let i = 0; i < 14; i++) rig.kindStrip([[C - 1300, C + 760 + i * 12], [C + 1300, C + 760 + i * 12]], 170, { name: `S${i}` });
+      return { rig, center: [C, C], scale: 0.12 };
+    },
+  },
+  {
     name: 'matrix-8x8',
     build: () => {
       const rig = new Rig();
