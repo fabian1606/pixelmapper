@@ -83,7 +83,7 @@ pub struct LayoutChannelEntry {
     pub fine_offsets: [usize; 2],
     pub range_min: u8,
     pub range_max: u8,
-    pub head_index: u16,
+    pub head_index: u32,
 }
 
 /// One fixture of the layout packet.

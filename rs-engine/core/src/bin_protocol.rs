@@ -204,9 +204,8 @@ pub fn parse_layout_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
                     fine_offsets: [fine_byte(c.u32()?), fine_byte(c.u32()?)],
                     range_min: c.u8()?,
                     range_max: c.u8()?,
-                    // `LayoutChannelEntry::head_index` is u16 (engine-owned
-                    // struct): heads per fixture above 65,535 do not fit.
-                    head_index: u16::try_from(c.u32()?).ok()?,
+                    // Any u32 head index (fixtures with more than 65,535 heads).
+                    head_index: c.u32()?,
                 });
             }
             entries.push(LayoutEntry { group_index, id_hash, channels });

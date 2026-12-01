@@ -132,6 +132,19 @@ describe('layout packet v4', () => {
     expect(decoded).toHaveLength(70_000);
     expect(decoded[69_999]).toMatchObject({ group: 69_999, dmx: 69_999 * 15 });
   });
+
+  it('carries head indices above 65,535 (one fixture with 70,000 beams)', () => {
+    const HEADS = 70_000;
+    // One DIMMER channel per beam; the head index is the beam's index.
+    const beams = Array.from({ length: HEADS }, (_, b) => new Beam(`b${b}`, (b % 300) / 300 - 0.5, Math.floor(b / 300) / 300 - 0.5, 0));
+    const channels = beams.map((b, c) => ({ type: 'DIMMER', addressOffset: c, beamId: b.id, chaserConfig: fixed(1) }) as unknown as Channel);
+    const f = new Fixture('wide', channels, 1);
+    f.beams = beams;
+    const decoded = decodeLayout(buildLayoutBin([f]));
+    expect(decoded).toHaveLength(HEADS);
+    expect(decoded.every((d, c) => d.head === c)).toBe(true);
+    expect(decoded[HEADS - 1]!.head).toBeGreaterThan(0xffff);
+  });
 });
 
 // ── Channels ─────────────────────────────────────

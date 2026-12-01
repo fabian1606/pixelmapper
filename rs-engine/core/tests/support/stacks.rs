@@ -9,6 +9,7 @@
 
 #![allow(dead_code)]
 
+use rs_engine_core::bin_protocol::NO_FINE_BYTE;
 use rs_engine_core::distribution::{Distribution, Grouping, Mode, Scope};
 use rs_engine_core::effects::EffectDef;
 use rs_engine_core::engine::{ChannelEntry, EffectEngine, LayoutChannelEntry, LayoutEntry, ModifierInstance};
@@ -90,7 +91,7 @@ pub fn wide_layout(fixtures: usize) -> Vec<LayoutEntry> {
                     world_y: y,
                     world_z: (g % 7) as f32 * 0.1,
                     resolution: res,
-                    fine_offsets: [fine.map(|f| base + f).unwrap_or(0xFFFF), 0xFFFF],
+                    fine_offsets: [fine.map(|f| base + f).unwrap_or(NO_FINE_BYTE), NO_FINE_BYTE],
                     range_min: if ty == 0 { 10 } else { 0 },
                     range_max: 255,
                     head_index: 0,

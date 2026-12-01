@@ -23,8 +23,9 @@ use crate::types::RenderTarget;
 /// Marker of "no index" in the u32 tables.
 pub const NONE: u32 = u32::MAX;
 
-/// Fine offset value meaning "no fine byte".
-const NO_FINE: usize = 0xFFFF;
+/// Fine offset value meaning "no fine byte" (the parser's marker; every
+/// other value, 65,535 included, is a real DMX index).
+const NO_FINE: usize = crate::bin_protocol::NO_FINE_BYTE;
 
 /// Channel type ids used by head detection.
 mod ct {

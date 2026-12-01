@@ -34,7 +34,7 @@ pub const TILT: u8 = 15;
 pub const ZOOM: u8 = 20;
 
 /// "No fine byte" marker of `fine_offsets`.
-pub const NO_FINE: usize = 0xFFFF;
+pub const NO_FINE: usize = rs_engine_core::bin_protocol::NO_FINE_BYTE;
 
 /// Meters per world unit of every golden rig (room / ctx slot 18).
 pub const METERS_PER_UNIT: f32 = 12.0;
@@ -95,7 +95,7 @@ pub fn own(i: usize, salt: u32) -> f32 {
 // ── Layout ───────────────────────────────────────
 
 /// One coarse 8-bit channel.
-pub fn ch(dmx: usize, ty: u8, head: u16, x: f32, y: f32, z: f32) -> LayoutChannelEntry {
+pub fn ch(dmx: usize, ty: u8, head: u32, x: f32, y: f32, z: f32) -> LayoutChannelEntry {
     LayoutChannelEntry {
         dmx_index: dmx,
         channel_type_id: ty,
@@ -111,7 +111,7 @@ pub fn ch(dmx: usize, ty: u8, head: u16, x: f32, y: f32, z: f32) -> LayoutChanne
 }
 
 /// A 16-bit pair: the coarse channel and its fine byte (resolution 0).
-pub fn ch16(dmx: usize, fine: usize, ty: u8, head: u16, x: f32, y: f32, z: f32) -> [LayoutChannelEntry; 2] {
+pub fn ch16(dmx: usize, fine: usize, ty: u8, head: u32, x: f32, y: f32, z: f32) -> [LayoutChannelEntry; 2] {
     let coarse = LayoutChannelEntry { resolution: 2, fine_offsets: [fine, NO_FINE], ..ch(dmx, ty, head, x, y, z) };
     let fine = LayoutChannelEntry { resolution: 0, ..ch(fine, ty, head, x, y, z) };
     [coarse, fine]
@@ -132,7 +132,7 @@ pub fn strip(group: usize, id_hash: u32, start: usize, heads: usize, types: &[u8
         let t = if heads > 1 { h as f32 / (heads - 1) as f32 } else { 0.5 };
         let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
         for (k, &ty) in types.iter().enumerate() {
-            channels.push(ch(start + h * types.len() + k, ty, h as u16, x, y, z));
+            channels.push(ch(start + h * types.len() + k, ty, h as u32, x, y, z));
         }
     }
     LayoutEntry { group_index: group, id_hash, channels }

@@ -82,12 +82,15 @@ fn fine_bytes_above_u16_are_kept() {
 }
 
 #[test]
-fn heads_beyond_the_layout_struct_are_rejected() {
-    // `LayoutChannelEntry::head_index` is u16: a larger head fails the packet.
+fn heads_above_u16_round_trip() {
+    // Head indices are u32 end to end (fixtures with more than 65,535 heads).
     let mut w = W::default();
     w.f32(12.0).u32(1).u32(0).u32(1).u32(1);
     w.u32(0).u8(DIMMER).f32(0.5).f32(0.5).f32(0.0).u8(1).u32(NONE).u32(NONE).u8(0).u8(255).u32(70_000);
-    assert_eq!(EffectEngine::new().dispatch_bin(0x14, &w.0), -1);
+    let mut e = EffectEngine::new();
+    assert_eq!(e.dispatch_bin(0x14, &w.0), 1);
+    assert_eq!(e.targets[0].head_index, 70_000);
+    assert_eq!((e.heads[0].head, e.heads[0].head_count), (70_000, 70_001));
 }
 
 #[test]

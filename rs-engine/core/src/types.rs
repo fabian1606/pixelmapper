@@ -146,7 +146,7 @@ pub struct RenderTarget {
     pub world_z: f32,
     /// 0 = fine byte of another channel, 1–3 = coarse channel resolution.
     pub resolution: u8,
-    /// Absolute DMX indices of fine/ultra-fine bytes (0xFFFF = none).
+    /// Absolute DMX indices of fine/ultra-fine bytes (`bin_protocol::NO_FINE_BYTE` = none).
     #[serde(rename = "fineOffsets")]
     pub fine_offsets: [usize; 2],
     #[serde(rename = "rangeMin")]

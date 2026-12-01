@@ -210,6 +210,47 @@ fn pan_tilt_writes_16_bit() {
 }
 
 #[test]
+fn fine_bytes_at_and_above_65535_are_real_slots() {
+    // PAN coarse 65534 + fine 65535 (the old 0xFFFF "no fine" value), TILT
+    // coarse 70000 + fine 70001 (beyond u16).
+    let (mut e, _) = engine(vec![0.5, 1.0]);
+    let fixture = vec![(65_534, 14, 0, 2, 65_535), (65_535, 14, 0, 0, NF), (70_000, 15, 0, 2, 70_001), (70_001, 15, 0, 0, NF)];
+    assert_eq!(e.dispatch_bin(0x14, &layout(&[fixture])), 1);
+    // Heads (modifiers) and the layout index (effects) both see the fine bytes.
+    assert_eq!(e.heads[0].pan, Some((65_534, Some(65_535))));
+    assert_eq!(e.heads[0].tilt, Some((70_000, Some(70_001))));
+    assert_eq!((e.layout.fine[0], e.layout.fine[2]), (65_535, 70_001));
+    e.dispatch_bin(0x15, &channels(&[(65_534, 0.0), (65_535, 0.0), (70_000, 0.0), (70_001, 0.0)]));
+    e.dispatch_bin(0x16, &modifiers(&[inst(2, 1, 1, 1.0)]));
+    e.render(0.0, 16.0);
+    // 16-bit writes: pan 0.5 → (128, 0), tilt 1.0 → (255, 255).
+    assert_eq!(&e.dmx_buffer[65_534..65_536], &[128, 0]);
+    assert_eq!(&e.dmx_buffer[70_000..70_002], &[255, 255]);
+}
+
+#[test]
+fn fixtures_with_more_than_65535_heads_keep_their_head_indices() {
+    // One fixture of 70,000 RGB heads (head index up to 69,999 on the wire).
+    const HEADS: u32 = 70_000;
+    let chans: Vec<(u32, u8, u32, u8, u32)> = (0..HEADS * 3).map(|i| (i, (i % 3) as u8, i / 3, 1, NF)).collect();
+    let (mut e, state) = engine(vec![1.0, 0.0, 1.0]);
+    assert_eq!(e.dispatch_bin(0x14, &layout(&[chans])), 1);
+    assert_eq!(e.heads.len(), HEADS as usize);
+    let last = e.heads.last().unwrap();
+    assert_eq!((last.head, last.head_count), (HEADS as usize - 1, HEADS as usize));
+    assert!(e.heads.iter().all(|h| h.color.is_some()));
+    assert_eq!(e.targets.last().unwrap().head_index, HEADS as usize - 1);
+    // An rgb modifier gets one sample per head with its own head index.
+    e.dispatch_bin(0x16, &modifiers(&[inst(1, 1, 1, 1.0)]));
+    e.render(0.0, 16.0);
+    let s = state.borrow();
+    assert_eq!(s.last_samples.len(), HEADS as usize);
+    assert_eq!(s.last_samples[69_999].0[sample::HEAD_INDEX], 69_999.0);
+    assert_eq!(s.last_samples[69_999].0[sample::HEAD_COUNT], HEADS as f32);
+    assert_eq!(&e.dmx_buffer[(HEADS as usize - 1) * 3..HEADS as usize * 3], &[255, 0, 255]);
+}
+
+#[test]
 fn runtime_error_disables_until_params_change() {
     let (mut e, state) = engine(vec![-1.0]);
     e.dispatch_bin(0x14, &layout(&[vec![(0, DIMMER, 0, 1, NF)]]));

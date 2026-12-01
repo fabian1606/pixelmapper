@@ -92,7 +92,7 @@ for each fixture:
     [fine1: u32 LE]         // reserved (24 bit), 0xFFFFFFFF
     [range_min: u8]         // output remap range
     [range_max: u8]
-    [head_index: u32 LE]    // beam index within the fixture (rgb / panTilt heads); the engine struct holds a u16, larger heads fail the packet
+    [head_index: u32 LE]    // beam index within the fixture (rgb / panTilt heads), any u32
 ```
 
 `world_x/world_y` are computed in `buildLayoutBin` with the beam rotation transform (strips: the LED group's center on the sampled curve), one rotation matrix per fixture (`layout-geometry.ts`, bit-identical to `beamWorld3`). The engine groups channels with equal `(group_index, head_index)` into heads and detects their color system (RGB, RGBW, RGBA, CMY) and pan/tilt pairs.

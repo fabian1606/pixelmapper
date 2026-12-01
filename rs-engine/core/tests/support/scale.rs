@@ -19,6 +19,7 @@
 
 use std::time::{Duration, Instant};
 
+use rs_engine_core::bin_protocol::NO_FINE_BYTE;
 use rs_engine_core::blend::ElementBlend;
 use rs_engine_core::distribution::{Distribution, Mode};
 use rs_engine_core::effects::{EffectDef, LayerTiming};
@@ -197,10 +198,10 @@ pub fn layout(channels: usize, ranged: bool) -> Vec<LayoutEntry> {
                         world_y: fy,
                         world_z: 0.0,
                         resolution: 1,
-                        fine_offsets: [0xFFFF, 0xFFFF],
+                        fine_offsets: [NO_FINE_BYTE, NO_FINE_BYTE],
                         range_min,
                         range_max,
-                        head_index: head as u16,
+                        head_index: head as u32,
                     }
                 })
                 .collect();
