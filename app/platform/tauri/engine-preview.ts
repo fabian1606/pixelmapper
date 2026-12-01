@@ -56,7 +56,7 @@ export function isPreviewMessage(message: unknown): message is ArrayBuffer | Uin
  * Returns null for a message that is not a version-1 preview or is
  * truncated (the caller logs it once and skips it).
  */
-export function decodePreview(message: ArrayBuffer | Uint8Array): DecodedPreview | null {
+export function decodePreview(message: ArrayBuffer | Uint8Array, into?: (length: number) => Uint8Array): DecodedPreview | null {
   const bytes = message instanceof Uint8Array ? message : new Uint8Array(message);
   if (bytes.byteLength < PREVIEW_HEADER_BYTES) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -71,9 +71,12 @@ export function decodePreview(message: ArrayBuffer | Uint8Array): DecodedPreview
   const preview: EnginePreview = {
     // The receiver owns the DMX (the store keeps it as its output buffer):
     // the message buffer itself when it is one, else a copy (see above).
-    dmx: message instanceof ArrayBuffer
-      ? bytes.subarray(dmxStart, dmxStart + dmxLength)
-      : bytes.slice(dmxStart, dmxStart + dmxLength),
+    // `into`: a recycled buffer of the caller (no new external memory kept per preview).
+    dmx: into
+      ? copyInto(into(dmxLength), bytes.subarray(dmxStart, dmxStart + dmxLength))
+      : message instanceof ArrayBuffer
+        ? bytes.subarray(dmxStart, dmxStart + dmxLength)
+        : bytes.slice(dmxStart, dmxStart + dmxLength),
     elapsedMs: view.getFloat64(8, true),
     clock: {
       beatTime: view.getFloat32(24, true),
@@ -91,6 +94,33 @@ export function decodePreview(message: ArrayBuffer | Uint8Array): DecodedPreview
     };
   }
   return { seq: view.getUint32(4, true), wallMs: view.getFloat64(16, true), preview };
+}
+
+/** Copies `src` into `target` (same length) and returns `target`. */
+function copyInto(target: Uint8Array, src: Uint8Array): Uint8Array {
+  target.set(src);
+  return target;
+}
+
+/**
+ * Two DMX buffers used in turn for decoded previews (`decodePreview`'s
+ * `into`). Consumers keep at most the latest preview, so the buffer of the
+ * one before it can take the next frame. Each channel message is then
+ * garbage right after decoding (it dies young instead of being kept as the
+ * output buffer until the next frame and promoted, which piled up old
+ * external memory and forced full GCs at 1M channels, ~60 MB/s).
+ */
+export class PreviewDoubleBuffer {
+  private buffers: Uint8Array[] = [];
+  private next = 0;
+
+  /** The buffer for the next preview (allocated on first use or a length change). */
+  take(length: number): Uint8Array {
+    let b = this.buffers[this.next];
+    if (!b || b.length !== length) b = this.buffers[this.next] = new Uint8Array(length);
+    this.next = 1 - this.next;
+    return b;
+  }
 }
 
 /**

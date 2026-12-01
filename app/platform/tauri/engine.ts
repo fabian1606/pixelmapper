@@ -39,7 +39,7 @@ import type {
   EngineCanvasHost, EngineEvent, EngineHost, EnginePreview, SinkAssignment,
 } from '../../utils/engine/engine-host';
 import { CommandLane } from './engine-commands';
-import { decodePreview, isPreviewMessage } from './engine-preview';
+import { decodePreview, isPreviewMessage, PreviewDoubleBuffer } from './engine-preview';
 import { PreviewCanvasHost, type CanvasWorkerLike } from './engine-canvas';
 import { isNativeSinkSpec } from './native-sinks';
 
@@ -110,6 +110,8 @@ export class TauriEngineHost implements EngineHost {
   private disposed = false;
   /** Malformed previews already logged. */
   private reportedBadPreview = false;
+  /** Recycled DMX buffers of decoded previews (see `PreviewDoubleBuffer`). */
+  private readonly previewBuffers = new PreviewDoubleBuffer();
 
   private readonly previews = new Listeners<EnginePreview>();
   private readonly events = new Listeners<EngineEvent>();
@@ -203,7 +205,7 @@ export class TauriEngineHost implements EngineHost {
    * the next preview only once this one was handled.
    */
   private handlePreview(message: ArrayBuffer | Uint8Array): void {
-    const decoded = decodePreview(message);
+    const decoded = decodePreview(message, length => this.previewBuffers.take(length));
     if (!decoded) {
       if (!this.reportedBadPreview) console.warn('[engine] malformed preview skipped');
       this.reportedBadPreview = true;

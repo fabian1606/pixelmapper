@@ -8,6 +8,7 @@ import { WorkerPluginBridge } from '~/utils/plugins/worker-bridge';
 import { CanvasFrameScheduler, drawCanvasFrame } from './canvas-frame';
 import { checkEngineModules, ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
 import { PreviewThrottle } from './preview-throttle';
+import { PreviewBufferPool } from './preview-buffer-pool';
 import type { SinkAssignment } from './engine-host';
 import { SinkRuntime } from './sinks/sink-runtime';
 
@@ -31,6 +32,13 @@ let signatureGeneration = 0;
 const reportedFailures = new Set<string>();
 /** Preview pacing (ADR 0005 D3): ack-driven, capped at ~60 Hz. */
 const previews = new PreviewThrottle();
+/**
+ * Preview buffers the main thread handed back with its acks: a preview is
+ * copied into one of them instead of a fresh 1 MB buffer per frame (at 1M
+ * channels ~60 MB/s of new external memory forced full GCs of the main
+ * thread's heap).
+ */
+const previewBuffers = new PreviewBufferPool();
 /**
  * Output sinks of the connectors (ADR 0005 D2/D5): executed here for every
  * rendered frame, on worker-owned sockets; status events go to the host.
@@ -196,7 +204,7 @@ const OUTPUT_CHANGING_MESSAGES = new Set(['dispatch', 'modifiers-sync', 'reset',
  * (copied now, so it stays valid after later renders).
  */
 function buildPreview(engine: WasmEngine, view: Uint8Array, elapsed: number, clock: Record<string, number>): PreviewMessage {
-  const dmx = view.slice();
+  const dmx = previewBuffers.copy(view);
   if (signatureRequests.length > 0) {
     // Requested signature tuples (3 f32 each) travel with the preview.
     const values = engine.read_signatures(signatureRequests);
@@ -295,6 +303,8 @@ function handleMessage(e: MessageEvent) {
     plugins?: string[];
     packet?: ArrayBuffer;
     hashes?: string[];
+    /** `preview-ack`: an older preview's buffer handed back for reuse. */
+    buffer?: ArrayBuffer;
     // live-value signature requests
     requests?: Uint32Array;
     generation?: number;
@@ -375,6 +385,8 @@ function handleMessage(e: MessageEvent) {
       }
       break;
     case 'preview-ack':
+      // The main thread hands back an older preview's buffer for reuse.
+      if (m.buffer instanceof ArrayBuffer) previewBuffers.give(m.buffer);
       // The main thread consumed the last preview; the next one may go out.
       // The skipped newest frame is still the engine's output (nothing
       // rendered or changed it since), so it is built only now.

@@ -78,6 +78,8 @@ export class WorkerEngineHost implements EngineHost {
   private respawnTimes: number[] = [];
 
   private readonly previews = new Listeners<EnginePreview>();
+  /** Buffer of the latest preview, handed back to the worker with the next ack. */
+  private heldPreview: ArrayBuffer | null = null;
   private readonly events = new Listeners<EngineEvent>();
 
   // Replay state for respawns.
@@ -173,7 +175,13 @@ export class WorkerEngineHost implements EngineHost {
           this.previews.emit({ dmx: m.dmx, elapsedMs: m.elapsedMs, clock: m.clock, signatures: m.signatures });
         }
         finally {
-          this.worker?.postMessage({ type: 'preview-ack' });
+          // Hand the previous preview's buffer back for reuse (see
+          // preview-buffer-pool.ts): every consumer now holds this frame;
+          // the previous one is detached here (a view on it reads empty).
+          const back = this.heldPreview;
+          this.heldPreview = m.dmx.byteOffset === 0 && m.dmx.byteLength === m.dmx.buffer.byteLength ? m.dmx.buffer as ArrayBuffer : null;
+          if (back && back !== this.heldPreview && this.worker) this.worker.postMessage({ type: 'preview-ack', buffer: back }, [back]);
+          else this.worker?.postMessage({ type: 'preview-ack' });
         }
         break;
       case 'canvas.captured':

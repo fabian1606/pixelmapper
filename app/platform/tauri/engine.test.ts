@@ -313,6 +313,28 @@ describe('TauriEngineHost', () => {
     expect((await shot).type).toBe('image/png');
   });
 
+  it('reuses the frame buffers the canvas worker hands back; previews keep their own recycled buffers', async () => {
+    const { host, channel, workers } = createHost();
+    await host.ready;
+    const seen: Uint8Array[] = [];
+    host.onPreview(p => seen.push(p.dmx));
+    host.canvas.init({} as OffscreenCanvas);
+    const w = workers[0]!;
+    const frame = (v: number) => channel().onmessage(encodePreview({ seq: v, elapsedMs: 0, wallMs: 0, clock: CLOCK, dmx: new Uint8Array(8).fill(v) }));
+    frame(1);
+    const first = w.messages.at(-1)!.dmx as ArrayBuffer;
+    // The worker hands the drawn frame's buffer back: the next frame is copied into it.
+    w.reply({ type: 'frame.buffer', buffer: first });
+    frame(2);
+    expect(w.messages.at(-1)!.dmx).toBe(first);
+    expect([...new Uint8Array(first)]).toEqual([2, 2, 2, 2, 2, 2, 2, 2]);
+    // Previews: two buffers in turn, the latest intact after the next one.
+    frame(3);
+    expect(seen[2]!.buffer).toBe(seen[0]!.buffer);
+    expect([...seen[1]!]).toEqual([2, 2, 2, 2, 2, 2, 2, 2]);
+    expect([...seen[2]!]).toEqual([3, 3, 3, 3, 3, 3, 3, 3]);
+  });
+
   it('unsubscribes on page unload and then ignores the channel', async () => {
     const { host, channel, unload } = createHost();
     await host.ready;

@@ -114,6 +114,8 @@ function handleMessage(e: MessageEvent): void {
     case 'frame':
       // One preview of the native engine: drawn on the next display frame.
       if (m.dmx) {
+        // The replaced frame was never drawn or is drawn already: hand its buffer back for reuse.
+        if (lastDmx && lastDmx.byteLength > 0) (self as unknown as Worker).postMessage({ type: 'frame.buffer', buffer: lastDmx.buffer }, [lastDmx.buffer as ArrayBuffer]);
         lastDmx = new Uint8Array(m.dmx);
         lastElapsedMs = m.elapsedMs ?? 0;
         frames.requestFrame();

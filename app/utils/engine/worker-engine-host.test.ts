@@ -72,6 +72,29 @@ describe('WorkerEngineHost output paths', () => {
     expect(socket!.isOpen).toBe(false);
   });
 
+  it('hands the previous preview buffer back with the ack (never the one consumers hold), also across a respawn', async () => {
+    const host = await createHost();
+    const seen: Uint8Array[] = [];
+    host.onPreview(p => seen.push(p.dmx));
+    const a = new Uint8Array(512).fill(1);
+    const b = new Uint8Array(512).fill(2);
+    workers[0]!.emit({ type: 'preview', dmx: a, elapsedMs: 0, clock: CLOCK });
+    // First preview: nothing to hand back yet.
+    expect(workers[0]!.sent('preview-ack')[0]!.buffer).toBeUndefined();
+    workers[0]!.emit({ type: 'preview', dmx: b, elapsedMs: 16, clock: CLOCK });
+    const acks = workers[0]!.sent('preview-ack');
+    expect(acks[1]!.buffer).toBe(a.buffer);
+    // The latest frame stays with its consumers (not handed back).
+    expect(seen.at(-1)).toBe(b);
+    expect(b[0]).toBe(2);
+    // A respawned worker gets the held buffer with its first ack (its pool checks the length).
+    host.respawn();
+    await Promise.resolve();
+    const c = new Uint8Array(1024);
+    workers[1]!.emit({ type: 'preview', dmx: c, elapsedMs: 0, clock: CLOCK });
+    expect(workers[1]!.sent('preview-ack')[0]!.buffer).toBe(b.buffer);
+  });
+
   it('acks a preview after its consumers ran, also when one throws', async () => {
     const host = await createHost();
     const order: string[] = [];
