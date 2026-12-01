@@ -48,10 +48,10 @@ describe('engine ABI handshake', () => {
 
   it('names missing engine and canvas methods', () => {
     const core = fakeCore(ENGINE_ABI_VERSION, REQUIRED_ENGINE_METHODS.filter(m => m !== 'read_head_signatures'));
-    const canvas = { WasmCanvas: fakeClass(REQUIRED_CANVAS_METHODS.filter(m => m !== 'draw')) };
+    const canvas = { WasmCanvas: fakeClass(REQUIRED_CANVAS_METHODS.filter(m => m !== 'render_prepared')) };
     const msg = checkEngineModules(core, canvas);
     expect(msg).toMatch(/WasmEngine lacks read_head_signatures/);
-    expect(msg).toMatch(/WasmCanvas lacks draw/);
+    expect(msg).toMatch(/WasmCanvas lacks render_prepared/);
   });
 
   const core = enginePkgDir('rs-engine-core');

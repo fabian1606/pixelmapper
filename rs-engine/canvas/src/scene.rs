@@ -95,38 +95,75 @@ impl Scene {
     /// Builds all derived data. `fixtures` must be in draw order.
     pub fn build(fixtures: &[FixtureCanvasData], world: (f32, f32)) -> Scene {
         let mut scene = Scene { realloc: true, max_stretch: 1.0, ..Default::default() };
-        let mut nodes = Vec::with_capacity(fixtures.len());
-        for (i, f) in fixtures.iter().enumerate() {
+        for f in fixtures {
             let start = scene.inst.len();
-            let (hw, hh) = f.half_size();
-            let t_crit = if f.is_kind() { f32::INFINITY } else { affine::collapse_threshold(&f.transform, hw, hh) };
-            let widening = effective_widening(t_crit, MIN_HALF_EXTENT);
             instances::push_fixture(&mut scene.inst, f, world, MIN_HALF_EXTENT);
-            let aabb = draw_bounds(f, world, t_crit.is_finite());
-            let body_segs = if f.is_kind() { instances::instanced_body(f).map(|s| s.len()) } else { None };
-            if !f.is_kind() {
-                scene.max_stretch = scene.max_stretch.max(affine::max_scale(&f.matrix(MIN_HALF_EXTENT)));
-            }
-            scene.bounds = Some(match scene.bounds {
-                None => aabb,
-                Some(b) => [b[0].min(aabb[0]), b[1].min(aabb[1]), b[2].max(aabb[2]), b[3].max(aabb[3])],
-            });
-            nodes.push(BoundsNode { index: i as u32, env: AABB::from_corners([aabb[0], aabb[1]], [aabb[2], aabb[3]]) });
-            scene.info.push(FixtureInfo {
-                inst_start: start as u32,
-                inst_len: (scene.inst.len() - start) as u32,
-                aabb,
-                label_anchor: label_anchor_world(f, world),
-                t_crit,
-                built_widening: widening,
-                dmx: dmx_span(f),
-                body_instanced: body_segs.is_some(),
-                body_segs: body_segs.unwrap_or(0) as u32,
-                direct: push_direct(&mut scene.direct, f),
-            });
+            let info = fixture_info(f, world, start, scene.inst.len() - start, &mut scene.direct);
+            scene.info.push(info);
         }
-        scene.tree = RTree::bulk_load(nodes);
+        scene.finish_layout(fixtures);
         scene
+    }
+
+    /// Updates the fixtures at `changed` (same draw order, replaced in
+    /// place) without touching the others. False when a changed fixture now
+    /// needs a different number of instances (the caller rebuilds instead).
+    pub fn update(&mut self, fixtures: &[FixtureCanvasData], changed: &[usize], world: (f32, f32)) -> bool {
+        if changed.iter().any(|&i| instances::instance_count(&fixtures[i]) as u32 != self.info[i].inst_len) {
+            return false;
+        }
+        for &i in changed {
+            let f = &fixtures[i];
+            let (start, len) = (self.info[i].inst_start as usize, self.info[i].inst_len as usize);
+            instances::write_fixture(&mut self.inst, start, f, world, MIN_HALF_EXTENT);
+            // Plain-RGB indices are appended (the old ones stay unused) unless they fit in place.
+            let old = self.info[i].direct;
+            let mut info = fixture_info(f, world, start, len, &mut self.direct);
+            if old != u32::MAX && info.direct != u32::MAX {
+                let n = self.direct.len() - info.direct as usize;
+                if (old as usize) + n <= info.direct as usize {
+                    self.direct.copy_within(info.direct as usize.., old as usize);
+                    self.direct.truncate(info.direct as usize);
+                    info.direct = old;
+                }
+            }
+            self.info[i] = info;
+            grow(&mut self.geom_dirty, start, start + len);
+            grow(&mut self.color_dirty, start, start + len);
+        }
+        self.finish_layout(fixtures);
+        true
+    }
+
+    /// Rewrites the instances of fixture `i` in place (same layout), e.g.
+    /// after its occlusion flag changed.
+    pub fn rewrite(&mut self, i: usize, f: &FixtureCanvasData, world: (f32, f32)) {
+        let info = &self.info[i];
+        if info.inst_len == 0 { return; }
+        let (start, len) = (info.inst_start as usize, info.inst_len as usize);
+        let min_half = if info.built_widening > 0.0 { info.built_widening } else { MIN_HALF_EXTENT };
+        instances::write_fixture(&mut self.inst, start, f, world, min_half);
+        grow(&mut self.geom_dirty, start, start + len);
+        grow(&mut self.color_dirty, start, start + len);
+    }
+
+    /// Bounds tree, overall bounds and matrix stretch from `info`.
+    fn finish_layout(&mut self, fixtures: &[FixtureCanvasData]) {
+        self.bounds = None;
+        self.max_stretch = 1.0;
+        let mut nodes = Vec::with_capacity(self.info.len());
+        for (i, (f, info)) in fixtures.iter().zip(&self.info).enumerate() {
+            let b = info.aabb;
+            if !f.is_kind() {
+                self.max_stretch = self.max_stretch.max(affine::max_scale(&f.matrix(MIN_HALF_EXTENT)));
+            }
+            self.bounds = Some(match self.bounds {
+                None => b,
+                Some(u) => [u[0].min(b[0]), u[1].min(b[1]), u[2].max(b[2]), u[3].max(b[3])],
+            });
+            nodes.push(BoundsNode { index: i as u32, env: AABB::from_corners([b[0], b[1]], [b[2], b[3]]) });
+        }
+        self.tree = RTree::bulk_load(nodes);
     }
 
     /// Rewrites the ring colours after a selection / role change.
@@ -154,6 +191,25 @@ impl Scene {
         instances::write_fixture(&mut self.inst, lo, f, world, min_half);
         grow(&mut self.geom_dirty, lo, hi);
         grow(&mut self.color_dirty, lo, hi);
+    }
+}
+
+/// Derived data of one fixture whose `len` instances start at `start`.
+fn fixture_info(f: &FixtureCanvasData, world: (f32, f32), start: usize, len: usize, direct: &mut Vec<u32>) -> FixtureInfo {
+    let (hw, hh) = f.half_size();
+    let t_crit = if f.is_kind() { f32::INFINITY } else { affine::collapse_threshold(&f.transform, hw, hh) };
+    let body_segs = if f.is_kind() { instances::instanced_body(f).map(|s| s.len()) } else { None };
+    FixtureInfo {
+        inst_start: start as u32,
+        inst_len: len as u32,
+        aabb: draw_bounds(f, world, t_crit.is_finite()),
+        label_anchor: label_anchor_world(f, world),
+        t_crit,
+        built_widening: effective_widening(t_crit, MIN_HALF_EXTENT),
+        dmx: dmx_span(f),
+        body_instanced: body_segs.is_some(),
+        body_segs: body_segs.unwrap_or(0) as u32,
+        direct: push_direct(direct, f),
     }
 }
 

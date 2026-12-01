@@ -3,6 +3,9 @@
 //! heads, emitters, rings and strip bodies, interleaved as `frame.rs`
 //! plans it so the far → near order is kept.
 
+// Native builds (unit tests) have no WebGL: the drawing half is unused there.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
+
 use std::collections::HashMap;
 use femtovg::{Canvas, Color, Paint, Path, renderer::OpenGl};
 use crate::femto_parts;

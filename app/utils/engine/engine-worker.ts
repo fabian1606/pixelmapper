@@ -5,6 +5,7 @@ import initCanvasWasm, * as canvasModule from 'rs-engine-canvas';
 import { WasmCanvas } from 'rs-engine-canvas';
 import canvasWasmUrl from 'rs-engine-canvas/rs_engine_canvas_bg.wasm?url';
 import { WorkerPluginBridge } from '~/utils/plugins/worker-bridge';
+import { CanvasFrameScheduler, drawCanvasFrame } from './canvas-frame';
 import { checkEngineModules, ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
 import { PreviewThrottle } from './preview-throttle';
 import type { SinkAssignment } from './engine-host';
@@ -87,9 +88,11 @@ function renderFrame(engine: WasmEngine) {
   // tick (D5) — independent of the main thread.
   sinkRuntime.frame(view, now);
 
-  // Draw directly into the OffscreenCanvas (after the sinks, so output goes first).
+  // The canvas draws on the next animation frame in its own task (output
+  // never waits for it; frames are skipped while it is behind).
   if (canvasReady && canvas) {
-    try { canvas.draw(view, elapsed); } catch (e) { console.error('[worker] canvas.draw failed:', e); }
+    canvasElapsed = elapsed;
+    canvasFrames.requestFrame();
   }
 
   // 2) Previews for the UI and the legacy connectors (D3).
@@ -116,6 +119,13 @@ function renderFrame(engine: WasmEngine) {
     performance.measure('worker.tick', 'worker.tick.start', 'worker.tick.end');
   } catch {}
 }
+
+/** Engine clock of the latest frame the canvas draws. */
+let canvasElapsed = 0;
+/** Draws the latest engine output into the OffscreenCanvas, once per display frame. */
+const canvasFrames = new CanvasFrameScheduler(() => {
+  if (canvasReady && canvas && engine) drawCanvasFrame(canvas, engine.get_dmx_view(), canvasElapsed);
+});
 
 /** A preview message ready to post, with its transferables. */
 interface PreviewMessage {
@@ -167,7 +177,7 @@ function captureCanvas(requestId: number) {
     return;
   }
   try {
-    canvas.draw(engine.get_dmx_view(), Date.now() - clockEpoch);
+    drawCanvasFrame(canvas, engine.get_dmx_view(), Date.now() - clockEpoch);
     offscreen.convertToBlob({ type: 'image/png' })
       .then(blob => blob.arrayBuffer())
       .then(buffer => reply({ png: buffer }, [buffer]))
@@ -241,6 +251,8 @@ function handleMessage(e: MessageEvent) {
     // canvas messages
     offscreen?: OffscreenCanvas;
     json?: string;
+    /** Scene payload of `canvas.sync_scene`. */
+    payload?: Uint8Array;
     cameraX?: number; cameraY?: number; cameraScale?: number;
     viewportW?: number; viewportH?: number;
     worldW?: number; worldH?: number;
@@ -356,9 +368,9 @@ function handleMessage(e: MessageEvent) {
         offscreen.height = m.viewportH;
       }
       break;
-    case 'canvas.sync_fixtures':
-      if (canvas && m.json !== undefined) {
-        try { canvas.sync_fixtures(m.json); } catch (e) { console.error('[worker] sync_fixtures:', e); }
+    case 'canvas.sync_scene':
+      if (canvas && m.payload) {
+        try { canvas.sync_scene(m.payload); } catch (e) { console.error('[worker] sync_scene:', e); }
       }
       break;
     case 'canvas.set_camera':

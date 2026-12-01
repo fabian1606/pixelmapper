@@ -13,6 +13,7 @@
 import initCanvasWasm, { WasmCanvas } from 'rs-engine-canvas';
 import canvasWasmUrl from 'rs-engine-canvas/rs_engine_canvas_bg.wasm?url';
 import { ENGINE_REBUILD_HINT, REQUIRED_CANVAS_METHODS, type EngineFailure } from '../../utils/engine/engine-abi';
+import { CanvasFrameScheduler, drawCanvasFrame } from '../../utils/engine/canvas-frame';
 
 const post = (message: Record<string, unknown>, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(message, transfer);
@@ -34,12 +35,10 @@ function reportFailure(failure: EngineFailure): void {
   post({ type: 'canvas.error', failure });
 }
 
-/** Draws the latest preview; errors are logged, never thrown. */
-function draw(): void {
-  if (!canvasReady || !canvas) return;
-  try { canvas.draw(lastDmx, lastElapsedMs); }
-  catch (e) { console.error('[canvas-worker] draw failed:', e); }
-}
+/** Draws the latest preview, at most once per display frame (previews arriving while it is behind are skipped). */
+const frames = new CanvasFrameScheduler(() => {
+  if (canvasReady && canvas) drawCanvasFrame(canvas, lastDmx, lastElapsedMs);
+});
 
 /**
  * Captures the canvas as PNG (agent `screenshot` view "canvas"): draws the
@@ -54,7 +53,7 @@ function capture(requestId: number): void {
     return;
   }
   try {
-    canvas.draw(lastDmx, lastElapsedMs);
+    drawCanvasFrame(canvas, lastDmx, lastElapsedMs);
     offscreen.convertToBlob({ type: 'image/png' })
       .then(blob => blob.arrayBuffer())
       .then(buffer => reply({ png: buffer }, [buffer]))
@@ -96,6 +95,8 @@ interface CanvasMessage {
   elapsedMs?: number;
   offscreen?: OffscreenCanvas;
   json?: string;
+  /** Scene payload of `canvas.sync_scene`. */
+  payload?: Uint8Array;
   cameraX?: number; cameraY?: number; cameraScale?: number;
   viewportW?: number; viewportH?: number;
   worldW?: number; worldH?: number;
@@ -111,11 +112,11 @@ function handleMessage(e: MessageEvent): void {
   if (!canvas) return;
   switch (m.type) {
     case 'frame':
-      // One preview of the native engine: draw it once.
+      // One preview of the native engine: drawn on the next display frame.
       if (m.dmx) {
         lastDmx = new Uint8Array(m.dmx);
         lastElapsedMs = m.elapsedMs ?? 0;
-        draw();
+        frames.requestFrame();
       }
       break;
     case 'canvas.init':
@@ -136,10 +137,10 @@ function handleMessage(e: MessageEvent): void {
         offscreen.height = m.viewportH;
       }
       break;
-    case 'canvas.sync_fixtures':
-      if (m.json !== undefined) {
-        try { canvas.sync_fixtures(m.json); }
-        catch (err) { console.error('[canvas-worker] sync_fixtures:', err); }
+    case 'canvas.sync_scene':
+      if (m.payload) {
+        try { canvas.sync_scene(m.payload); }
+        catch (err) { console.error('[canvas-worker] sync_scene:', err); }
       }
       break;
     case 'canvas.set_camera':

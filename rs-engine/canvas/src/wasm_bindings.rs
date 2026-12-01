@@ -106,6 +106,12 @@ pub struct WasmCanvas {
     /// Plan of `prepare_frame`, consumed by `render_prepared`.
     #[wasm_bindgen(skip)]
     pub prepared: Option<crate::frame::FramePlan>,
+    /// Record version of the last scene payload by key (known records are reused).
+    #[wasm_bindgen(skip)]
+    pub records: HashMap<u32, u32>,
+    /// Record keys of the last scene payload in payload order.
+    #[wasm_bindgen(skip)]
+    pub payload_keys: Vec<u32>,
     /// DMX input buffer the host fills in place (`dmx_input`).
     #[wasm_bindgen(skip)]
     pub dmx_in: Vec<u8>,
@@ -133,6 +139,8 @@ impl WasmCanvas {
             scene: crate::scene::Scene::default(),
             planner: crate::frame::Planner::default(),
             prepared: None,
+            records: HashMap::new(),
+            payload_keys: Vec::new(),
             dmx_in: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             gpu: None,
@@ -184,18 +192,112 @@ impl WasmCanvas {
 
 #[wasm_bindgen]
 impl WasmCanvas {
+    /// Replaces the fixture list from a JSON array of `FixtureCanvasData`
+    /// (small embedded views, e.g. the version preview).
     #[wasm_bindgen]
     pub fn sync_fixtures(&mut self, serialized_fixtures: &str) -> Result<(), JsValue> {
         let fixtures: Vec<FixtureCanvasData> = serde_json::from_str(serialized_fixtures)
             .map_err(|e| JsValue::from_str(&format!("Failed to parse fixtures: {}", e)))?;
+        self.records.clear();
+        self.payload_keys.clear();
         self.load_fixtures(fixtures);
         Ok(())
+    }
+
+    /// Replaces the fixture list from the compact scene payload of
+    /// `canvas-scene-encoder.ts`; records equal to the previous payload's
+    /// are reused without decoding.
+    #[wasm_bindgen]
+    pub fn sync_scene(&mut self, payload: &[u8]) -> Result<(), JsValue> {
+        self.apply_scene(payload).map_err(|e| JsValue::from_str(&e))
     }
 }
 
 // ── Pure (non-wasm) helpers, also used by native unit tests ────────────────
 
 impl WasmCanvas {
+    /// Applies a scene payload (see `sync_scene`). Leaves the canvas
+    /// unchanged when the payload is malformed.
+    pub fn apply_scene(&mut self, payload: &[u8]) -> Result<(), String> {
+        let parts = crate::scene_codec::split(payload)?;
+        // Decode new records first, so an error keeps the current scene.
+        let mut decoded: Vec<Option<FixtureCanvasData>> = Vec::with_capacity(parts.len());
+        for p in &parts {
+            let known = self.records.get(&p.key) == Some(&p.version);
+            decoded.push(if known { None } else {
+                let mut f = crate::scene_codec::decode_record(p.bytes)?;
+                f.key = p.key;
+                Some(f)
+            });
+        }
+        let keys: Vec<u32> = parts.iter().map(|p| p.key).collect();
+        self.records = parts.iter().map(|p| (p.key, p.version)).collect();
+        if self.try_update_in_place(&keys, &mut decoded) {
+            return Ok(());
+        }
+        let mut old: HashMap<u32, FixtureCanvasData> = self.fixtures.drain(..).map(|f| (f.key, f)).collect();
+        let mut list = Vec::with_capacity(parts.len());
+        for (p, fresh) in parts.iter().zip(decoded) {
+            let f = match fresh {
+                Some(f) => f,
+                // Known record: its fixture is in the previous list (decode if it went missing).
+                None => match old.remove(&p.key) {
+                    Some(f) => f,
+                    None => {
+                        let mut f = crate::scene_codec::decode_record(p.bytes)?;
+                        f.key = p.key;
+                        f
+                    }
+                },
+            };
+            list.push(f);
+        }
+        self.payload_keys = keys;
+        self.load_fixtures(list);
+        Ok(())
+    }
+
+    /// Drag fast path: same fixtures in the same payload order and every
+    /// changed fixture keeps its depth → the draw order is unchanged, so the
+    /// changed fixtures are replaced in place and only their derived data is
+    /// rebuilt. Returns false (nothing changed) when that does not apply.
+    fn try_update_in_place(&mut self, keys: &[u32], decoded: &mut [Option<FixtureCanvasData>]) -> bool {
+        if keys != self.payload_keys.as_slice() || self.fixtures.len() != keys.len() { return false; }
+        let index: HashMap<u32, usize> = self.fixtures.iter().enumerate().map(|(i, f)| (f.key, i)).collect();
+        let mut changed = Vec::new();
+        for (key, fresh) in keys.iter().zip(decoded.iter()) {
+            let Some(f) = fresh else { continue };
+            let Some(&i) = index.get(key) else { return false };
+            let old = &self.fixtures[i];
+            if f.depth != old.depth || f.id != old.id || f.svg != old.svg { return false; }
+            changed.push(i);
+        }
+        if changed.is_empty() { return true; }
+        let mut previous = Vec::with_capacity(changed.len());
+        for (key, fresh) in keys.iter().zip(decoded.iter_mut()) {
+            if let Some(mut f) = fresh.take() {
+                let i = index[key];
+                f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
+                f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
+                previous.push((i, std::mem::replace(&mut self.fixtures[i], f)));
+            }
+        }
+        self.spatial_index.rebuild(&self.fixtures, self.render_state.world_w, self.render_state.world_h);
+        let occlusion_changed = self.update_occlusion();
+        if self.scene.update(&self.fixtures, &changed, self.render_state.world()) {
+            // Occlusion of other fixtures may have changed too (ring / body dimming).
+            for &i in &occlusion_changed {
+                if !changed.contains(&i) { self.scene.rewrite(i, &self.fixtures[i], self.render_state.world()); }
+            }
+        } else {
+            // Instance layout changed (e.g. another beam count): rebuild everything.
+            self.rebuild_scene();
+        }
+        self.prepared = None;
+        drop(previous);
+        true
+    }
+
     /// Writes the frame's colours and draws it (WebGL only).
     fn render(&mut self, plan: crate::frame::FramePlan, dmx: &[u8], elapsed_ms: f64) {
         let t_sec = elapsed_ms / 1000.0;
@@ -247,7 +349,7 @@ impl WasmCanvas {
             self.render_state.world_w,
             self.render_state.world_h,
         );
-        self.update_occlusion();
+        let _ = self.update_occlusion();
         self.rebuild_scene();
     }
 
@@ -258,8 +360,9 @@ impl WasmCanvas {
     }
 
     /// Marks fixtures whose center lies on a nearer fixture's body (simple
-    /// occlusion heuristic; only the body is dimmed when drawing).
-    fn update_occlusion(&mut self) {
+    /// occlusion heuristic; only the body is dimmed when drawing). Returns
+    /// the indices whose flag changed.
+    fn update_occlusion(&mut self) -> Vec<usize> {
         let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
         let flags: Vec<bool> = (0..self.fixtures.len()).map(|i| {
             let f = &self.fixtures[i];
@@ -271,9 +374,12 @@ impl WasmCanvas {
                 !other.is_kind() || kind_hit(other, cx, cy, 0.0)
             })
         }).collect();
-        for (f, occluded) in self.fixtures.iter_mut().zip(flags) {
+        let mut changed = Vec::new();
+        for (i, (f, occluded)) in self.fixtures.iter_mut().zip(flags).enumerate() {
+            if f.occluded != occluded { changed.push(i); }
             f.occluded = occluded;
         }
+        changed
     }
 
     /// Ids of all fixtures under a viewport point, near → far. Kind fixtures
@@ -421,7 +527,7 @@ impl WasmCanvas {
         self.render_state.world_h = h;
         if !self.fixtures.is_empty() {
             self.spatial_index.rebuild(&self.fixtures, w, h);
-            self.update_occlusion();
+            let _ = self.update_occlusion();
             self.rebuild_scene();
         }
     }
@@ -588,6 +694,61 @@ mod tests {
         let order: Vec<&str> = c.fixtures.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(order, ["a", "b"]);
         assert!(c.fixtures.iter().all(|f| !f.occluded));
+    }
+
+    #[test]
+    fn scene_payload_reuses_unchanged_records() {
+        use crate::scene_codec::tests::{payload, record};
+        let head = |id: &str, x: f32| format!(r#"{{"id":"{id}","name":"","worldX":{x},"worldY":0.5,"width":1,"height":1,"svg":null,"channelStart":0}}"#);
+        let mut c = WasmCanvas::new();
+        c.render_state.world_w = 1000.0;
+        c.render_state.world_h = 1000.0;
+        let a = record(&head("a", 0.2), &[(0.0, 0.0, &[(0, [255, 0, 0])])]);
+        let b = record(&head("b", 0.6), &[]);
+        c.apply_scene(&payload(&[(1, a.clone()), (2, b)])).unwrap();
+        assert_eq!(c.hit_stack(200.0, 500.0), ["a"]);
+        // Move b only; a is reused, b decoded again.
+        let b2 = record(&head("b", 0.8), &[]);
+        c.apply_scene(&payload(&[(1, a), (2, b2)])).unwrap();
+        assert_eq!(c.hit_stack(800.0, 500.0), ["b"]);
+        assert!(c.hit_stack(600.0, 500.0).is_empty());
+        assert_eq!(c.fixtures[0].beams[0].color_channels[0].r, 255);
+        // A broken payload leaves the scene as it was.
+        assert!(c.apply_scene(&[1, 2, 3]).is_err());
+        assert_eq!(c.fixtures.len(), 2);
+    }
+
+    /// Timing of scene syncs at 333k heads (1959 matrices × 170 heads):
+    /// `cargo test --release -- --ignored --nocapture sync_timing`.
+    #[test]
+    #[ignore]
+    fn sync_timing() {
+        use crate::scene_codec::tests::{payload, record};
+        let make = |shift: f32| -> Vec<(u32, Vec<u8>)> {
+            (0..1959u32).map(|i| {
+                let x = 0.05 + (i % 45) as f32 * 0.02 + if i == 0 { shift } else { 0.0 };
+                let y = 0.05 + (i / 45) as f32 * 0.02;
+                let head = format!(r#"{{"id":"m{i}","name":"M","worldX":{x},"worldY":{y},"width":1.3,"height":2.3,"svg":null,"channelStart":0}}"#);
+                let ch: Vec<[(u32, [u8; 3]); 3]> = (0..170u32).map(|h| {
+                    let b = i * 512 + h * 3;
+                    [(b, [255, 0, 0]), (b + 1, [0, 255, 0]), (b + 2, [0, 0, 255])]
+                }).collect();
+                let beams: Vec<(f32, f32, &[(u32, [u8; 3])])> = ch.iter().enumerate()
+                    .map(|(h, c)| ((h % 10) as f32 / 10.0 - 0.45, (h / 10) as f32 / 17.0 - 0.47, &c[..])).collect();
+                (i + 1, record(&head, &beams))
+            }).collect()
+        };
+        let mut c = WasmCanvas::new();
+        c.render_state.world_w = 3000.0;
+        c.render_state.world_h = 3000.0;
+        let p0 = payload(&make(0.0));
+        let t = std::time::Instant::now();
+        c.apply_scene(&p0).unwrap();
+        println!("full sync {:.1} ms ({} MB)", t.elapsed().as_secs_f64() * 1e3, p0.len() / 1_000_000);
+        let p1 = payload(&make(0.001));
+        let t = std::time::Instant::now();
+        c.apply_scene(&p1).unwrap();
+        println!("one moved {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     }
 
     #[test]

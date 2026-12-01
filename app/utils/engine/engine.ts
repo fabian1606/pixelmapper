@@ -249,8 +249,9 @@ export class EffectEngine {
     this.host.canvas.post('canvas.resize', { viewportW: w, viewportH: h });
   }
 
-  public syncCanvasFixtures(json: string): void {
-    this.host.canvas.post('canvas.sync_fixtures', { json });
+  /** Fixture scene of the editor canvas: the complete payload of `canvas-scene-encoder.ts`. */
+  public syncCanvasScene(payload: Uint8Array): void {
+    this.host.canvas.post('canvas.sync_scene', { payload });
   }
 
   public setCanvasCamera(x: number, y: number, scale: number): void {

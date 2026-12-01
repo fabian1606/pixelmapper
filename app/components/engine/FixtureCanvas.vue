@@ -8,9 +8,9 @@ import type { EffectEngine } from '~/utils/engine/engine';
 import { storeToRefs } from 'pinia';
 import { useEngineStore } from '~/stores/engine-store';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
-import { kindCanvasFields } from '~/utils/kinds/kind-canvas';
-import { canvasOrigin, canvasTransform } from '~/utils/views/canvas-projection';
 import { VIEW_FACE_ID } from '~/utils/views/view-faces';
+import { drawCanvasFrame } from '~/utils/engine/canvas-frame';
+import { CanvasSceneEncoder } from './canvas-scene-encoder';
 import { registerEditorCanvas } from '~/utils/agents/screenshot/editor-canvas';
 
 import initWasm, { WasmCanvas } from 'rs-engine-canvas';
@@ -99,77 +99,28 @@ function syncState() {
   }
 }
 
-// ─── Sync: Fixture geometry + DMX channel indices (EXPENSIVE — JSON + R-Tree rebuild) ─────────
+// ─── Sync: Fixture geometry + DMX channel indices (compact payload, changed fixtures re-encoded) ──
+/** Per-fixture records survive between syncs: a drag re-encodes only what moved. */
+const sceneEncoder = new CanvasSceneEncoder();
+
 function syncFixtures() {
   if (!effectEngine && !local) return;
-
-  const isSelected = (f: Fixture): boolean => isCoveredBySelection(f, props.selectedIds);
-  const viewFace = face.value;
-
-  const canvasFixtures = props.fixtures.map(f => {
-    // Photometry payload for the Rust renderer — mirrors the canonical formula
-    // in photometry.ts (additive colors, wheel LUTs, shutter gates, dimmers).
-    const photo = (beamId?: string) => {
-      const bp = f.getPhotometry(beamId);
-      return {
-        colorChannels: bp.colorAdd.map(c => ({ index: c.idx, r: c.r, g: c.g, b: c.b })),
-        colorLuts: bp.colorLuts.map(c => ({ index: c.idx, lut: Array.from(c.lut) })),
-        shutterChannels: bp.shutters.map(c => ({ index: c.idx, freq: Array.from(c.lut) })),
-        dimmerIndices: bp.dimmers,
-      };
-    };
-    const kind = f.kind
-      ? kindCanvasFields(f, {
-          editMode: props.editingId != null && f.id === props.editingId,
-          focusedHandle: props.focusedHandle?.fixtureId === f.id ? props.focusedHandle.handleId : null,
-          face: viewFace,
-        })
-      : null;
-    // Projected origin + depth; the matrix maps the local footprint (incl.
-    // beam localX/localY) onto the face. Beam `localZ` is not representable
-    // in the 2×2 matrix and is ignored here.
-    const origin = canvasOrigin(f, viewFace);
-    return {
-      id: String(f.id),
-      name: String(f.name),
-      worldX: origin.worldX,
-      worldY: origin.worldY,
-      width: f.fixtureSize?.x ?? 1,
-      height: f.fixtureSize?.y ?? 1,
-      transform: canvasTransform(f, viewFace),
-      depth: origin.depth,
-      selected: isSelected(f),
-      muted: !!props.mutedIds?.has(f.id),
-      highlighted: !!props.highlightIds?.has(f.id),
-      mark: props.marks?.get(f.id) ?? 'none',
-      svg: f.definition?.pixelmapper?.customSvg?.enabled ? (f.definition?.pixelmapper?.customSvg?.data ?? null) : null,
-      channelStart: f.startAddress,
-      ...photo(),
-      beams: f.beams.map(b => ({
-        id: String(b.id),
-        localX: b.localX,
-        localY: b.localY,
-        svgElementId: f.definition?.pixelmapper?.customSvg?.headToElement?.[b.id] ?? null,
-        ...photo(String(b.id)),
-        // Kind beams: emitters in world pixels.
-        ...(kind?.emittersByBeam.get(b.id) ?? {}),
-      })),
-      // Kind fixtures: AABB placement, body primitives, handles, edit mode.
-      ...(kind
-        ? { worldX: kind.worldX, worldY: kind.worldY, width: kind.width, height: kind.height,
-            transform: kind.transform, depth: kind.depth,
-            body: kind.body, handles: kind.handles, editMode: kind.editMode, focusedHandle: kind.focusedHandle }
-        : {}),
-    };
+  const payload = sceneEncoder.encode(props.fixtures, {
+    selectedIds: props.selectedIds,
+    editingId: props.editingId,
+    focusedHandle: props.focusedHandle,
+    mutedIds: props.mutedIds,
+    highlightIds: props.highlightIds,
+    marks: props.marks,
+    face: face.value,
   });
-
-  const json = JSON.stringify(canvasFixtures);
-  if (!local) effectEngine?.syncCanvasFixtures(json);
+  // The local mirror first: the worker message copies the payload anyway.
   if (localCanvas) {
-    try { localCanvas.sync_fixtures(json); } catch (err) {
-      console.error('rs-engine-canvas (local) sync_fixtures failed:', err);
+    try { localCanvas.sync_scene(payload); } catch (err) {
+      console.error('rs-engine-canvas (local) sync_scene failed:', err);
     }
   }
+  if (!local) effectEngine?.syncCanvasScene(payload);
 }
 
 // ─── Sync: Selection state only (CHEAP — no JSON, no R-Tree rebuild) ──────────────────────────
@@ -201,7 +152,7 @@ function startRafLoop() {
     syncState();
     if (local && localCanvas) {
       const buf = engineStore.getOutputBuffer();
-      try { localCanvas.draw(buf.length ? buf : EMPTY_DMX, performance.now() - t0); } catch (err) {
+      try { drawCanvasFrame(localCanvas, buf.length ? buf : EMPTY_DMX, performance.now() - t0); } catch (err) {
         console.error('rs-engine-canvas (local) draw failed:', err);
         return; // stop drawing; the next mount starts again
       }

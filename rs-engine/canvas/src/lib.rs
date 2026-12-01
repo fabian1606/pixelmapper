@@ -7,6 +7,7 @@ pub mod instances;
 pub mod photometry;
 pub mod render;
 pub mod scene;
+pub mod scene_codec;
 pub mod shaders;
 pub mod spatial;
 pub mod style;
