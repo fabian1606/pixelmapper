@@ -133,3 +133,36 @@ impl<'a, T: Copy> Scatter<'a, T> {
         unsafe { *self.ptr.add(i) = v }
     }
 }
+
+// ── Join / background drop ───────────────────────
+
+/// Runs `a` and `b`, in parallel when `parallel` (native only).
+pub fn join<A, B, RA, RB>(parallel: bool, a: A, b: B) -> (RA, RB)
+where
+    A: FnOnce() -> RA + Send,
+    B: FnOnce() -> RB + Send,
+    RA: Send,
+    RB: Send,
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    if parallel && threads() > 1 {
+        return rayon::join(a, b);
+    }
+    let _ = parallel;
+    (a(), b())
+}
+
+/// Inputs with at least this many elements are freed off the calling thread.
+const BACKGROUND_DROP_MIN: usize = 16_384;
+
+/// Drops `items` (e.g. a sync packet's entries with their own heap
+/// buffers) on a pool thread when large, so the caller does not wait for
+/// thousands of frees; inline on wasm32 or when small.
+pub fn drop_later<T: Send + 'static>(items: Vec<T>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if items.len() >= BACKGROUND_DROP_MIN && threads() > 1 {
+        rayon::spawn(move || drop(items));
+        return;
+    }
+    drop(items);
+}

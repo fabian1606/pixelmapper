@@ -439,6 +439,7 @@ impl EffectEngine {
             }
         }
         self.targets.clear();
+        self.targets.reserve(entries.iter().map(|f| f.channels.len()).sum());
         let mut max_dmx = 0;
         self.fixture_hashes.clear();
         for fixture in &entries {
@@ -463,13 +464,24 @@ impl EffectEngine {
                 });
             }
         }
-        drop(entries);
-        let (timing, values): (Vec<u32>, Vec<u32>) =
-            self.targets.iter().map(|t| old.get(t.dmx_index).copied().unwrap_or((chasers::NONE, 0))).unzip();
-        drop(old);
-        self.chasers.set_slots(timing, values);
-        self.heads = build_heads(&self.targets);
-        self.room = Room::from_points(self.targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit);
+        // The packet's per-fixture channel lists are freed off this thread.
+        par::drop_later(entries);
+        let size = (((max_dmx + 1) + 511) / 512 * 512).max(512);
+        // Independent derived tables, built side by side on native.
+        let parallel = self.parallel;
+        let targets = &self.targets;
+        let ((heads, room), (layout, slots)) = par::join(
+            parallel,
+            || (build_heads(targets), Room::from_points(targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit)),
+            || {
+                let slots: (Vec<u32>, Vec<u32>) = targets.iter().map(|t| old.get(t.dmx_index).copied().unwrap_or((chasers::NONE, 0))).unzip();
+                (LayoutIndex::build(targets, size), slots)
+            },
+        );
+        self.heads = heads;
+        self.room = room;
+        self.layout = layout;
+        self.chasers.set_slots(slots.0, slots.1);
         // Projections depend on the positions: rebuilt on the next frame.
         self.views.clear();
         // Head count per fixture for scalar samples.
@@ -478,13 +490,11 @@ impl EffectEngine {
             if let Some(c) = counts.get_mut(h.group) { *c = h.head_count; }
         }
         self.target_head = self.targets.iter().map(|t| counts.get(t.group_index).copied().unwrap_or(1)).collect();
-        let size = (((max_dmx + 1) + 511) / 512 * 512).max(512);
         if self.dmx_buffer.len() != size {
             self.dmx_buffer.resize(size, 0);
             self.base_buffer.resize(size, 0.0);
             self.render_buffer.resize(size, 0.0);
         }
-        self.layout = LayoutIndex::build(&self.targets, size);
         // Effect plans and modifier samples refer to targets and heads.
         self.layout_rev += 1;
         self.sample_caches.clear();
@@ -509,7 +519,7 @@ impl EffectEngine {
     /// Updates chaser configs of channels (a DMX slot shared by several
     /// targets updates the last of them, as before).
     pub fn sync_channels(&mut self, entries: Vec<ChannelEntry>) {
-        for entry in entries {
+        for entry in &entries {
             // One arena range per entry, added on its first known slot.
             let mut slot = None;
             for &dmx in &entry.dmx_indices {
@@ -521,6 +531,8 @@ impl EffectEngine {
                 self.chasers.assign(i as usize, s);
             }
         }
+        // Entries own their index and value lists: freed off this thread.
+        par::drop_later(entries);
         self.chasers.maybe_compact();
     }
 
