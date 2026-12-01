@@ -481,16 +481,27 @@ export const useEngineStore = defineStore('engine', () => {
   /** Recomputes `requires` from the state (snapshot writes); returns removed ids. */
   function recomputeRequires(): string[] {
     const liveStore = useLiveModeStore();
+    // One pass over the fixtures (runs on every snapshot capture): distinct
+    // kind ids and the extension data maps, without per-fixture arrays.
+    const fixtureKinds = new Set<string | undefined>();
+    const dataMaps: (Record<string, Record<string, unknown>> | undefined)[] = [projectExtension.extensionData];
+    for (const f of toRaw(flatFixtures.value)) {
+      fixtureKinds.add(f.kind?.id);
+      if (f.extensionData) dataMaps.push(f.extensionData);
+    }
+    for (const p of liveStore.pages) for (const w of p.widgets) dataMaps.push(w.extensionData);
     const { next, removed } = recomputeRequirements(requires.value, {
-      fixtureKinds: flatFixtures.value.map(f => f.kind?.id),
-      extensionDataOwners: extensionDataOwners([
-        projectExtension.extensionData,
-        ...flatFixtures.value.map(f => f.extensionData),
-        ...liveStore.pages.flatMap(p => p.widgets.map(w => w.extensionData)),
-      ]),
+      fixtureKinds,
+      extensionDataOwners: extensionDataOwners(dataMaps),
     }, requiresSources);
-    requires.value = next;
+    // Unchanged list: keep the ref quiet (the project scope reads it).
+    if (!sameRequirements(requires.value, next)) requires.value = next;
     return removed;
+  }
+
+  /** True when both requirement lists hold the same entries in the same order. */
+  function sameRequirements(a: readonly ProjectRequirement[], b: readonly ProjectRequirement[]): boolean {
+    return a.length === b.length && a.every((r, i) => r.id === b[i]!.id && r.version === b[i]!.version);
   }
 
   /**

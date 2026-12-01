@@ -34,7 +34,7 @@ export interface RequiresSources {
 /** State the recomputation inspects. */
 export interface RequiresState {
   /** Kind ids of all fixtures (undefined for non-kind fixtures). */
-  fixtureKinds: (string | undefined)[];
+  fixtureKinds: Iterable<string | undefined>;
   /** Extension ids with data on fixtures, the project or live widgets. */
   extensionDataOwners: Iterable<string>;
 }
