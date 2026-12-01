@@ -296,50 +296,70 @@ impl SampleCache {
     /// Blends the runtime outputs `out` (arity per sample) into `buf`
     /// (`base` = values before the modifiers, after the effects).
     pub fn blend(&self, inst: &ModifierInstance, heads: &[Head], buf: &mut [f32], base: &[f32], out: &[f32], parallel: bool) {
+        // One loop per (output, mode): `engine::blend` with constant
+        // arguments, so the per-sample branch on them is compiled away
+        // (same function, same operations).
+        macro_rules! specialized {
+            ($($o:ident, $m:ident);* $(;)?) => {
+                match (inst.output, inst.blend) {
+                    $((OutputMode::$o, BlendMode::$m) => self.blend_with(inst, heads, buf, base, out, parallel, |prev, b, o, s| blend(BlendMode::$m, OutputMode::$o, prev, b, o, s)),)*
+                }
+            };
+        }
+        specialized!(
+            Bipolar, Add; Bipolar, Override; Bipolar, Multiply; Bipolar, Max; Bipolar, Min;
+            Scale, Add; Scale, Override; Scale, Multiply; Scale, Max; Scale, Min;
+            Absolute, Add; Absolute, Override; Absolute, Multiply; Absolute, Max; Absolute, Min;
+        )
+    }
+
+    /// `blend` with the blend function `f(prev, base, out, strength)`.
+    #[allow(clippy::too_many_arguments)]
+    fn blend_with<F>(&self, inst: &ModifierInstance, heads: &[Head], buf: &mut [f32], base: &[f32], out: &[f32], parallel: bool, f: F)
+    where
+        F: Fn(f32, f32, f32, f32) -> f32 + Sync,
+    {
         let arity = inst.signature.arity();
-        let p = BlendParams { signature: inst.signature, mode: inst.blend, output: inst.output, strength: inst.strength };
+        let (signature, strength) = (inst.signature, inst.strength);
         if parallel && self.disjoint {
             let scatter = Scatter::new(buf);
             par::for_chunks(self.refs.len(), true, 8192, |range| {
                 let mut slots = Disjoint(&scatter);
                 for n in range {
-                    blend_sample(&mut slots, base, heads, self.refs[n], &out[n * arity..n * arity + arity], &p);
+                    blend_sample(&mut slots, base, heads, self.refs[n], &out[n * arity..n * arity + arity], signature, strength, &f);
                 }
             });
         } else {
             for n in 0..self.refs.len() {
-                blend_sample(buf, base, heads, self.refs[n], &out[n * arity..n * arity + arity], &p);
+                blend_sample(buf, base, heads, self.refs[n], &out[n * arity..n * arity + arity], signature, strength, &f);
             }
         }
     }
 }
 
-/// Blend settings of an instance.
-struct BlendParams {
-    signature: Signature,
-    mode: BlendMode,
-    output: OutputMode,
-    strength: f32,
-}
-
-/// Blends one sample's output `o` into `buf`.
+/// Blends one sample's output `o` into `buf` with the blend function `f`.
 #[inline]
-fn blend_sample<B: Slots + ?Sized>(buf: &mut B, base: &[f32], heads: &[Head], r: SampleRef, o: &[f32], p: &BlendParams) {
+#[allow(clippy::too_many_arguments)]
+fn blend_sample<B, F>(buf: &mut B, base: &[f32], heads: &[Head], r: SampleRef, o: &[f32], signature: Signature, strength: f32, f: &F)
+where
+    B: Slots + ?Sized,
+    F: Fn(f32, f32, f32, f32) -> f32,
+{
     match r {
         SampleRef::Channel(d) => {
             let d = d as usize;
             let prev = buf.at(d) / 255.0;
             let b = base[d] / 255.0;
-            buf.put(d, blend(p.mode, p.output, prev, b, o[0], p.strength) * 255.0);
+            buf.put(d, f(prev, b, o[0], strength) * 255.0);
         }
         SampleRef::Head(h) => {
             let head = &heads[h as usize];
-            if let (Signature::Rgb, Some(c)) = (p.signature, head.color.as_ref()) {
+            if let (Signature::Rgb, Some(c)) = (signature, head.color.as_ref()) {
                 let prev = read_rgb(buf, c);
                 let b = read_rgb(base, c);
                 let mut rgb = [0.0f32; 3];
                 for k in 0..3 {
-                    rgb[k] = blend(p.mode, p.output, prev[k], b[k], o[k], p.strength);
+                    rgb[k] = f(prev[k], b[k], o[k], strength);
                 }
                 let vals = rgb_write(c.system, rgb);
                 for k in 0..c.system.channel_count() {
@@ -348,8 +368,8 @@ fn blend_sample<B: Slots + ?Sized>(buf: &mut B, base: &[f32], heads: &[Head], r:
                     }
                 }
             } else if let (Some((pc, pf)), Some((tc, tf))) = (head.pan, head.tilt) {
-                let pan = blend(p.mode, p.output, read_pair(buf, pc, pf), read_pair(base, pc, pf), o[0], p.strength);
-                let tilt = blend(p.mode, p.output, read_pair(buf, tc, tf), read_pair(base, tc, tf), o[1], p.strength);
+                let pan = f(read_pair(buf, pc, pf), read_pair(base, pc, pf), o[0], strength);
+                let tilt = f(read_pair(buf, tc, tf), read_pair(base, tc, tf), o[1], strength);
                 write_pair(buf, pc, pf, pan);
                 write_pair(buf, tc, tf, tilt);
             }
