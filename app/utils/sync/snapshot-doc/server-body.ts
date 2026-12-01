@@ -15,12 +15,12 @@ import { docJsonParts, type SnapshotDoc } from './snapshot-doc';
  *   re-serialized insert body live at the same time: ≈ 4.3× the body plus
  *   the runtime, so bodies above ~50 MB exhaust the memory;
  * - Postgres `jsonb`: 255 MB per value (not reached first).
- * The client therefore does not send snapshots above
+ * The client therefore does not send bodies above
  * `SERVER_SNAPSHOT_MAX_BYTES` (40 MiB, a margin below that estimate; not
  * measured against the deployed server). With ~370–450 bytes of JSON per
  * DMX channel that is ~90k–110k channels of individually programmed RGB
- * pixels; larger projects are saved locally and synced through the change
- * log, without server snapshots (autosave, D5 safety snapshot, upload).
+ * pixels as plain JSON; larger projects are sent compact
+ * (`wire/snapshot-codec.ts`, ≈ 17–26 MB at 1M channels).
  */
 
 // ── Limits ───────────────────────────────────────────────────────────────────

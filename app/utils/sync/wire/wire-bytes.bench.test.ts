@@ -30,7 +30,7 @@ import { decodeChangePayload, encodeChangePayload } from './change-codec';
 
 const ENABLED = process.env.PM_WIRE_BENCH === '1';
 const SIZES = (process.env.PM_WIRE_CHANNELS ?? '30,100000,1000000').split(',').map(Number);
-const SHAPES: ScaleShape[] = ['strips', 'pixels'];
+const SHAPES: ScaleShape[] = process.env.PM_WIRE_SHAPE ? [process.env.PM_WIRE_SHAPE as ScaleShape] : ['strips', 'pixels'];
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -95,7 +95,8 @@ describe.skipIf(!ENABLED)('wire bytes per action', () => {
 
         measure('colour 1 pixel', 'SetChannelValues', valuesPayload(take(1), red));
         measure('colour 10k pixels', 'SetChannelValues', valuesPayload(take(10_000), red));
-        measure('colour everything', 'SetChannelValues', valuesPayload(fixtures, red));
+        // ~GBs of payload objects at 1M: opt-in (`PM_WIRE_ALL=1`).
+        if (channels <= 200_000 || process.env.PM_WIRE_ALL === '1') measure('colour everything', 'SetChannelValues', valuesPayload(fixtures, red));
         measure('chaser step edit 10k px (8 steps)', 'SetChannelValues', valuesPayload(take(10_000), (ch, i) => {
           while (ch.chaserConfig.stepValues.length < 8) ch.chaserConfig.stepValues.push(ch.chaserConfig.stepValues[0] ?? 0);
           ch.chaserConfig.stepsCount = 8;
