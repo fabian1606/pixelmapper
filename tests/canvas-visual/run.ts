@@ -7,7 +7,9 @@
  *
  *   # Capture every scene as PNG (deterministic SwiftShader GL):
  *   bun tests/canvas-visual/run.ts capture --pkg rs-engine/canvas/pkg --out /tmp/after
- *     [--only name1,name2] [--gpu] [--headed]
+ *     [--only name1,name2] [--gpu] [--headed] [--worker]
+ *   (--worker: draw in a module worker on a transferred OffscreenCanvas via
+ *   prepare_frame / dmx_input / render_prepared, like the engine worker)
  *
  *   # Compare two capture dirs (e.g. the committed baseline vs. a new capture):
  *   bun tests/canvas-visual/run.ts compare tests/canvas-visual/baseline /tmp/after
@@ -100,7 +102,9 @@ async function capture(args: Args): Promise<number> {
     const page = await openHarness(browser, server);
     let renderer = '';
     for (const name of names) {
-      const c = await page.evaluate(n => (window as any).__harness.render(n), name) as
+      // --worker: draw in a worker on an OffscreenCanvas through the split DMX path (the app's path).
+      const fn = args.opts.has('worker') ? 'renderWorker' : 'render';
+      const c = await page.evaluate(([f, n]) => (window as any).__harness[f](n), [fn, name]) as
         { width: number; height: number; renderer: string; rgbaBase64: string };
       renderer = c.renderer;
       const data = new Uint8Array(Buffer.from(c.rgbaBase64, 'base64'));

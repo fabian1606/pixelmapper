@@ -127,9 +127,35 @@ export class CanvasSceneEncoder {
   /** Keys are only unique per encoder; versions make (key, version) unique per page. */
   private nextKey = 1;
 
-  /** Encodes the full scene (re-encoding only fixtures whose inputs changed). */
+  /** Last payload and the entries it holds (patched in place while the layout stays). */
+  private out: Uint8Array | null = null;
+  private layout: Entry[] = [];
+
+  /**
+   * Encodes the full scene (re-encoding only fixtures whose inputs changed).
+   * While no record changes its size (e.g. during a drag) the previous
+   * payload buffer is patched in place and returned again, so no new
+   * megabytes are allocated per sync; it is always complete and consistent.
+   * Callers must use (copy or post) it before the next `encode`.
+   */
   encode(fixtures: readonly Fixture[], state: CanvasSceneState): Uint8Array {
     const records: Entry[] = fixtures.map(f => this.entry(f, state));
+    const prev = this.layout;
+    if (this.out && records.length === prev.length
+      && records.every((e, i) => e.key === prev[i]!.key && e.record.length === prev[i]!.record.length)) {
+      const view = new DataView(this.out.buffer, this.out.byteOffset, this.out.byteLength);
+      let at = 8;
+      for (let i = 0; i < records.length; i++) {
+        const e = records[i]!;
+        if (e !== prev[i]) {
+          view.setUint32(at + 4, e.version, true);
+          this.out.set(e.record, at + 12);
+        }
+        at += 12 + e.record.length;
+      }
+      this.layout = records;
+      return this.out;
+    }
     let size = 8;
     for (const e of records) size += 12 + e.record.length;
     const out = new Uint8Array(size);
@@ -144,6 +170,8 @@ export class CanvasSceneEncoder {
       out.set(e.record, at + 12);
       at += 12 + e.record.length;
     }
+    this.out = out;
+    this.layout = records;
     return out;
   }
 

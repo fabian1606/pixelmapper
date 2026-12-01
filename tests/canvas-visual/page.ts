@@ -35,9 +35,12 @@ interface CanvasModule {
 
 /** Loaded package (set by `load`). */
 let mod: CanvasModule | null = null;
+/** URL path of the loaded package (worker captures load it again). */
+let loadedBase = '';
 
 /** Imports and initializes the package served under `pkgBase` (URL path). */
 async function load(pkgBase: string): Promise<void> {
+  loadedBase = pkgBase;
   // Non-literal import: Bun leaves it alone, the browser resolves it at runtime.
   const url = `${pkgBase}/rs_engine_canvas.js`;
   mod = (await import(url)) as CanvasModule;
@@ -127,6 +130,76 @@ function render(name: string): Capture {
     return { name, width: b.width, height: b.height, renderer: rendererName(s.gl), rgbaBase64: toBase64(rgba) };
   } finally {
     destroySurface(s);
+  }
+}
+
+// ── Worker capture (the app's path) ─────────────────────────────────────────
+
+/**
+ * Module source of the capture worker: draws a scene into a transferred
+ * OffscreenCanvas like the engine worker (prepare_frame → dmx_input →
+ * render_prepared) and returns the raw pixels.
+ */
+function workerSource(base: string): string {
+  return `
+import init, { WasmCanvas } from '${base}/rs_engine_canvas.js';
+self.onmessage = async (e) => {
+  const d = e.data;
+  try {
+    await init({ module_or_path: '${base}/rs_engine_canvas_bg.wasm' });
+    const wc = new WasmCanvas();
+    wc.init_gl(d.offscreen);
+    wc.set_world(3000, 3000);
+    wc.set_viewport(d.width, d.height);
+    wc.set_camera(d.camera.x, d.camera.y, d.camera.scale);
+    wc.set_face(d.face);
+    wc.set_always_labels(d.alwaysLabels);
+    wc.sync_fixtures(d.fixturesJson);
+    wc.set_selected(d.selected);
+    wc.set_remote_selections(d.remoteJson);
+    wc.set_effect_focus(d.effectFocusJson);
+    wc.set_marquee(...d.marquee);
+    for (let i = 0; i < 3; i++) {
+      const r = wc.prepare_frame();
+      if (r[1] > r[0]) wc.dmx_input(d.dmx.length).set(d.dmx.subarray(r[0], r[1]), r[0]);
+      wc.render_prepared(d.elapsedMs);
+    }
+    const gl = d.offscreen.getContext('webgl2');
+    const raw = new Uint8Array(d.width * d.height * 4);
+    gl.readPixels(0, 0, d.width, d.height, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+    self.postMessage({ raw }, [raw.buffer]);
+  } catch (err) {
+    self.postMessage({ error: String(err) });
+  }
+};`;
+}
+
+/** Draws a scene in a worker on an OffscreenCanvas (split DMX path) and returns its pixels. */
+async function renderWorker(name: string): Promise<Capture> {
+  const scene = SCENES.find(s => s.name === name);
+  if (!scene) throw new Error(`unknown scene ${name}`);
+  const b = buildScene(scene);
+  const el = document.createElement('canvas');
+  el.width = b.width;
+  el.height = b.height;
+  const offscreen = el.transferControlToOffscreen();
+  const url = URL.createObjectURL(new Blob([workerSource(location.origin + loadedBase)], { type: 'text/javascript' }));
+  const worker = new Worker(url, { type: 'module' });
+  try {
+    const reply = await new Promise<{ raw?: Uint8Array; error?: string }>((resolve) => {
+      worker.onmessage = e => resolve(e.data);
+      worker.onerror = e => resolve({ error: String(e.message) });
+      worker.postMessage({ ...b, offscreen }, [offscreen]);
+    });
+    if (!reply.raw) throw new Error(reply.error ?? 'worker capture failed');
+    // GL rows run bottom-up; flip to image order.
+    const out = new Uint8Array(reply.raw.length);
+    const stride = b.width * 4;
+    for (let y = 0; y < b.height; y++) out.set(reply.raw.subarray((b.height - 1 - y) * stride, (b.height - y) * stride), y * stride);
+    return { name, width: b.width, height: b.height, renderer: 'worker', rgbaBase64: toBase64(out) };
+  } finally {
+    worker.terminate();
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -238,6 +311,7 @@ async function bench(o: BenchOptions) {
 (window as unknown as { __harness: unknown }).__harness = {
   load,
   render,
+  renderWorker,
   bench,
   sceneNames: () => SCENES.map(s => s.name),
 };

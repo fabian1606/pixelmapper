@@ -100,6 +100,9 @@ pub struct WasmCanvas {
     /// Derived per-layout data (draw bounds, instances) of `fixtures`.
     #[wasm_bindgen(skip)]
     pub scene: crate::scene::Scene,
+    /// `scene` must be rebuilt before the next frame.
+    #[wasm_bindgen(skip)]
+    pub scene_stale: bool,
     /// Per-frame planning scratch.
     #[wasm_bindgen(skip)]
     pub planner: crate::frame::Planner,
@@ -137,6 +140,7 @@ impl WasmCanvas {
             remote_selection_colors: HashMap::new(),
             effect_roles: HashMap::new(),
             scene: crate::scene::Scene::default(),
+            scene_stale: false,
             planner: crate::frame::Planner::default(),
             prepared: None,
             records: HashMap::new(),
@@ -284,7 +288,9 @@ impl WasmCanvas {
         }
         self.spatial_index.rebuild(&self.fixtures, self.render_state.world_w, self.render_state.world_h);
         let occlusion_changed = self.update_occlusion();
-        if self.scene.update(&self.fixtures, &changed, self.render_state.world()) {
+        if self.scene_stale {
+            // Nothing built yet (no frame since the last rebuild): stays stale.
+        } else if self.scene.update(&self.fixtures, &changed, self.render_state.world()) {
             // Occlusion of other fixtures may have changed too (ring / body dimming).
             for &i in &occlusion_changed {
                 if !changed.contains(&i) { self.scene.rewrite(i, &self.fixtures[i], self.render_state.world()); }
@@ -353,10 +359,20 @@ impl WasmCanvas {
         self.rebuild_scene();
     }
 
-    /// Rebuilds the derived per-layout data (after fixtures or world changed).
+    /// Marks the derived per-layout data stale (after fixtures or world
+    /// changed). It is rebuilt on the next frame, so a canvas that never
+    /// draws (the main-thread hit-test mirror) never builds it.
     fn rebuild_scene(&mut self) {
-        self.scene = crate::scene::Scene::build(&self.fixtures, self.render_state.world());
+        self.scene = crate::scene::Scene::default();
+        self.scene_stale = true;
         self.prepared = None;
+    }
+
+    /// Builds the derived per-layout data if it is stale.
+    fn ensure_scene(&mut self) {
+        if !self.scene_stale { return; }
+        self.scene = crate::scene::Scene::build(&self.fixtures, self.render_state.world());
+        self.scene_stale = false;
     }
 
     /// Marks fixtures whose center lies on a nearer fixture's body (simple
@@ -557,6 +573,7 @@ impl WasmCanvas {
     /// Draws one frame with the given DMX buffer (copied in by wasm-bindgen).
     #[wasm_bindgen]
     pub fn draw(&mut self, dmx_buffer: &[u8], elapsed_ms: f64) {
+        self.ensure_scene();
         let plan = crate::render::prepare_frame(&mut self.planner, &mut self.scene, &self.fixtures, &self.render_state);
         self.render(plan, dmx_buffer, elapsed_ms);
     }
@@ -567,6 +584,7 @@ impl WasmCanvas {
     /// into `dmx_input()` and calls `render_prepared`.
     #[wasm_bindgen]
     pub fn prepare_frame(&mut self) -> Vec<u32> {
+        self.ensure_scene();
         let plan = crate::render::prepare_frame(&mut self.planner, &mut self.scene, &self.fixtures, &self.render_state);
         let (lo, hi) = crate::render::dmx_range(&self.scene, &plan);
         self.prepared = Some(plan);
