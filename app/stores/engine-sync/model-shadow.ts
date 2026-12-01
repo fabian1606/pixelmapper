@@ -27,7 +27,10 @@
  */
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Channel } from '~/utils/engine/core/channel';
-import { diffRecord, matchesRecord, recordLength, RECORD_SAME, writeRecord } from './chaser-records';
+import { diffRecord, matchesRecord as importedMatchesRecord, recordLength, RECORD_SAME, writeRecord } from './chaser-records';
+
+/** Bound once: the per-channel hot path calls it ~1M times per full scan. */
+const matchesRecord = importedMatchesRecord;
 
 /**
  * Bakes a global base value into a channel nobody programmed (not playing,

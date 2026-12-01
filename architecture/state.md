@@ -14,7 +14,21 @@ The single source of truth for the workspace. Owns:
 - **`selectedIds`** (`shallowRef<Set>`) — Currently selected fixture/group IDs
 - **`engine`** (`markRaw(EffectEngine)`) — The WASM wrapper, entirely outside Vue's tracking
 
-Also holds the binary packet cache (`layoutPacket`, `channelsPacket`, `effectsPacket`) and revision counters (`layoutRevision`, `channelsRevision`, `effectsRevision`). See [Engine & Render Loop](engine.md) for details.
+Also holds the engine sync (`engine-sync/`, below), the effects / modifiers packet cache and revision counters (`layoutRevision`, `channelsRevision`, `effectsRevision`). See [Engine & Render Loop](engine.md) for details.
+
+**Fixture index** (`engine-sync/fixture-index.ts`): `getFixtureById(id)` (first match, as `find`), `fixtureIndexOf(fixture)` (as `indexOf`), `fixturesByUniverse` / `usedUniverseSet` / `usedUniverses` (recomputed on list or patch changes, not on moves). The maps are rebuilt only when the flat list's *content* changes (`flatFixtures` is a new array on every tree trigger), so lookups inside loops and per-frame handlers are O(1). Code that runs against another list (replay contexts, snapshots) keeps the per-call helpers of `utils/engine/id-index.ts`.
+
+### Incremental engine sync (1M channels)
+
+`engine-sync/engine-sync.ts` (`EngineSync`) turns model edits into engine packets in proportion to the edit; the store keeps the old call sites and revision semantics:
+
+- **Hints.** `markChannelsDirty(fixtures?)`, `flushEngineOutput(fixtures?)` / `triggerCanvasSync(fixtures?)` take the fixtures the caller changed; history commands declare theirs with `touchedFixtures()` (`engine-sync/touched.ts`; tree-only commands return `[]`, unknown commands nothing). No hint = every fixture is compared. The fixture list itself (add / delete / reorder) is compared on every sync (common prefix / suffix, so an edit costs the changed middle).
+- **Shadow** (`model-shadow.ts`, `chaser-records.ts`): per fixture the former fingerprint fields (placement, start address, kind config, beam / channel list identity) and per channel its layout fields and its chaser as the f32 record the packet carries, in typed arrays. A diff classifies a fixture as *moved* (position delta 0x1C), *structural* (full layout 0x14 from cached per-fixture records, `buildLayoutBinCached`) and/or *chasers changed* (channels delta 0x1B with all channels of the changed fixtures). Full packets: first sync / after an engine reset, a patch conflict anywhere (shared DMX slots: which config wins depends on the order of the whole packet, so every change re-sends it as before), deltas outgrowing the last full packet.
+- **Model passes on changed fixtures only.** Global bases (former `watchEffect` over all channels), effect cycles (members when the member set or a member's timing changed; fixtures whose timing changed lose stray cycles) and step gradients (members that moved, were edited or changed with the list). `markChannelsDirty` syncs values only (no cycles / gradients, as before); what it found is re-examined by the next flush. Effect edits re-run cycles on the previous and new effect members plus fixtures changed since the last flush.
+- **Intensity:** the 0x18 map (slot → class of covering groups) is rebuilt on patch / group-membership changes while something is dimmed (else an empty map, which gives the same engine list); a fader tick sends only the class factors (0x1D).
+- **Overrides** are written into `overrideMap` in place (`triggerRef` + revision), not copied per fader tick.
+- **History stacks** (`use-history.ts`) are shallow refs: undo / redo no longer turn commands and every fixture they reference into reactive proxies.
+- **Verification:** `engine-sync-equivalence.test.ts` applies random edit sequences (moves, rotations, add / delete / repatch with conflicts, values, chaser timing, ranges, levels, blackout, effects with gradients, overrides, highlight, reorder, undo / redo, worker respawn) to a real store and asserts after every step that the incremental engine renders exactly the frames of a fresh engine fed full packets, and that the model is a fixed point of the former full pipeline. Benchmark: `PM_SCALE_BENCH=1 bunx vitest run app/stores/engine-store-scale.bench.test.ts`.
 
 ### Project persistence (local-first, ADR 0004)
 
@@ -43,7 +57,7 @@ The model is built for 1M channels: no per-channel Vue reactivity.
 2. **Plain model objects** — `sceneNodes` is a `shallowRef`; fixtures, channels and their `chaserConfig` are plain objects (no `reactive()`, no proxies). Adding/removing fixtures triggers the array (`triggerRef`); deep writes such as `channel.chaserConfig.stepValues[0] = v` notify nobody by themselves.
 
 3. **Coarse signals** — UI derived from the model reads one of these inside its `computed` / watcher / render:
-   - `engineStore.channelValuesTick` — channel values (chaser configs). Bumped synchronously by every `markChannelsDirty()`, `flushEngineOutput()` / `triggerCanvasSync()` and every history step. A writer of chaser values must call one of these (or go through a history command).
+   - `engineStore.channelValuesTick` — channel values (chaser configs). Bumped synchronously by every `markChannelsDirty()`, by `flushEngineOutput()` / `triggerCanvasSync()` without a hint or when a hinted fixture's values differ from the last sync (a drag that only moves fixtures leaves value readers alone), by every history step (sync watcher on `version`) and by a flush whose bases / cycles / gradients rewrote values. A writer of chaser values must call one of these (or go through a history command).
    - `history.version` — any executed / undone / redone command.
    - `layoutRevision` / `channelsRevision` and `modelTick` (`utils/extensions/model-tick.ts`, scope projections) — layout and other non-value model changes.
 

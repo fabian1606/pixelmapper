@@ -114,6 +114,22 @@ import { bumpModelTick } from '~/utils/extensions/model-tick';
 import { notify } from '~/composables/use-notifications';
 import { isBuiltinHash } from '~/utils/plugins/builtin-index';
 
+/** The group class, bound once (module transforms may turn each import read into a getter call). */
+const Group = FixtureGroup;
+
+/**
+ * Appends the fixtures of `nodes` (depth first, sidebar order) to `out`.
+ * Module-level (no closure per call): it runs on every tree trigger, i.e.
+ * every history step, over up to ~333k fixtures.
+ */
+function collectFlatFixtures(nodes: readonly SceneNode[], out: Fixture[]): void {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (node instanceof Group) collectFlatFixtures(node.children, out);
+    else out.push(node as Fixture);
+  }
+}
+
 export const useEngineStore = defineStore('engine', () => {
   const savedPresets = ref<Preset[]>([]);
   const selectedPresetId = ref<string | null>(null);
@@ -498,15 +514,10 @@ export const useEngineStore = defineStore('engine', () => {
     DIMMER: 0,
   });
 
+  /** Every fixture of the tree in sidebar order (a new array per tree trigger, as before). */
   const flatFixtures = computed(() => {
     const result: Fixture[] = [];
-    function traverse(nodes: SceneNode[]) {
-      for (const node of nodes) {
-        if (node instanceof FixtureGroup) traverse(node.children);
-        else result.push(node as Fixture);
-      }
-    }
-    traverse(sceneNodes.value);
+    collectFlatFixtures(sceneNodes.value, result);
     return result;
   });
 

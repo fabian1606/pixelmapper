@@ -310,11 +310,30 @@ export function buildLayoutBinCached(fixtures: readonly Fixture[], fragments: La
   dv.setFloat32(ENGINE_FRAME_HEADER, METERS_PER_WORLD_UNIT, true);
   dv.setUint32(ENGINE_FRAME_HEADER + 4, fixtures.length, true);
   let o = ENGINE_FRAME_HEADER + 8;
+  // Records that lie back to back in one buffer (one earlier build) are
+  // copied as one block; then every record's group index is patched.
+  let runStart = 0;
+  let run: Uint8Array | null = null;
+  let runEnd = 0;
+  const flush = () => {
+    if (run) out.set(new Uint8Array(run.buffer, run.byteOffset, runEnd - run.byteOffset), runStart);
+  };
   for (let i = 0; i < fixtures.length; i++) {
     const record = fragments.get(i)!;
-    out.set(record, o);
-    dv.setUint32(o, i, true);
+    if (run && record.buffer === run.buffer && record.byteOffset === runEnd) runEnd += record.length;
+    else {
+      flush();
+      run = record;
+      runStart = o;
+      runEnd = record.byteOffset + record.length;
+    }
     o += record.length;
+  }
+  flush();
+  o = ENGINE_FRAME_HEADER + 8;
+  for (let i = 0; i < fixtures.length; i++) {
+    dv.setUint32(o, i, true);
+    o += fragments.get(i)!.length;
   }
   return out;
 }

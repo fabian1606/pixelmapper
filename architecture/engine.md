@@ -406,21 +406,21 @@ v1.1 and v1.2 were additive; v1.3 grew both buffers from 16 to 20 slots (breakin
 
 The store builds binary packets when the model changes and dispatches only changed ones (revision counters):
 
-| Watcher | Rebuilds |
+| Input | Packets |
 |---------|----------|
-| fixtures (deep) | layout (0x14) + channels (0x15) |
-| effects | effects (0x17) via `buildEffectsBin(effects, flatFixtures)` → `engine.syncEffects(packet)` (framed packet; cached and replayed on respawn) |
-| global bases | channels |
-| `modifiers` (deep) | modifiers (0x16) + plugin table; ensures the referenced plugins are loaded into the worker |
-| master / group levels, layout | intensity map (0x18) on patch / membership changes, factors (0x1D) on level changes |
-| `overrideMap` (replaced on every write) | overrides (0x19, `utils/engine/overrides.ts`) |
-| `highlightedFixtureIds`, layout | highlight (0x1A, `buildHighlightSlots` → `encodeHighlight`) |
+| fixtures (explicit flush / `markChannelsDirty` with changed fixtures, see state.md *Incremental engine sync*) | full layout (0x14) on list / patch changes, layout delta (0x1C) on moves; channels delta (0x1B) of the changed fixtures, full channels (0x15) on start, reset, patch conflicts or grown deltas |
+| effects | effects (0x17) via `buildEffectsBin(effects, flatFixtures, groups, lookup)` → `engine.syncEffects(packet)`; also when the layout or an effect member's timing changed |
+| global bases | channels (bases baked into unprogrammed channels by the sync) |
+| `modifiers` | modifiers (0x16) + plugin table (rebuilt while any exist; an empty list once); ensures the referenced plugins are loaded |
+| master / group levels, patch | intensity map (0x18) on patch / membership changes while something is dimmed (else empty), factors (0x1D) on level changes |
+| `overrideMap` (written in place, revision) | overrides (0x19, `utils/engine/overrides.ts`) |
+| `highlightedFixtureIds`, patch | highlight (0x1A, `buildHighlightSlots` → `encodeHighlight`) |
 
 **Dispatch without rAF (ADR 0005 D8, P1).** A `flush: 'sync'` watcher on every packet input (the revision refs, levels, `overrideMap`, `highlightedFixtureIds`) schedules `dispatchChanged()` through `createMicrotaskCoalescer` (`utils/engine/dispatch-scheduling.ts`): all changes of one task go to the worker together in a microtask at the end of that same task, once per packet type, whatever wrote the ref (store action, watcher, live op, MIDI handler, timer). `subarray(5)` strips the 5-byte engine frame header (`u8 type; u32 length`, binary-protocol.md). Before P1 a `requestAnimationFrame` loop did this, which stopped in a hidden window and waited behind long tasks. `flushEngineOutput()` keeps its semantics — rebuild + immediate dispatch, leading + trailing throttle over one 16 ms window — but the trailing flush is a `setTimeout` (`createFlushThrottle`), and a call after the window has passed runs at once even when the timer is late; the old rAF-based throttle stalled every flush after the first one while the window was hidden. After `engine.reset()` (project load) `invalidateDispatched()` makes the next dispatch re-send every packet, including intensity, overrides and highlight.
 
 **Pure consumer.** `engine.onPreview` (latest frame → `outputBuffer`, `bufferRevision`, live hub, and the legacy connectors via `sendFrame` / `notifyEngineState`, skipping `outputRouter.running()`) runs on the main thread (`onmessage`, so a busy thread delays it) and never modifies the frame. Overrides and the highlight are applied in the engine (D1). Real-time output does not pass through here (sinks in the engine host). See *Previews and the legacy path*.
 
-**Long-task monitor (dev only).** `plugins/long-task-monitor.client.ts` → `utils/long-task-monitor.ts` logs main-thread tasks over 50 ms as `[perf] long task N ms (…)`, with the `trace()` measures (`utils/perf.ts`: packet builds, flushes) that overlap the task as a hint at the cause. It uses `PerformanceObserver` `longtask` where available (Chromium); WebKit / WKWebView has no `longtask`, so there a 20 ms `setTimeout` probe reports how late it fired (skipped while the document is hidden, where timers are throttled anyway). The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Results come back as previews (UI, live hub, legacy connectors), unchanged.
+**Long-task monitor (dev only).** `plugins/long-task-monitor.client.ts` → `utils/long-task-monitor.ts` logs main-thread tasks over 50 ms as `[perf] long task N ms (…)`, with the `trace()` measures (`utils/perf.ts`: packet builds, flushes) that overlap the task as a hint at the cause. It uses `PerformanceObserver` `longtask` where available (Chromium); WebKit / WKWebView has no `longtask`, so there a 20 ms `setTimeout` probe reports how late it fired (skipped while the document is hidden, where timers are throttled anyway). The layout / channels sync (`EngineSync`) sends full packets on its first run, so an empty project still gets a valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Results come back as previews (UI, live hub, legacy connectors), unchanged.
 
 ## Modifier instances (TS model)
 

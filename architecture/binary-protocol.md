@@ -56,7 +56,8 @@ In steady state nothing is sent.
 
 - *Replay cache* (`PacketReplay`, `app/utils/engine/packet-replay.ts`, used by `WorkerEngineHost`; the native `EngineCore`, `src-tauri/src/engine/core.rs`, has the same rule): full packets are kept per type in first-dispatch order; deltas are appended to an ordered log; a full packet of a base type drops that base's logged deltas; `reset` clears both. Replay = full packets in first-dispatch order, then the delta log in arrival order. This is correct because chaser configs are carried per DMX slot across layout syncs (a newer full layout replayed before older channel deltas gives the same state), and the store sends channel deltas for every fixture whose DMX assignment changes with a full layout.
 - *Coalescing:* a state command directly followed by one of the same kind is skipped (Tauri `CommandLane`, native runner `superseded_by`). Deltas are exempt (`isDeltaPacket` / `delta_base`); 0x18 and 0x1D are full replacements and still coalesce.
-- The delta log grows until the next full packet of its base; the sender decides when a full packet is cheaper.
+- The delta log grows until the next full packet of its base. The engine store sends a full packet instead of a delta once the deltas since the last full packet would outgrow it (layout), or outgrow max(last full channels packet, 64 KiB) (channels), so the log stays below about twice the full state.
+- *Sender rules* (`EngineSync`, state.md): a full layout (0x14) is sent with a channels delta for every fixture whose channels or DMX changed or that is new; a patch conflict (a DMX slot used by two channels) anywhere in the project makes every channel change a full 0x15, because which config wins a shared slot depends on the order of the whole packet.
 
 ## Payload Formats
 

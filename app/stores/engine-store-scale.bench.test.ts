@@ -103,14 +103,27 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
         return `engine apply ${a.toFixed(1)} ms + frame ${(performance.now() - t2).toFixed(1)} ms`;
       };
 
-      /** Measures `op` until quiescent; logs time, packets and engine apply. */
-      const measure = async (name: string, op: () => void | Promise<void>) => {
-        await sleep(20);
-        dispatched.length = 0;
-        const t = performance.now();
-        await op();
-        await quiesce();
-        const ms = performance.now() - t;
+      /**
+       * Measures `op(k)` `repeat` times until quiescent; logs the median and
+       * the max main-thread time, and packets / engine apply / traced
+       * stages of the last run.
+       */
+      const measure = async (name: string, op: (k: number) => void | Promise<void>, repeat = 1) => {
+        const times: number[] = [];
+        for (let k = 0; k < repeat; k++) {
+          await sleep(20);
+          dispatched.length = 0;
+          performance.clearMeasures();
+          performance.clearMarks();
+          const t = performance.now();
+          await op(k);
+          await quiesce();
+          times.push(performance.now() - t);
+          if (k < repeat - 1) applyEngine();
+        }
+        const sorted = [...times].sort((a, b) => a - b);
+        const median = sorted[Math.floor(sorted.length / 2)]!;
+        const ms = repeat > 1 ? `${median.toFixed(1)} (max ${sorted.at(-1)!.toFixed(1)}, n=${repeat})` : median.toFixed(1);
         const packets = summary(dispatched);
         // Traced stages (utils/perf `trace`) of this op, summed by name.
         const stages = new Map<string, number>();
@@ -118,7 +131,7 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
         performance.clearMeasures();
         performance.clearMarks();
         const top = [...stages].filter(([, d]) => d >= 1).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, d]) => `${n} ${d.toFixed(0)}`).join(', ');
-        rows.push(`| ${name} | ${ms.toFixed(1)} | ${packets} | ${applyEngine()} | ${top} |`);
+        rows.push(`| ${name} | ${ms} | ${packets} | ${applyEngine()} | ${top} |`);
       };
 
       const { useEngineStore } = await import('~/stores/engine-store');
@@ -167,40 +180,62 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
         return new SetChannelValuesCommand(map, 'Color');
       };
 
-      const one1 = colorCommand(1, 17);
-      await measure('colour 1 pixel (command)', () => history.execute(one1));
-      const tenK = colorCommand(10_000, 33);
-      await measure('colour 10k pixels (command)', () => history.execute(tenK));
+      if (process.env.PM_SCALE_PROFILE) {
+        // Profiling run: many single-pixel commands only.
+        const cmds = Array.from({ length: 40 }, (_, k) => colorCommand(1, k));
+        const inspector = await import('node:inspector');
+        const session = new inspector.Session();
+        session.connect();
+        const post = (m: string, p?: object) => new Promise<unknown>((res, rej) => session.post(m, p ?? {}, (e, r) => (e ? rej(e) : res(r))));
+        await post('Profiler.enable');
+        await post('Profiler.start');
+        await measure('colour 1 pixel (command, profile)', k => history.execute(cmds[k]!), 40);
+        const { profile } = await post('Profiler.stop') as { profile: object };
+        const { writeFileSync } = await import('node:fs');
+        writeFileSync(process.env.PM_SCALE_PROFILE!, JSON.stringify(profile));
+        console.log(rows.join('\n'));
+        return;
+      }
+      const ones = Array.from({ length: 5 }, (_, k) => colorCommand(1, 17 + k));
+      await measure('colour 1 pixel (command)', k => history.execute(ones[k]!), 5);
+      const tens = Array.from({ length: 3 }, (_, k) => colorCommand(10_000, 33 + k));
+      await measure('colour 10k pixels (command)', k => history.execute(tens[k]!), 3);
+      await measure('undo / redo (colour 10k)', k => (k % 2 === 0 ? history.undo() : history.redo()), 4);
       const wheelTargets = pixelsOf(10_000);
-      await measure('colour-wheel tick, 10k selected', () => {
-        for (const r of wheelTargets) r.fixture.channels[r.channelIndex]!.chaserConfig.stepValues[0] = 99;
-        store.markChannelsDirty(wheelTargets.map(r => r.fixture));
-      });
-      await measure('undo (colour 10k)', () => history.undo());
+      const wheelFixtures = [...new Set(wheelTargets.map(r => r.fixture))];
+      await measure('colour-wheel tick, 10k pixels selected', (k) => {
+        for (const r of wheelTargets) r.fixture.channels[r.channelIndex]!.chaserConfig.stepValues[0] = 90 + k;
+        store.markChannelsDirty(wheelFixtures);
+      }, 7);
 
       const one = fixtures[5]!;
       await measure('move 1 fixture (drag frame)', () => {
         one.fixturePosition.x += 0.001;
         store.triggerCanvasSync([one]);
-      });
+      }, 9);
       const many = fixtures.slice(0, 10_000);
       await measure(`move ${many.length} fixtures (drag frame)`, () => {
         for (const f of many) f.fixturePosition.x += 0.001;
         store.triggerCanvasSync(many);
-      });
-      await measure('move command 1 fixture', () => history.execute(new MoveFixtureCommand([one], [{ id: one.id, x: one.fixturePosition.x, y: one.fixturePosition.y }], [{ id: one.id, x: 0.3, y: 0.3 }])));
-      await measure('master fader tick', () => store.setMasterLevel(0.5));
-      await measure('master fader tick 2', () => store.setMasterLevel(0.4));
+      }, 5);
+      await measure('move command 1 fixture', k => history.execute(new MoveFixtureCommand([one], [{ id: one.id, x: one.fixturePosition.x, y: one.fixturePosition.y }], [{ id: one.id, x: 0.3 + k * 0.01, y: 0.3 }])), 5);
+      await measure('master fader: first tick below full (map build)', () => store.setMasterLevel(0.5));
+      await measure('master fader tick', k => store.setMasterLevel(0.4 - k * 0.01), 9);
       const groupIds = many.map(f => f.id);
-      await measure('group fader tick (10k-fixture group)', () => store.setGroupLevel('group:g', groupIds, 0.6));
-      await measure('group fader tick 2', () => store.setGroupLevel('group:g', groupIds, 0.5));
-      const extra = buildScaleProject(shape, 3)[0]!;
-      extra.id = 'extra';
-      extra.startAddress = 1_100_000;
-      await measure('add 1 fixture (command)', () => history.execute(new AddFixturesCommand(store.sceneNodes, [extra])));
-      await measure('undo (delete it again)', () => history.undo());
-      await measure('redo (add it again)', () => history.redo());
-      await measure('generic flush (unknown change)', () => { triggerRef(store.sceneNodes as never); store.flushEngineOutput(); });
+      await measure('group fader (10k fixtures): first tick (map build)', () => store.setGroupLevel('group:g', groupIds, 0.6));
+      await measure('group fader tick', k => store.setGroupLevel('group:g', groupIds, 0.5 - k * 0.01), 9);
+      const extras = Array.from({ length: 3 }, (_, k) => {
+        const f = buildScaleProject(shape, 3)[0]!;
+        f.id = `extra-${k}`;
+        f.startAddress = 1_100_000 + k * 600;
+        return f;
+      });
+      await measure('add 1 fixture (command, dimming active)', k => history.execute(new AddFixturesCommand(store.sceneNodes, [extras[k]!])), 3);
+      await measure('undo add (dimming active)', () => history.undo(), 3);
+      store.setMasterLevel(1);
+      store.setGroupLevel('group:g', groupIds, 1);
+      await measure('redo add (nothing dimmed)', () => history.redo(), 3);
+      await measure('generic flush (unknown change)', () => { triggerRef(store.sceneNodes as never); store.flushEngineOutput(); }, 3);
 
       const report = `\n### ${shape}, ${CHANNELS} channels, ${fixtures.length} fixtures\n\n| op | main thread ms | packets | engine | traced stages (ms) |\n|---|---|---|---|---|\n${rows.join('\n')}\n`;
       console.log(report);
