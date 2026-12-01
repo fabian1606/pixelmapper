@@ -20,7 +20,7 @@ import {
 import {
   buildGridItems,
   nearestScrollTop,
-  visibleRowRange,
+  renderedRowRange,
   type RowGeometry,
 } from './address-grid-window';
 
@@ -101,10 +101,10 @@ const pointerDownPos = ref<{ x: number; y: number } | null>(null);
 const didDrag = ref(false);
 
 // ─── Window ───────────────────────────────────────────────────────────────────
-/** Row indices in the DOM: viewport ± one viewport height, plus the dragged universe. */
+/** Row indices in the DOM: all rows of a small grid, else viewport ± one viewport height, plus the dragged universe. */
 const renderedIndices = computed<number[]>((prev) => {
   const count = usedUniverses.value.length;
-  const [first, last] = visibleRowRange(count, geometry.value, scrollTop.value, viewportHeight.value, viewportHeight.value);
+  const [first, last] = renderedRowRange(count, geometry.value, scrollTop.value, viewportHeight.value, viewportHeight.value);
   const next: number[] = [];
   for (let i = first; i <= last; i++) next.push(i);
   // Keep the strip of a running drag mounted (it holds the pointer capture).

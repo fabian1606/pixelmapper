@@ -1,7 +1,7 @@
 // @vitest-environment node
 /** Address grid windowing math: visible range, spacer items, 'nearest' scrolling. */
 import { describe, expect, it } from 'vitest';
-import { buildGridItems, nearestScrollTop, spacerHeight, visibleRowRange, type RowGeometry } from './address-grid-window';
+import { buildGridItems, FULL_RENDER_MAX_ROWS, nearestScrollTop, renderedRowRange, spacerHeight, visibleRowRange, type RowGeometry } from './address-grid-window';
 
 const G: RowGeometry = { padTop: 8, rowHeight: 576, gap: 8 };
 const STRIDE = G.rowHeight + G.gap;
@@ -87,5 +87,22 @@ describe('nearestScrollTop', () => {
     expect(nearestScrollTop(3, tall, 8 + 3 * 2008 + 100, vh)).toBeNull();
     // Taller, above (bottom inside the viewport) → align bottom.
     expect(nearestScrollTop(0, tall, 1500, vh)).toBe(8 + 2000 - vh);
+  });
+});
+
+describe('renderedRowRange', () => {
+  const geometry = { padTop: 8, rowHeight: 450, gap: 8 };
+
+  it('renders every row of a small grid (the universe dropdown follows them as before windowing)', () => {
+    // 40 universes, scrolled anywhere: all rows stay mounted and observed.
+    for (const top of [0, 5000, 17_000]) expect(renderedRowRange(40, geometry, top, 530, 530)).toEqual([0, 39]);
+    expect(renderedRowRange(FULL_RENDER_MAX_ROWS, geometry, 9000, 530, 530)).toEqual([0, FULL_RENDER_MAX_ROWS - 1]);
+    expect(renderedRowRange(0, geometry, 0, 530, 530)).toEqual([0, -1]);
+  });
+
+  it('windows larger grids', () => {
+    const count = FULL_RENDER_MAX_ROWS + 1;
+    expect(renderedRowRange(count, geometry, 9000, 530, 530)).toEqual(visibleRowRange(count, geometry, 9000, 530, 530));
+    expect(renderedRowRange(1961, geometry, 0, 530, 530)[1]).toBeLessThan(5);
   });
 });

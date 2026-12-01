@@ -45,6 +45,32 @@ export function visibleRowRange(
 }
 
 /**
+ * Up to this many universes every row is rendered (no window), as before
+ * windowing. The universe inspector's dropdown follows the rows an
+ * IntersectionObserver reports during a smooth scroll; mounting rows while
+ * the scroll runs makes its frames slower and its reports later, so the
+ * dropdown landed on another universe than with all rows in the DOM. Small
+ * grids (≤ 32k cells) keep the exact former behaviour; larger ones need the
+ * window.
+ */
+export const FULL_RENDER_MAX_ROWS = 64;
+
+/**
+ * Rendered row range: every row up to `FULL_RENDER_MAX_ROWS`, else the rows
+ * intersecting the viewport ± `overscan` (`visibleRowRange`).
+ */
+export function renderedRowRange(
+  count: number,
+  geometry: RowGeometry,
+  scrollTop: number,
+  viewportHeight: number,
+  overscan: number,
+): [number, number] {
+  if (count <= FULL_RENDER_MAX_ROWS) return [0, count - 1];
+  return visibleRowRange(count, geometry, scrollTop, viewportHeight, overscan);
+}
+
+/**
  * Height of a spacer replacing `rows` consecutive rows: the rows plus the gaps
  * between them (the flex gap before/after the spacer is still applied by the
  * layout itself).
