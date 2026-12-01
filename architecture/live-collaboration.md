@@ -42,6 +42,8 @@ Flow:
 
 Realtime is the fast path; **pulls are authoritative** (`pull-changes`, on open, on reconnect, after a realtime (re)subscribe and every 60 s). Rows that arrive during a running sync cycle are deferred until it finished. Offline editing, rebase and conflict handling: [offline/wp-sync.md](offline/wp-sync.md).
 
+**State snapshots at scale.** Base, working, safety and rebase states are immutable `SnapshotDoc`s (see [state.md › Snapshot documents](state.md#snapshot-documents-save-path-at-1m-channels-utilssyncsnapshot-doc)): unchanged fixtures share their fragments between the live capture and every stored state. A rebase captures after each replay at the cost of the replayed change, applies a state by keeping live fixtures whose fragment is unchanged, and hands adapters read-only `ProjectSnapshot` views whose scene is parsed once per fragment per rebase (`sync-rebase-equivalence.test.ts` compares it with the former JSON-copy rebase on random change sequences). What peers exchange (change rows, live ops) and what the server stores (full snapshot JSON, up to the 40 MiB client limit) are unchanged.
+
 ## Tier 2 — LiveOp Bus
 
 The live bus is a Pinia store (`app/stores/live-bus-store.ts`). It owns the channel reference, an op registry, per-tab session ID, batching state, and the echo-guard flag.

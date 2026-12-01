@@ -1990,6 +1990,8 @@ export const useEngineStore = defineStore('engine', () => {
     captureProjectDoc: buildSnapshot,
     /** Rebuilds stale fragments until `deadline` (see `LiveDoc.prewarm`). */
     prewarmProjectDoc: (deadline: number) => liveDoc.prewarm(deadline),
+    /** The sync layer's live-state port (tests, benchmarks). */
+    getStatePort,
     getReplayContext,
     commitPendingPersistence,
     saveSnapshotNow,

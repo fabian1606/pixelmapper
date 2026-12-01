@@ -155,7 +155,7 @@ export class FragmentCache {
     if (n === 0) return 0;
     let hits = 0;
     for (let k = 0; k < n; k++) {
-      if (k > 0 && (k & 15) === 0 && performance.now() >= deadline) break;
+      if (k > 0 && performance.now() >= deadline) break;
       if (this.scrubAt >= n) this.scrubAt = 0;
       const f = toRaw(fixtures[this.scrubAt++]!);
       const entry = this.entries.get(f);
