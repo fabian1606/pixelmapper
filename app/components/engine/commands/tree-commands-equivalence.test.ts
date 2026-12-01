@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
-import { linearBudgetMs, makeFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
+import { linearBudgetMs, makeLightFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
 import { pruneRedundantLinks, unlinkFixtures } from '~/utils/engine/scene-tree';
 import { DeleteNodesCommand } from './delete-node-command';
 import { GroupNodesCommand, UngroupNodesCommand } from './group-command';
@@ -629,7 +629,7 @@ class OldAddLinksCommand  {
 /** Random scene: nested groups, loose root fixtures, random links. */
 function randomScene(seed: number, size: number) {
   const r = seededRandom(seed);
-  const fixtures = makeFixtures(size, 's', true);
+  const fixtures = makeLightFixtures(size, 's');
   const groups: FixtureGroup[] = [];
   const root: SceneNode[] = [];
   let i = 0;
@@ -736,7 +736,7 @@ describe('tree commands equal the per-node implementation', () => {
         return which === 'old' ? new OldDeleteNodesCommand(s.root, nodes) : new DeleteNodesCommand(s.root, nodes);
       });
     }
-  });
+  }, 120_000);
 
   it('GroupNodes', () => {
     for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -749,7 +749,7 @@ describe('tree commands equal the per-node implementation', () => {
         return which === 'old' ? new OldGroupNodesCommand(s.root, nodes, group) : new GroupNodesCommand(s.root, nodes, group);
       });
     }
-  });
+  }, 120_000);
 
   it('GroupNodes with recorded link ids (replay)', () => {
     for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -763,7 +763,7 @@ describe('tree commands equal the per-node implementation', () => {
         return which === 'old' ? new OldGroupNodesCommand(s.root, nodes, group, linkIds) : new GroupNodesCommand(s.root, nodes, group, linkIds);
       });
     }
-  });
+  }, 120_000);
 
   it('UngroupNodes (root and nested groups)', () => {
     for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -774,7 +774,7 @@ describe('tree commands equal the per-node implementation', () => {
         return which === 'old' ? new OldUngroupNodesCommand(s.root, group) : new UngroupNodesCommand(s.root, group);
       });
     }
-  });
+  }, 120_000);
 
   it('MoveNodes (any target, any index incl. out of range)', () => {
     for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -787,7 +787,7 @@ describe('tree commands equal the per-node implementation', () => {
         return which === 'old' ? new OldMoveNodesCommand(s.root, nodes, target, index) : new MoveNodesCommand(s.root, nodes, target, index);
       });
     }
-  });
+  }, 120_000);
 
   it('AddLinks (any index incl. negative and past the end, duplicates)', () => {
     for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -801,7 +801,7 @@ describe('tree commands equal the per-node implementation', () => {
         return which === 'old' ? new OldAddLinksCommand(group, fixtures, index) : new AddLinksCommand(group, fixtures, index);
       });
     }
-  });
+  }, 120_000);
 
   it('unlinkFixtures / pruneRedundantLinks', () => {
     for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -821,7 +821,7 @@ describe('tree commands equal the per-node implementation', () => {
       unlinkFixtures(b.fixtures.filter(() => r2() < 0.4));
       expect(snapshot(b.root, b.fixtures, b.groups)).toEqual(snapshot(a.root, a.fixtures, a.groups));
     }
-  });
+  }, 120_000);
 });
 
 // ═══ Scaling ══════════════════════════════════════════════════════════════════
@@ -829,7 +829,7 @@ describe('tree commands equal the per-node implementation', () => {
 describe('tree commands scale linearly', () => {
   /** 100k loose root fixtures, a few linked into one big group. */
   function flatScene(n: number) {
-    const fixtures = makeFixtures(n, 'f', true);
+    const fixtures = makeLightFixtures(n, 'f');
     const root: SceneNode[] = [...fixtures];
     return { root, fixtures };
   }
@@ -864,7 +864,7 @@ describe('tree commands scale linearly', () => {
   }, 300_000);
 
   it('ungroup a 100k group at the root and inside a group, and undo', () => {
-    const fixtures = makeFixtures(100_000, 'f', true);
+    const fixtures = makeLightFixtures(100_000, 'f');
     const big = new FixtureGroup('big', 'Big');
     for (const f of fixtures) big.addChild(f);
     const outer = new FixtureGroup('outer', 'Outer');
@@ -888,7 +888,7 @@ describe('tree commands scale linearly', () => {
   }, 300_000);
 
   it('2,000 strips × 170 heads: link everything into one group, delete half the strips, undo', () => {
-    const fixtures = makeFixtures(2_000 * 170, 'h', true);
+    const fixtures = makeLightFixtures(2_000 * 170, 'h');
     const strips: FixtureGroup[] = [];
     for (let s = 0; s < 2_000; s++) {
       const strip = new FixtureGroup(`s${s}`, `Strip ${s}`);

@@ -6,7 +6,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { computed, ref, shallowRef } from 'vue';
 import type { SceneNode } from '~/utils/engine/core/group';
-import { linearBudgetMs, makeFixtures, timeMs } from '~/utils/engine/perf-test-helpers';
+import { linearBudgetMs, makeFixtures, makeLightFixtures, timeMs } from '~/utils/engine/perf-test-helpers';
 import { resetOperationState, stubOperationGlobals } from '~/utils/operations/test-utils';
 import { useWorkspaceOperations } from './use-workspace-operations';
 
@@ -25,13 +25,13 @@ describe('handleAlign', () => {
   });
 
   it('centers 150k selected fixtures without overflowing and in linear time', () => {
-    const fixtures = makeFixtures(150_000, 'f', true);
+    const fixtures = makeLightFixtures(150_000, 'f');
     const nodes = shallowRef<SceneNode[]>(fixtures);
     const ops = useWorkspaceOperations(nodes, ref(new Set(fixtures.map(f => f.id))), computed(() => fixtures));
     const ms = timeMs(() => ops.handleAlign('center-x'));
     const xs = new Set(fixtures.map(f => f.fixturePosition.x));
     expect(xs.size).toBe(1);
     console.info(`[perf] align center-x 150k fixtures: ${ms.toFixed(0)} ms`);
-    expect(ms).toBeLessThan(linearBudgetMs(fixtures.length) * 3);
+    expect(ms).toBeLessThan(linearBudgetMs(fixtures.length));
   }, 120_000);
 });

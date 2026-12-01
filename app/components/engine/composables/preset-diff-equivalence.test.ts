@@ -506,7 +506,7 @@ describe('extractCategories scaling', () => {
     expect(rows).toBe(1);
     // Snapshots + fingerprints per fixture: a few reference passes; the old
     // per-row id scan is O(fixtures²) and far beyond this.
-    expect(ms).toBeLessThan(linearBudgetMs(fixtures.length) * 5);
+    expect(ms).toBeLessThan(linearBudgetMs(fixtures.length));
     expect(hasMs).toBeLessThan(linearBudgetMs(fixtures.length));
     // Right after saving / recalling: no difference, the check reads everything.
     const preset: Preset = { id: 'p', name: 'P', createdAt: '', categories: extractCategories(fixtures, [], null, root) };
@@ -532,6 +532,7 @@ describe('extractCategories scaling', () => {
     const oldMs = timeMs(() => oldExtractCategories(sample, [], preset, root));
     console.info(`[perf] preset diff, ${rows} rows × 1 fixture, 400 groups: new ${ms.toFixed(0)} ms, hasCategoryChanges ${hasMs.toFixed(1)} ms; old on 1k fixtures ${oldMs.toFixed(0)} ms`);
     expect(rows).toBe(20_000);
-    expect(ms).toBeLessThan(linearBudgetMs(fixtures.length) * 10);
+    // Budget of a 100k pass: the old label walk is ~rows × members here.
+    expect(ms).toBeLessThan(linearBudgetMs(100_000));
   }, 180_000);
 });

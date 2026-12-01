@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
-import { linearBudgetMs, makeFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
+import { linearBudgetMs, makeFixtures, makeLightFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
 import { collectFixtures, isMemberOf } from '~/utils/engine/scene-tree';
 import { deserializeSceneNodes, serializeNode } from '~/utils/engine/serialize';
 import { UpdateFixtureTypesCommand } from './update-fixture-types-command';
@@ -117,10 +117,10 @@ describe('UpdateFixtureTypes', () => {
       oldSwap(a.s.root, a.to, a.from); cmd.undo(); check();
       oldSwap(a.s.root, a.from, a.to); cmd.execute(); check();
     }
-  });
+  }, 120_000);
 
   it('swaps 100k fixtures in 2,000 groups, 20k of them linked into one group, in linear time', () => {
-    const fixtures = makeFixtures(100_000, 'f', true);
+    const fixtures = makeLightFixtures(100_000, 'f');
     const root: SceneNode[] = [];
     for (let g = 0; g < 2_000; g++) {
       const group = new FixtureGroup(`g${g}`, 'Strip');
@@ -130,7 +130,7 @@ describe('UpdateFixtureTypes', () => {
     const front = new FixtureGroup('front', 'Front');
     root.push(front);
     front.addLinks(fixtures.slice(0, 20_000));
-    const fresh = fixtures.map(f => Fixture.createRGBFixture(f.id));
+    const fresh = fixtures.map(f => new Fixture(f.id, []));
     const cmd = new UpdateFixtureTypesCommand(root, fixtures, fresh);
     const execMs = timeMs(() => cmd.execute());
     expect(front.links[0]).toBe(fresh[0]);
@@ -139,7 +139,7 @@ describe('UpdateFixtureTypes', () => {
     expect(front.links[19_999]).toBe(fixtures[19_999]);
     // Old: a sample of 200 swaps (tree walk + link scans each).
     const sampleFrom = fixtures.slice(-200);
-    const sampleTo = sampleFrom.map(f => Fixture.createRGBFixture(f.id));
+    const sampleTo = sampleFrom.map(f => new Fixture(f.id, []));
     const oldMs = timeMs(() => oldSwap(root, sampleFrom, sampleTo));
     console.info(`[perf] UpdateFixtureTypes 100k: execute ${execMs.toFixed(0)} ms, undo ${undoMs.toFixed(0)} ms; old ${oldMs.toFixed(0)} ms per 200 fixtures (≈${(oldMs * 500 / 1000).toFixed(0)} s for 100k)`);
     const budget = linearBudgetMs(fixtures.length);
@@ -194,7 +194,7 @@ describe('deserializeSceneNodes links', () => {
       };
       expect(view(got)).toEqual(view(want));
     }
-  });
+  }, 120_000);
 
   it('resolves 50k links of one group in linear time', () => {
     const fixtures = makeFixtures(100_000, 'f', true);

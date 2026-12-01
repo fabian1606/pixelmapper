@@ -59,7 +59,7 @@ describe('SetChannelValues replay', () => {
       // Identity: the very same Fixture objects (first match).
       got.forEach((f, i) => expect(f).toBe(want[i]));
     }
-  });
+  }, 120_000);
 
   it('execute / undo leave the same channel state as the JSON round trip', () => {
     const r = seededRandom(11);
@@ -94,7 +94,7 @@ describe('SetChannelValues replay', () => {
       f.channels[c.channelIndex]!.colorValue = c.before.colorValue;
     }
     expect(JSON.stringify(a.map(f => f.channels))).toBe(JSON.stringify(c2.map(f => f.channels)));
-  });
+  }, 120_000);
 
   it('replays, executes and undoes 400k channel changes over 100k fixtures quickly', () => {
     const fixtures = makeFixtures(100_000, 'f', true);

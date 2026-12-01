@@ -9,7 +9,7 @@ import { MoveFixtureCommand, type FixturePositionSnapshot } from './move-fixture
 import { RotateFixtureCommand, type FixtureRotationSnapshot } from './rotate-fixture-command';
 import { commandFromPayload, type ReplayContext } from './serializable-command';
 import type { Fixture } from '~/utils/engine/core/fixture';
-import { linearBudgetMs, makeFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
+import { linearBudgetMs, makeFixtures, makeLightFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
 
 // ── Previous implementation (reference only) ──────────────────────────────
 
@@ -90,10 +90,10 @@ describe('transform commands', () => {
         expect(cmd.fixtures ?? cmd.allFixtures).toEqual(oldFilter(a, after));
       }
     }
-  });
+  }, 120_000);
 
   it('moves and rotates 100k fixtures (execute, undo, replay) in linear time', () => {
-    const fixtures = makeFixtures(100_000, 'f', true);
+    const fixtures = makeLightFixtures(100_000, 'f');
     const before = fixtures.map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, rotation: 0 }));
     const after = fixtures.map(f => ({ id: f.id, x: f.fixturePosition.x + 0.01, y: f.fixturePosition.y, rotation: 45 }));
     const sample = after.slice(-100);

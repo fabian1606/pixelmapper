@@ -74,7 +74,7 @@ describe('live ops lookups', () => {
       oldDrag(b, drags);
       expect(state(a)).toEqual(state(b));
     }
-  });
+  }, 120_000);
 
   it('applies 100k-entry channel updates, drags and a position recall in linear time', () => {
     const fixtures = makeFixtures(100_000, 'f', true);

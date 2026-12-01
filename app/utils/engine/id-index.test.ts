@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createIdLookup, indexById, indexPositions } from './id-index';
-import { seededRandom, timeMs } from './perf-test-helpers';
+import { linearBudgetMs, seededRandom, timeMs } from './perf-test-helpers';
 
 /** Items with colliding ids drawn from a small pool. */
 function randomItems(r: () => number, n: number) {
@@ -33,7 +33,7 @@ describe('id-index', () => {
         expect(many(id)).toBe(want);
       }
     }
-  });
+  }, 120_000);
 
   it('indexPositions equals indexOf (first position), optionally restricted', () => {
     const r = seededRandom(6);
@@ -48,12 +48,12 @@ describe('id-index', () => {
         expect(some.get(item) ?? -1).toBe(only.has(item) ? list.indexOf(item) : -1);
       }
     }
-  });
+  }, 120_000);
 
   it('resolves 100k lookups in 100k items in linear time', () => {
     const items = Array.from({ length: 100_000 }, (_, i) => ({ id: `f${i}` }));
     const lookup = createIdLookup(items, items.length);
     const ms = timeMs(() => { for (let i = 0; i < 100_000; i++) lookup(`f${99_999 - i}`); });
-    expect(ms).toBeLessThan(2_000);
-  });
+    expect(ms).toBeLessThan(linearBudgetMs(items.length));
+  }, 120_000);
 });

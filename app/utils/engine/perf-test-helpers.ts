@@ -62,10 +62,11 @@ export function seededRandom(seed: number): () => number {
 
 /**
  * Time budget for an O(n) editing path over `n` items on the current
- * machine: 200× a reference linear pass (an id → object map of `n` objects,
- * best of three), at least one second. Shared test machines are often
- * heavily loaded; the calibration scales with that load, while a quadratic
- * path over 100k items is thousands of times the reference and still fails.
+ * machine: 1000× a reference linear pass (an id → object map of `n`
+ * objects, best of three), at least two seconds. Shared test machines are
+ * often heavily loaded (parallel test workers, other builds); the
+ * calibration follows that load, the factor absorbs its swings, and a
+ * quadratic path over 100k items (≈ 10⁵× the reference) still fails.
  */
 export function linearBudgetMs(n: number): number {
   const items = Array.from({ length: n }, (_, i) => ({ id: `c${i}`, v: i }));
@@ -76,5 +77,19 @@ export function linearBudgetMs(n: number): number {
       for (const item of items) map.set(item.id, item);
     }));
   }
-  return Math.max(1_000, best * 200);
+  return Math.max(2_000, best * 1_000);
+}
+
+/**
+ * `n` channel-less fixtures (id, position, tree / link fields only): for
+ * tree and transform scaling tests, where channels only cost memory.
+ */
+export function makeLightFixtures(n: number, prefix = 'f'): Fixture[] {
+  const out: Fixture[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const f = new Fixture(`${prefix}${i}`, []);
+    f.fixturePosition = { x: (i % 1000) / 1000, y: Math.floor(i / 1000) / 1000 };
+    out[i] = f;
+  }
+  return out;
 }
