@@ -18,7 +18,8 @@ import { provideScope } from '~/composables/extensions/provide-scope';
 import { fixtureView } from '~/utils/extensions/scope-views';
 import { useEngineStore } from '~/stores/engine-store';
 import { applyRotationDelta, collectRotationTargets, type RotationTarget } from '~/utils/engine/group-rotation';
-import { createIdLookup, indexById } from '~/utils/engine/id-index';
+import { indexById } from '~/utils/engine/id-index';
+import { createLiveIdLookup } from '~/utils/engine/live-fixture-lookup';
 import { storeToRefs } from 'pinia';
 
 const props = defineProps<{
@@ -138,8 +139,8 @@ function handleLiveChange(axis: PositionAxis, value: number) {
       if (w < 0) w += 360;
       return w;
     };
-    // One id lookup per scrub frame (was a fixture scan per snapshot).
-    const byId = createIdLookup(props.allFixtures, dragRotationSnapshotsBefore.length);
+    // The store's fixture index when `allFixtures` is the live list (was a fixture scan per snapshot).
+    const byId = createLiveIdLookup(props.allFixtures, engineStore, dragRotationSnapshotsBefore.length);
     // Rotated fixtures: the store syncs only these (sync hint).
     const rotated: Fixture[] = [];
     for (const snap of dragRotationSnapshotsBefore) {
@@ -174,7 +175,8 @@ function handleLiveChange(axis: PositionAxis, value: number) {
   const delta = value - origin;
 
   // Infinite canvas — no clamping on x/y. Height stays at or above the floor.
-  const byId = createIdLookup(props.allFixtures, dragSnapshotsBefore.length);
+  // The store's fixture index when `allFixtures` is the live list.
+  const byId = createLiveIdLookup(props.allFixtures, engineStore, dragSnapshotsBefore.length);
   // Moved fixtures: the store syncs only these (sync hint).
   const moved: Fixture[] = [];
   for (const snap of dragSnapshotsBefore) {

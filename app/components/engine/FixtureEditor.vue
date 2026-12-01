@@ -14,6 +14,7 @@ import { useSwapHandles } from './composables/use-swap-handles';
 import { useCanvasSceneDrop } from './composables/use-canvas-scene-drop';
 import { useHistory } from './composables/use-history';
 import { useEngineStore } from '~/stores/engine-store';
+import { createFixtureListLookup } from '~/utils/engine/live-fixture-lookup';
 import { MoveFixtureCommand } from './commands/move-fixture-command';
 import { RotateFixtureCommand } from './commands/rotate-fixture-command';
 import { SetFixtureKindConfigCommand } from './commands/set-fixture-kind-config-command';
@@ -99,6 +100,8 @@ const { editorWidth, editorHeight } = useEditorViewport(
 const { camera, viewportToWorld, worldToViewport, onWheel, centerOn, fitAll } = useCamera();
 const history = useHistory();
 const engineStore = useEngineStore();
+/** Id lookups over `props.fixtures` (the store's fixture index for the live list; scans otherwise). */
+const fixtureLookup = createFixtureListLookup(() => props.fixtures, engineStore);
 
 // Effect editor gating (rule 13): in the Motion / Texture tab — and in the
 // Steps tab while the Gradient tool is armed — the effect overlay owns the
@@ -121,7 +124,7 @@ const effectMembership = useEffectMembership();
  * (the panel stays open on it), empty canvas clears it (the panel closes).
  */
 function onOverlayFixtureClick(id: string | number | null, additive: boolean) {
-  const fixture = id === null ? null : props.fixtures.find(f => String(f.id) === String(id)) ?? null;
+  const fixture = id === null ? null : fixtureLookup.byStringId(id) ?? null;
   const next = overlayClickSelection(fixture as unknown as SceneNode | null, selectedIdsModel.value, additive);
   if (next) selectedIdsModel.value = next;
 }
@@ -381,7 +384,7 @@ function pickableAt(e: MouseEvent): string | number | null {
   const r = rect();
   const ids = fixtureCanvas.value?.hitTestStack(e.clientX - r.left, e.clientY - r.top) ?? [];
   for (const hit of ids) {
-    const f = props.fixtures.find(x => String(x.id) === hit);
+    const f = fixtureLookup.byStringId(hit);
     if (f && props.pickable(f.id)) return f.id;
   }
   return null;
@@ -407,7 +410,7 @@ function updateCursor(e: MouseEvent) {
   if (t === 'idle' && isOverSwapHandle(vx, vy)) { cursor.value = 'grab'; return; }
   const handleHit = features.value.kindHandles ? fixtureCanvas.value?.hitTestHandle?.(vx, vy) : undefined;
   if (handleHit) {
-    const role = props.fixtures.find(f => String(f.id) === handleHit.fixtureId)?.kind?.compiled?.handles.find(h => h.id === handleHit.handleId)?.role;
+    const role = fixtureLookup.byStringId(handleHit.fixtureId)?.kind?.compiled?.handles.find(h => h.id === handleHit.handleId)?.role;
     cursor.value = role === 'midpoint' ? 'copy' : 'grab';
   } else if (features.value.rotate && fixtureCanvas.value?.hitTestRotationZone(vx, vy)) {
     cursor.value = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\' viewBox=\'0 0 20 20\'%3E%3Cpath d=\'M10 2 A8 8 0 1 1 2 10\' fill=\'none\' stroke=\'white\' stroke-width=\'2\' stroke-linecap=\'round\'/%3E%3Cpolygon points=\'10,0 7,4 13,4\' fill=\'white\'/%3E%3C/svg%3E") 10 10, alias';
@@ -470,7 +473,7 @@ function handleContextMenu(e: MouseEvent) {
   }
   // Report the target (embedded views build their own menu from it).
   const hit = fixtureCanvas.value?.hitTestStack(vx, vy)[0];
-  const fixture = hit ? props.fixtures.find(f => String(f.id) === hit) : undefined;
+  const fixture = hit ? fixtureLookup.byStringId(hit) : undefined;
   const world = viewportToWorld(vx, vy);
   emit('canvas-context', {
     id: fixture?.id ?? null,

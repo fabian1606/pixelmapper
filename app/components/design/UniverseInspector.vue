@@ -122,7 +122,8 @@ watch(selectedUniverse, (u) => {
 watch(() => engineStore.selectedIds, (ids) => {
   if (ids.size === 0) return;
   const firstId = ids.values().next().value;
-  const fixture = engineStore.flatFixtures.find(f => f.id === firstId);
+  // The store's fixture index (first match).
+  const fixture = firstId !== undefined ? engineStore.getFixtureById(firstId) : undefined;
   if (!fixture) return;
   if (fixture.universe !== selectedUniverse.value) {
     selectedUniverse.value = fixture.universe;

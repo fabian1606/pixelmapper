@@ -67,7 +67,8 @@ const hasSelectedGroup = computed(() => {
 const singleSelectedFixture = computed(() => {
   if (selectedIds.value.size !== 1) return null;
   const id = Array.from(selectedIds.value)[0];
-  return flatFixtures.value.find(f => f.id === id) || null;
+  // The store's fixture index (first match, tracks the fixture list like the scan did).
+  return (id !== undefined && engineStore.getFixtureById(id)) || null;
 });
 
 const canEditType = computed(() => !!singleSelectedFixture.value?.definition);

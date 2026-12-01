@@ -22,6 +22,7 @@ import {
 } from '~/utils/engine/selection-logic';
 import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import { indexById } from '~/utils/engine/id-index';
+import { firstLiveFixtureIn } from '~/utils/engine/live-fixture-lookup';
 import {
   resolveAlignmentContext,
   buildAlignmentSession,
@@ -79,7 +80,8 @@ function handleSelect(id: string | number | null, mods: SelectionModifiers) {
     return;
   }
 
-  const fixture = flatFixtures.value.find(f => f.id === id);
+  // The store's fixture index (first match, as `flatFixtures.find`).
+  const fixture = engineStore.getFixtureById(id);
   if (!fixture) {
     selectedIds.value = new Set([id]);
     return;
@@ -98,10 +100,10 @@ function handleSelect(id: string | number | null, mods: SelectionModifiers) {
 // as the 2D canvas (use-selection.ts), just projected through the 3D camera.
 function handleShiftClick(id: string | number | null) {
   if (id === null || !manager) return;
-  const orderedIds = flatFixtures.value.map(f => f.id);
+  // Through the store's fixture index (was an id list + scans per click).
   let anchor = rangeAnchorId;
-  if (anchor === null || !orderedIds.includes(anchor)) {
-    anchor = orderedIds.find(fid => selectedIds.value.has(fid)) ?? null;
+  if (anchor === null || !engineStore.getFixtureById(anchor)) {
+    anchor = firstLiveFixtureIn(engineStore, selectedIds.value)?.id ?? null;
   }
   if (anchor === null || anchor === id) {
     selectedIds.value = new Set([id]);
@@ -150,21 +152,6 @@ let dragPositionsBefore: FixturePositionSnapshot[] | null = null;
 let dragRotationsBefore: FixtureRotationSnapshot[] | null = null;
 /** Yaw start state: members of a selected group orbit the group center. */
 let dragRotationTargets: Map<string | number, RotationTarget> | null = null;
-
-/**
- * id → fixture of the current `flatFixtures` array, rebuilt only when the
- * computed hands out a new array (a drag move used to scan all fixtures per
- * dragged fixture on every pointer move).
- */
-let fixtureIndexSource: Fixture[] | null = null;
-let fixtureIndex: Map<string | number, Fixture> = new Map();
-function fixturesById(): Map<string | number, Fixture> {
-  if (fixtureIndexSource !== flatFixtures.value) {
-    fixtureIndexSource = flatFixtures.value;
-    fixtureIndex = indexById(fixtureIndexSource);
-  }
-  return fixtureIndex;
-}
 
 // ── Alignment guides (shared core with the 2D editor, 3 axes in meters) ───────
 
@@ -280,9 +267,9 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
     const dragged: Array<{ id: string | number; x: number; y: number; z: number }> = [];
     // Moved fixtures: the store syncs only these (sync hint).
     const moved: Fixture[] = [];
-    const byId = fixturesById();
     for (const snap of dragPositionsBefore) {
-      const f = byId.get(snap.id);
+      // The store's fixture index (a scan per dragged fixture per move before).
+      const f = engineStore.getFixtureById(snap.id);
       if (!f) continue;
       moved.push(f);
       // World meters → normalized stage fractions (x→X, y→Z, height→Y).
@@ -301,9 +288,9 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
   let rotated: Fixture[] | undefined;
   if (mode === 'rotate' && dragRotationsBefore) {
     rotated = [];
-    const byId = fixturesById();
     for (const snap of dragRotationsBefore) {
-      const f = byId.get(snap.id);
+      // The store's fixture index (first match per id).
+      const f = engineStore.getFixtureById(snap.id);
       if (!f) continue;
       rotated.push(f);
       const target = dragRotationTargets?.get(f.id);
