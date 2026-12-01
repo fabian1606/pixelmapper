@@ -53,7 +53,11 @@ pub fn table() -> (Vec<Plugin>, Vec<PluginBlob>) {
     for (k, p) in json["plugins"].as_array().expect("plugins").iter().enumerate() {
         let hash = p["hash"].as_str().unwrap().to_string();
         let hex = hash.trim_start_matches("sha256:");
-        let wasm = std::fs::read(dir.join("plugins").join(format!("{hex}.wasm"))).expect("built-in wasm copy");
+        // `PM_PLUGIN_DIR=<dir>`: `<dir>/<name>.wasm` instead of the golden copy
+        // (benchmarks of other toolchain builds; outputs must not change).
+        let name = p["alias"].as_str().unwrap().trim_start_matches("@pixelmapper/");
+        let variant = std::env::var_os("PM_PLUGIN_DIR").map(|d| PathBuf::from(d).join(format!("{name}.wasm"))).filter(|p| p.exists());
+        let wasm = std::fs::read(variant.unwrap_or_else(|| dir.join("plugins").join(format!("{hex}.wasm")))).expect("built-in wasm copy");
         plugins.push(Plugin {
             name: p["alias"].as_str().unwrap().trim_start_matches("@pixelmapper/").to_string(),
             index: k as u32 + 1,
