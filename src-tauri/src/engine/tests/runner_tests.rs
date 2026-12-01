@@ -51,7 +51,8 @@ fn events(ch: &RecordingChannel) -> Vec<Value> {
 
 /// A renderer that echoes the clock and panics on request.
 struct FakeRenderer {
-    frame: Frame,
+    /// DMX every frame carries.
+    dmx: Vec<u8>,
     panic_ticks: Arc<AtomicU32>,
     panic_rebuild: Arc<AtomicBool>,
     rebuilds: Arc<AtomicU32>,
@@ -68,15 +69,12 @@ impl Renderer for FakeRenderer {
         }
         self.applied.fetch_add(1, Ordering::SeqCst);
     }
-    fn tick(&mut self, now_ms: f64) -> &Frame {
+    fn tick(&mut self, now_ms: f64) -> Frame<'_> {
         if self.panic_ticks.load(Ordering::SeqCst) > 0 {
             self.panic_ticks.fetch_sub(1, Ordering::SeqCst);
             panic!("boom at {now_ms}");
         }
-        self.frame.elapsed_ms = now_ms;
-        self.frame.wall_ms = now_ms;
-        self.frame.dmx = vec![1; 512];
-        &self.frame
+        Frame { dmx: &self.dmx, elapsed_ms: now_ms, wall_ms: now_ms, ..Frame::default() }
     }
     fn rebuild(&mut self, _now_ms: f64) {
         self.rebuilds.fetch_add(1, Ordering::SeqCst);
@@ -105,7 +103,7 @@ fn fake(config: RunnerConfig) -> Fake {
     let applied = Arc::new(AtomicU32::new(0));
     let apply_cost_us = Arc::new(AtomicU64::new(0));
     let r = FakeRenderer {
-        frame: Frame::default(),
+        dmx: vec![1; 512],
         panic_ticks: panic_ticks.clone(),
         panic_rebuild: panic_rebuild.clone(),
         rebuilds: rebuilds.clone(),

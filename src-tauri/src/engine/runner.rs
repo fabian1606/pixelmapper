@@ -48,8 +48,8 @@ pub const MAX_CONSECUTIVE_PANICS: u32 = 3;
 pub trait Renderer {
     /// Applies an engine command; failures go to `events`.
     fn apply(&mut self, cmd: EngineCommand, now_ms: f64, events: &mut Vec<EngineEvent>);
-    /// Renders one frame.
-    fn tick(&mut self, now_ms: f64) -> &Frame;
+    /// Renders one frame; it borrows the renderer's buffers until the next call.
+    fn tick(&mut self, now_ms: f64) -> Frame<'_>;
     /// Replaces broken state after a panic (replays the cached packets).
     fn rebuild(&mut self, now_ms: f64);
 }
@@ -58,7 +58,7 @@ impl Renderer for EngineCore {
     fn apply(&mut self, cmd: EngineCommand, now_ms: f64, events: &mut Vec<EngineEvent>) {
         EngineCore::apply(self, cmd, now_ms, events)
     }
-    fn tick(&mut self, now_ms: f64) -> &Frame {
+    fn tick(&mut self, now_ms: f64) -> Frame<'_> {
         EngineCore::tick(self, now_ms)
     }
     fn rebuild(&mut self, now_ms: f64) {
@@ -329,10 +329,11 @@ impl<R: Renderer> EngineThread<R> {
         let Self { renderer, sinks, gate, outbox, subscribed, .. } = self;
         let rendered = catch_unwind(AssertUnwindSafe(|| {
             let frame = renderer.tick(now_ms);
-            sinks.submit(&frame.dmx);
+            // Sinks and the preview read the engine's buffer in place.
+            sinks.submit(frame.dmx);
             if *subscribed {
                 if let Some(seq) = gate.admit(Instant::now()) {
-                    outbox.preview(encode_preview(seq, frame));
+                    outbox.preview(encode_preview(seq, &frame));
                 }
             }
         }));

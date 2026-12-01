@@ -78,7 +78,7 @@ fn tick_uses_the_worker_clock_arithmetic() {
     core.apply(EngineCommand::RequestSignatures { requests: vec![0, 1, 1, 1], generation: 4 }, 3000.0, &mut events);
     let f = core.tick(3016.0);
     assert_eq!(f.signature_generation, 4);
-    assert_eq!(f.signatures.as_ref().map(Vec::len), Some(6));
+    assert_eq!(f.signatures.map(<[f32]>::len), Some(6));
     assert!(events.is_empty());
 }
 
@@ -112,9 +112,9 @@ fn rebuild_replays_the_cached_state() {
         }
     }
     let (t, _) = last.expect("render step");
-    let before = core.tick(t).dmx.clone();
+    let before = core.tick(t).dmx.to_vec();
     core.rebuild(t);
-    let after = core.tick(t).dmx.clone();
+    let after = core.tick(t).dmx.to_vec();
     assert!(before.iter().any(|&b| b != 0), "fixture renders light");
     assert_eq!(before, after, "rebuilt engine renders the same frame");
 

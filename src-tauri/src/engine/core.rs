@@ -35,11 +35,13 @@ pub struct FrameClock {
     pub speed: f32,
 }
 
-/// One rendered frame (buffers reused between frames).
-#[derive(Debug, Clone, Default)]
-pub struct Frame {
+/// One rendered frame, borrowed from the renderer until its next tick.
+/// `dmx` is the engine's own output buffer (no per-tick copy); sinks and
+/// the preview encoder read it in place.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Frame<'a> {
     /// Final DMX of all universes (overrides + highlight applied).
-    pub dmx: Vec<u8>,
+    pub dmx: &'a [u8],
     /// Engine clock, ms since the epoch.
     pub elapsed_ms: f64,
     /// Wall clock of the frame (`Date.now()`).
@@ -49,7 +51,7 @@ pub struct Frame {
     /// Generation of the signature request the values answer.
     pub signature_generation: u32,
     /// 3 f32 per requested (group, signature) pair; `None` without requests.
-    pub signatures: Option<Vec<f32>>,
+    pub signatures: Option<&'a [f32]>,
 }
 
 /// Engine + plugin runtime + the worker's per-engine state.
@@ -70,7 +72,10 @@ pub struct EngineCore {
     packets: Vec<(u8, Vec<u8>)>,
     /// Replay: latest modifiers packet and its plugin table.
     modifiers: Option<(Vec<u8>, Vec<String>)>,
-    frame: Frame,
+    /// Signature values of the last frame (buffer reused between frames).
+    signature_values: Vec<f32>,
+    /// Generation the last answered values belong to (kept while nothing is requested).
+    answered_generation: u32,
 }
 
 impl EngineCore {
@@ -89,7 +94,8 @@ impl EngineCore {
             signature_generation: 0,
             packets: Vec::new(),
             modifiers: None,
-            frame: Frame::default(),
+            signature_values: Vec::new(),
+            answered_generation: 0,
         }
     }
 
@@ -159,7 +165,8 @@ impl EngineCore {
     }
 
     /// Renders one frame at wall clock `now_ms` (the worker's `renderFrame`).
-    pub fn tick(&mut self, now_ms: f64) -> &Frame {
+    /// The returned frame borrows the engine's DMX buffer (no copy).
+    pub fn tick(&mut self, now_ms: f64) -> Frame<'_> {
         let elapsed = now_ms - self.epoch_ms;
         let delta = now_ms - self.last_ms;
         self.last_ms = now_ms;
@@ -170,26 +177,27 @@ impl EngineCore {
         self.engine.set_wall_clock(now_ms);
         self.engine.render(e, delta as f32);
 
-        let f = &mut self.frame;
-        f.dmx.clear();
-        f.dmx.extend_from_slice(&self.engine.dmx_buffer);
-        f.elapsed_ms = elapsed;
-        f.wall_ms = now_ms;
-        f.clock = FrameClock {
+        let clock = FrameClock {
             beat_time: self.engine.beat_time(e),
             base_beat: self.engine.base_beat_time(e),
             speed_time_ms: self.engine.speed_time(e),
             speed: self.engine.speed(),
         };
-        if self.signature_requests.is_empty() {
-            f.signatures = None;
+        let signatures = if self.signature_requests.is_empty() {
+            None
         } else {
-            let mut values = f.signatures.take().unwrap_or_default();
-            self.engine.read_signatures(&self.signature_requests, &mut values);
-            f.signatures = Some(values);
-            f.signature_generation = self.signature_generation;
+            self.engine.read_signatures(&self.signature_requests, &mut self.signature_values);
+            self.answered_generation = self.signature_generation;
+            Some(self.signature_values.as_slice())
+        };
+        Frame {
+            dmx: &self.engine.dmx_buffer,
+            elapsed_ms: elapsed,
+            wall_ms: now_ms,
+            clock,
+            signature_generation: self.answered_generation,
+            signatures,
         }
-        &self.frame
     }
 
     /// Replaces a broken engine (after a panic) with a fresh one and replays
