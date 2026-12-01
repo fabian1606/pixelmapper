@@ -40,6 +40,40 @@ const sinkRuntime = new SinkRuntime({ emit: event => (self as unknown as Worker)
 const HEARTBEAT_INTERVAL_MS = 250;
 let lastHeartbeat = 0;
 
+/**
+ * Messages whose handling runs no plugin code but may take long at scale
+ * (layout sync, engine reset, WebGL set-up, canvas scene builds). They are
+ * announced to the watchdog (`announced`); `dispatch` only from
+ * `LONG_PACKET_BYTES` on (small packets are fast and frequent).
+ */
+const LONG_MESSAGES = new Set(['dispatch', 'reset', 'canvas.init', 'canvas.sync_scene', 'canvas.patch_scene', 'canvas.set_world']);
+const LONG_PACKET_BYTES = 256 * 1024;
+
+/**
+ * Runs a long task without plugin code between `busy` / `idle` notices: the
+ * watchdog then allows a long silence (a canvas draw that waits for a busy
+ * GPU process, a full layout sync) instead of respawning the worker, while
+ * the render tick (plugin code) stays under the normal stall limit.
+ */
+function announced(fn: () => void): void {
+  (self as unknown as Worker).postMessage({ type: 'busy' });
+  try { fn(); }
+  finally { (self as unknown as Worker).postMessage({ type: 'idle' }); }
+}
+
+/** True when handling `e` is announced to the watchdog (see `LONG_MESSAGES`). */
+function isLongMessage(e: MessageEvent): boolean {
+  const m = e.data as { type: string; data?: ArrayBuffer };
+  if (!LONG_MESSAGES.has(m.type)) return false;
+  return m.type !== 'dispatch' || (m.data?.byteLength ?? 0) >= LONG_PACKET_BYTES;
+}
+
+/** Handles one message, announced when it may take long. */
+function receive(e: MessageEvent): void {
+  if (isLongMessage(e)) announced(() => handleMessage(e));
+  else handleMessage(e);
+}
+
 /** Reports a failure to the main thread (fatal ones also stop the engine). */
 function reportFailure(failure: EngineFailure): void {
   if (!failure.fatal) {
@@ -128,7 +162,10 @@ function renderFrame(engine: WasmEngine) {
 let canvasElapsed = 0;
 /** Draws the latest engine output into the OffscreenCanvas, once per display frame. */
 const canvasFrames = new CanvasFrameScheduler(() => {
-  if (canvasReady && canvas && engine) drawCanvasFrame(canvas, engine.get_dmx_view(), canvasElapsed);
+  // Announced: WebGL calls can block on a busy GPU process for seconds.
+  const target = canvas;
+  const source = engine;
+  if (canvasReady && target && source) announced(() => drawCanvasFrame(target, source.get_dmx_view(), canvasElapsed));
 });
 
 /** A preview message ready to post, with its transferables. */
@@ -192,7 +229,9 @@ function captureCanvas(requestId: number) {
     return;
   }
   try {
-    drawCanvasFrame(canvas, engine.get_dmx_view(), Date.now() - clockEpoch);
+    const target = canvas;
+    const dmx = engine.get_dmx_view();
+    announced(() => drawCanvasFrame(target, dmx, Date.now() - clockEpoch));
     offscreen.convertToBlob({ type: 'image/png' })
       .then(blob => blob.arrayBuffer())
       .then(buffer => reply({ png: buffer }, [buffer]))
@@ -228,7 +267,7 @@ async function init() {
   // Handle everything that arrived during start-up, in order (a respawned
   // worker receives the full replay and the new OffscreenCanvas right away).
   initialized = true;
-  for (const e of pending.splice(0)) handleMessage(e);
+  for (const e of pending.splice(0)) receive(e);
 }
 
 /** Messages received before the WASM modules were ready. */
@@ -237,7 +276,7 @@ let initialized = false;
 
 self.onmessage = (e: MessageEvent) => {
   if (!initialized) pending.push(e);
-  else handleMessage(e);
+  else receive(e);
 };
 
 /** Handles one message from the main thread (engine ready). */
@@ -362,6 +401,10 @@ function handleMessage(e: MessageEvent) {
       break;
     case 'reset':
       if (renderHandle) { clearInterval(renderHandle); renderHandle = null; }
+      // Free the old engine now: left to its finalizer, its tables (hundreds
+      // of MB at 1M channels) would still occupy the WASM memory while the
+      // new project's tables are built next to them.
+      engine?.free();
       engine = new WasmEngine();
       engine.reset_clock(bpm);
       lastTime = Date.now();

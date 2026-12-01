@@ -67,20 +67,16 @@ describe('watchdog', () => {
     let now = 0;
     const onStall = vi.fn();
     const wd = new Watchdog({ onStall, now: () => now });
+    // On-time checks every 250 ms (late checks are main-thread blocks, see watchdog.test.ts).
+    const runTo = (t: number) => { while (now < t) { now += 250; wd.check(); } };
     wd.beat();
-    now = 900;
-    wd.check();
+    runTo(1000);
     expect(onStall).not.toHaveBeenCalled();
-    now = 1001;
-    wd.check();
+    runTo(1250);
     expect(onStall).toHaveBeenCalledTimes(1);
-    now = 1500;
-    wd.check();
+    runTo(2000);
     expect(onStall).toHaveBeenCalledTimes(1);
-    now = 2000;
-    wd.check();
-    now = 2600;
-    wd.check();
+    runTo(2500);
     expect(onStall).toHaveBeenCalledTimes(2);
   });
 
