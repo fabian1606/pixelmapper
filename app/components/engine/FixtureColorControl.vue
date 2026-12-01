@@ -120,6 +120,8 @@ const swatches = computed<ColorSwatch[]>(() => wheelSlots.value.map(s => ({
 
 /** Average RGB of the RGB fixtures at the active step, normalized 0–1. */
 const value = computed<RgbColor>(() => {
+  // Chaser configs are plain objects: re-read on every channel value change.
+  void engineStore.channelValuesTick;
   let n = 0;
   let r = 0;
   let g = 0;

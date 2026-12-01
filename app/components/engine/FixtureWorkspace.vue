@@ -43,6 +43,7 @@ const history = useHistory();
 
 const hasUnsavedChanges = computed(() => {
   history.version.value; // Force reactivity hook based on undo/redo command execution
+  void engineStore.channelValuesTick; // plain chaser configs: every channel value change
   // Only "any row?" matters here: no row labels, stops at the first difference.
   return presetHasUnsavedChanges(flatFixtures.value, engineStore.effects);
 });

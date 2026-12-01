@@ -95,9 +95,9 @@ useShortcuts([
 
 // ─── Unsaved changes (reactive, recomputed on fixture changes) ────────────────
 
-// Remove the channelWriteVersion since we are relying on deep reactivity now.
 const unsavedChanges = computed(() => {
   history.version.value;         // Re-evaluate on undo/redo
+  void engineStore.channelValuesTick; // ... and on every channel value change (plain chaser configs)
   return getUnsavedChanges(props.fixtures, engineStore.effects, props.nodes);
 });
 const hasUnsaved = computed(() => unsavedChanges.value.length > 0);

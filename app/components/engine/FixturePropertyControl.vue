@@ -36,9 +36,13 @@ const emit = defineEmits<{
 }>();
 
 const { lock, unlock } = useSidebarLock();
+const engineStore = useEngineStore();
 
 // ─── Representative channel ───────────────────────────────────────────────────
 const representativeChannel = computed(() => {
+  // Chaser configs are plain objects: the score depends on values, so re-run
+  // on every channel value change.
+  void engineStore.channelValuesTick;
   let bestMatch = null;
   let maxScore = -1;
   const targetName = props.oflChannelName?.toLowerCase().trim();
@@ -85,7 +89,11 @@ const signatureScope = provideScope('signature', () => {
 const rawValue = ref(representativeChannel.value?.chaserConfig.stepValues[props.activeStep] ?? 0);
 
 watch(
-  () => representativeChannel.value?.chaserConfig.stepValues[props.activeStep],
+  () => {
+    // Plain chaser config: the coarse tick re-runs the getter on value changes.
+    void engineStore.channelValuesTick;
+    return representativeChannel.value?.chaserConfig.stepValues[props.activeStep];
+  },
   (newVal) => {
     if (newVal !== undefined && !isDragging.value) {
       rawValue.value = newVal;
@@ -111,7 +119,6 @@ const {
 const isDragging   = ref(false);
 
 const { captureSnapshots, commitSnapshots } = useChannelValueHistory();
-const engineStore = useEngineStore();
 let currentDragSnapshots: SnapshotMap | null = null;
 
 function handleValueChange(newVal: number) {

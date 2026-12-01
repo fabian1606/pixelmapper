@@ -1,8 +1,9 @@
 /**
  * Model tick for scope projections.
  *
- * Fixtures are plain class instances (only `chaserConfig` is reactive), so
+ * Fixtures are plain class instances (chaser configs included), so
  * projections cannot track e.g. channel ranges, positions or names directly.
+ * Channel values have their own signal (`engineStore.channelValuesTick`).
  * The engine store bumps this tick whenever the layout or channel revision or
  * the scene graph changes; projections read it to re-evaluate.
  */

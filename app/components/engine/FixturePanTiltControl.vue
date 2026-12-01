@@ -58,6 +58,8 @@ const targets = computed(() => {
 
 /** Average normalized pan/tilt at the active step. */
 const value = computed<Vec2>(() => {
+  // Chaser configs are plain objects: re-read on every channel value change.
+  void engineStore.channelValuesTick;
   const list = targets.value;
   if (list.length === 0) return { x: 0, y: 0 };
   let p = 0;

@@ -6,6 +6,7 @@
  * objects, so freezing them never affects core state.
  */
 import { toRaw } from 'vue';
+import { getActivePinia } from 'pinia';
 import { FIXTURE_RADIUS, WORLD_HEIGHT, WORLD_WIDTH } from '~/utils/engine/constants';
 import type {
   BeamView,
@@ -31,6 +32,7 @@ import { modifierName } from '~/utils/engine/modifiers';
 import type { Preset } from '~/utils/engine/preset-types';
 import type { LivePage, LiveWidget } from '~/utils/live/types';
 import { modelTick } from './model-tick';
+import { useEngineStore } from '~/stores/engine-store';
 
 // ── Freezing ────────────────────────────────────
 
@@ -95,9 +97,20 @@ export function viewportView(pageMode: PageViewportMode, routePath: string): Vie
 
 // ── Fixture / channel ───────────────────────────
 
+/**
+ * Tracks the coarse channel-value signal of the engine store. Chaser configs
+ * are plain objects, so a projection that exposes `value` must depend on it
+ * to re-project when a value changes. No-op without an active Pinia (pure
+ * unit tests of the projections).
+ */
+function trackChannelValues(): void {
+  if (getActivePinia()) void useEngineStore().channelValuesTick;
+}
+
 /** Projects one channel of a fixture. */
 export function channelView(fixture: Fixture, index: number): ChannelView {
   void modelTick.value; // re-project on non-reactive model changes
+  trackChannelValues(); // ... and on channel value changes (plain chaser configs)
   const ch = fixture.channels[index]!;
   const cfg = ch.chaserConfig;
   const value = cfg?.stepValues?.[cfg.activeEditStep] ?? cfg?.stepValues?.[0] ?? ch.defaultValue;

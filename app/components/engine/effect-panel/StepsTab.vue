@@ -11,6 +11,7 @@
  */
 import { computed } from 'vue';
 import { useActiveEffect } from '~/composables/effects/use-active-effect';
+import { useEngineStore } from '~/stores/engine-store';
 import { getStepGradient, gradientCss } from '~/utils/effects/gradient';
 import type { ChannelChaserConfig, SpeedConfig } from '~/utils/engine/types';
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
@@ -39,9 +40,12 @@ const emit = defineEmits<{
 }>();
 
 const active = useActiveEffect();
+const engineStore = useEngineStore();
 
 /** One chip per step (ids = indices, like the editor store); gradient steps show their blend. */
 const chips = computed<ElementChip[]>(() => {
+  // Swatches read the plain chaser configs: re-read on every channel value change.
+  void engineStore.channelValuesTick;
   const swatches = stepSwatches(props.fixtures, props.category, props.chaser.stepsCount);
   // Step gradients live on the steps layer's effect.
   const effect = active.stepsEffect.value;

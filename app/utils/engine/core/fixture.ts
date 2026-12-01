@@ -3,7 +3,6 @@ import type { Channel } from './channel';
 import type { MotionRange } from './motion-range';
 import { buildBeamPhotometry, resolvePhotometricColor, type BeamPhotometry } from './photometry';
 import { Beam } from './beam';
-import { reactive } from 'vue';
 import type { OflFixture } from '~/utils/ofl/types';
 
 export interface FixturePosition {
@@ -188,7 +187,8 @@ export class Fixture {
    * Maps to OFL fixture "generic/drgb-fader".
    */
   static createRGBFixture(id: number | string): Fixture {
-    const makeChaser = (defaultVal: number): import('./channel').Channel['chaserConfig'] => reactive({
+    // Plain chaser config (not reactive): UI re-reads via engineStore.channelValuesTick.
+    const makeChaser = (defaultVal: number): import('./channel').Channel['chaserConfig'] => ({
       stepValues: [defaultVal],
       stepsCount: 1,
       activeEditStep: 0,

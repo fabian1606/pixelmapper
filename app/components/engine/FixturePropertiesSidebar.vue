@@ -280,6 +280,8 @@ const activeTabFixtureCount = computed(() => {
 
 // Calculate which categories have any modified values (programmed) or active modifiers
 const modifiedCategories = computed<Set<ChannelCategoryKey>>(() => {
+  // Chaser configs are plain objects: re-check on every channel value change.
+  void engineStore.channelValuesTick;
   const fixtures = getSelectedFixtures();
   // Channel values and motion / texture effects (shared with the timeline).
   const modified = programmedCategories(fixtures, engineStore.effects);

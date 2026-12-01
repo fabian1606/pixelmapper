@@ -5,7 +5,7 @@
  * all ranges as one history entry.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, nextTick, reactive } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { registerExtension, resetRegistry } from '~/utils/extensions/registry';
@@ -40,11 +40,12 @@ enableAutoUnmount(afterEach);
 function movingHead(id: string): Fixture {
   const ch = (type: Channel['type'], addressOffset: number): Channel => ({
     type, addressOffset, role: type === 'DIMMER' ? 'DIMMER' : 'NONE', colorValue: '#ffffff', defaultValue: 0,
-    chaserConfig: reactive({
+    // Plain config, as in the app (values are re-read via channelValuesTick).
+    chaserConfig: {
       stepValues: [128], stepsCount: 1, activeEditStep: 0, isPlaying: false,
       stepDuration: { mode: 'beat', timeMs: 1000, beatValue: 1, beatOffset: 0 },
       fadeDuration: { mode: 'beat', timeMs: 0, beatValue: 0, beatOffset: 0 },
-    }),
+    },
   });
   const f = new Fixture(id, [ch('PAN', 0), ch('TILT', 1), ch('DIMMER', 2)]);
   f.name = `Head ${id}`;

@@ -10,7 +10,7 @@
  * fixture origin** (`fixturePosition`); the core applies position and
  * rotation, so moving/rotating a kind fixture needs no kind code.
  */
-import { reactive, toRaw } from 'vue';
+import { toRaw } from 'vue';
 import type { FixtureKindDefinition, Json, KindBuildContext, KindBuildResult, Vec2 } from '@pixelmapper/extension-api';
 import { Fixture } from '~/utils/engine/core/fixture';
 import { Beam } from '~/utils/engine/core/beam';
@@ -51,16 +51,16 @@ export function cloneJson<T>(v: T): T {
   return JSON.parse(JSON.stringify(toRaw(v))) as T;
 }
 
-/** A static single-step chaser config. */
+/** A static single-step chaser config (plain object, not reactive). */
 function staticChaser(value: number): Channel['chaserConfig'] {
-  return reactive({
+  return {
     stepValues: [value],
     stepsCount: 1,
     activeEditStep: 0,
     isPlaying: false,
     stepDuration: { mode: 'beat' as const, timeMs: 1000, beatValue: 1, beatOffset: 0 },
     fadeDuration: { mode: 'beat' as const, timeMs: 0, beatValue: 0, beatOffset: 0 },
-  });
+  };
 }
 
 /**
