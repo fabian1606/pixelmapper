@@ -245,6 +245,8 @@ Framed packets `[0xAA][0x55][type][len u16 LE][payload]` (ADR D16: firmware enco
 | `0x21` | DMX_FRAME `[universe][512 bytes]` | serial, per mapped universe per frame |
 | `0x22` | PIXEL_FRAME `[slot][count u16][RGB(W) bytes]` | websocket, per slot per frame |
 
+**Limits** (the firmware format is fixed): universe and map count/entries are one byte, the slot index one byte, the packet length u16. Universes outside 1–255 are left out of `UNIVERSE_MAP` and get no `DMX_FRAME`; slots with index ≥ 255 or more than 65,532 bytes get no `PIXEL_FRAME` — skipped and reported once (connector log / non-fatal `sink.error`) instead of wrapping onto another universe or slot. The encoders (`dmxFrame`, `universeMap`, `pixelFrame`) throw a `RangeError` for such values; the same rule is in the worker (`esp-encoding.ts`) and the native sink (`esp_protocol.rs`).
+
 Since plan P6.2 the app streams **rendered output**; the former on-device rendering packets (layout, channels, modifiers, BPM, timesync) are not sent to hardware any more. The firmware projects (`pio*/`) still expect the old packets and must implement `0x21`/`0x22` — firmware changes are out of scope of ADR 0001 (§9), so ESP output does not light until then.
 
 Strip nodes find their strips by kind id (`neopixel-strip`, read via `getFixture`) — the dependency direction is connector → kind, never core → kind.
