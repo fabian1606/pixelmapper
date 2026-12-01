@@ -19,6 +19,13 @@
 //   --markdown      print the result table as Markdown
 //   --serial        render on one thread (`EffectEngine::set_parallel(false)`,
 //                   the code path of the wasm32 build)
+//   --threads n     render pool of n threads set up like the desktop host's
+//                   (`par::configure`; pool and calling thread at the
+//                   user-interactive QoS class on macOS); default: rayon's pool
+//   --stages        print the mean wall time per render stage of each case
+//                   (`EffectEngine::stage_times`)
+//   --paced         start frames on a 16 ms grid (idle time between frames,
+//                   as the engine thread) instead of back to back
 //
 // Modifier cases use a cheap native stand-in plugin (engine overhead only);
 // `plugin-*` cases run every built-in plugin through `WasmtimeRuntime` with
@@ -63,6 +70,11 @@ const PLUGIN_FIXTURES: [&str; 6] = ["waveform", "noise", "sequencer", "mirror-ru
 
 // ── Arguments ────────────────────────────────────
 
+/// `--paced` (read by `measure`).
+static PACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `--stages` (read by `measure`).
+static STAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Parsed command line.
 struct Args {
     sizes: Vec<usize>,
@@ -72,6 +84,8 @@ struct Args {
     serial: bool,
     /// Measuring time per case (limits the frame count).
     time: Duration,
+    /// Render pool size (`--threads`; 0 = rayon's default pool).
+    threads: usize,
 }
 
 /// Parses `10k`, `65000`, `1M`.
@@ -88,7 +102,7 @@ fn parse_size(s: &str) -> usize {
 
 /// Reads the command line (see the header).
 fn parse_args() -> Args {
-    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false, serial: false, time: FRAME_BUDGET };
+    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false, serial: false, time: FRAME_BUDGET, threads: 0 };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -97,9 +111,12 @@ fn parse_args() -> Args {
             "--case" => args.case = it.next(),
             "--markdown" => args.markdown = true,
             "--serial" => args.serial = true,
+            "--threads" => args.threads = it.next().expect("--threads n").parse::<usize>().expect("--threads n"),
+            "--paced" => PACED.store(true, std::sync::atomic::Ordering::Relaxed),
+            "--stages" => STAGES.store(true, std::sync::atomic::Ordering::Relaxed),
             "--time" => args.time = Duration::from_secs_f64(it.next().expect("--time s").parse::<f64>().expect("--time s")),
             "-h" | "--help" => {
-                println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown] [--serial] [--time s]");
+                println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown] [--serial] [--time s] [--threads n] [--paced] [--stages]");
                 std::process::exit(0);
             }
             other => panic!("unknown argument {other:?} (see --help)"),
@@ -229,7 +246,17 @@ fn trap_reason(e: &EffectEngine, events: &Events) -> Option<String> {
 fn measure(e: &mut EffectEngine, max_frames: usize, budget: Duration, events: &Events) -> Outcome {
     events.lock().unwrap().clear();
     let mut time = 1000.0f32;
+    // `--paced`: next frame start on the 16 ms grid (restarted after an overrun).
+    let paced = PACED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut next = Instant::now();
     let mut frame = |e: &mut EffectEngine| {
+        if paced {
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            }
+            next = next.max(now) + Duration::from_millis(TICK_MS as u64);
+        }
         let t = Instant::now();
         e.render(time, TICK_MS);
         time += TICK_MS;
@@ -246,11 +273,20 @@ fn measure(e: &mut EffectEngine, max_frames: usize, budget: Duration, events: &E
     let per_frame = (warm / WARMUP_FRAMES as u32).max(Duration::from_micros(1));
     let frames = ((budget.as_secs_f64() / per_frame.as_secs_f64()) as usize).clamp(MIN_FRAMES.min(max_frames), max_frames);
     let mut ms: Vec<f64> = Vec::with_capacity(frames);
+    let mut stages = [0.0f64; 5];
     for _ in 0..frames {
         ms.push(frame(e).as_secs_f64() * 1e3);
         if let Some(r) = trap_reason(e, events) {
             return Outcome::Trap(r);
         }
+        let st = e.stage_times;
+        for (sum, v) in stages.iter_mut().zip([st.chasers, st.effects, st.plugins, st.blend, st.output]) {
+            *sum += v;
+        }
+    }
+    if STAGES.load(std::sync::atomic::Ordering::Relaxed) {
+        let m = stages.map(|v| v / frames as f64 / 1e3);
+        eprintln!("    stages (mean ms): chasers {:.2}  effects {:.2}  plugins {:.2}  blend {:.2}  output {:.2}", m[0], m[1], m[2], m[3], m[4]);
     }
     ms.sort_by(|a, b| a.total_cmp(b));
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
@@ -601,8 +637,38 @@ fn print_table(res: &Results, sizes: &[usize], markdown: bool) {
     }
 }
 
+/// `--threads n`: the render pool as the desktop host sets it up
+/// (`src-tauri/src/engine/activity.rs`): n workers at the user-interactive
+/// QoS class, the calling (engine) thread at the same class.
+fn configure_pool(threads: usize) {
+    use rs_engine_core::engine::par::{configure, PoolConfig, PoolRole};
+    let setup = Arc::new(|role: PoolRole| {
+        if role == PoolRole::Render {
+            qos_user_interactive();
+        }
+    });
+    configure(PoolConfig { render_threads: threads, background_threads: 2, setup: Some(setup) }).expect("render pool");
+    qos_user_interactive();
+    eprintln!("render pool: {threads} threads (user-interactive QoS)");
+}
+
+/// User-interactive QoS for the current thread (macOS; no-op elsewhere).
+fn qos_user_interactive() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        // SAFETY: libSystem call on the current thread; 0x21 = QOS_CLASS_USER_INTERACTIVE.
+        unsafe { pthread_set_qos_class_self_np(0x21, 0) };
+    }
+}
+
 fn main() {
     let args = parse_args();
+    if args.threads > 0 {
+        configure_pool(args.threads);
+    }
     // Plugin fixtures are only replayed when a plugin case is selected.
     let wanted = |name: &&&str| args.case.as_deref().is_none_or(|f| format!("plugin-{name}").contains(f));
     let plugins: Vec<PluginCase> = PLUGIN_FIXTURES.iter().filter(wanted).filter_map(|n| plugin_case(n)).collect();

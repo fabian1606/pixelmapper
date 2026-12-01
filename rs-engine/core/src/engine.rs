@@ -317,6 +317,59 @@ pub struct EffectEngine {
     /// Host wall clock (ms since the Unix epoch) of the next frame; drives
     /// the highlight blink phase (`set_wall_clock`).
     wall_ms: f64,
+    /// Wall time of the last frame's stages (native builds; benchmarks).
+    pub stage_times: StageTimes,
+}
+
+/// Wall time per render stage of the last frame in µs (native builds only;
+/// zero on wasm32, which has no clock). Read by `render_bench --stages`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StageTimes {
+    pub chasers: f64,
+    pub effects: f64,
+    /// Plugin calls incl. writing the samples into plugin memory.
+    pub plugins: f64,
+    pub blend: f64,
+    /// Intensity, DMX remap and output layers.
+    pub output: f64,
+}
+
+/// Stage clock (native: `Instant`; wasm32: none, laps are 0).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct Tick(std::time::Instant);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Tick {
+    #[inline]
+    fn now() -> Self {
+        Tick(std::time::Instant::now())
+    }
+    /// µs since the last lap (or `now`); restarts the clock.
+    #[inline]
+    fn lap(&mut self) -> f64 {
+        let now = std::time::Instant::now();
+        let us = (now - self.0).as_secs_f64() * 1e6;
+        self.0 = now;
+        us
+    }
+}
+
+/// Stage clock (wasm32: no clock).
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+struct Tick;
+
+#[cfg(target_arch = "wasm32")]
+impl Tick {
+    #[inline]
+    fn now() -> Self {
+        Tick
+    }
+    #[inline]
+    fn lap(&mut self) -> f64 {
+        0.0
+    }
 }
 
 impl Default for EffectEngine {
@@ -364,6 +417,7 @@ impl EffectEngine {
             parallel: par::available(),
             output: OutputLayers::default(),
             wall_ms: 0.0,
+            stage_times: StageTimes::default(),
         }
     }
 
@@ -745,6 +799,8 @@ impl EffectEngine {
 
     /// Renders one frame at `time_ms` (ms since the clock epoch).
     pub fn render(&mut self, time_ms: f32, _delta_time_ms: f32) {
+        let mut tick = Tick::now();
+        self.stage_times = StageTimes::default();
         self.dmx_buffer.fill(0);
         self.base_buffer.fill(0.0);
         self.render_buffer.fill(0.0);
@@ -766,6 +822,7 @@ impl EffectEngine {
         self.write_chaser_values(parallel);
         self.last_beat_time = beat_time;
         self.ensure_views();
+        self.stage_times.chasers = tick.lap();
 
         // 2. Effects: motion mask and textures; the result is the modifiers' base.
         if !self.effects.is_empty() {
@@ -781,6 +838,7 @@ impl EffectEngine {
             render_effects(&self.effects, &frame, &mut self.effects_cache, self.layout_rev, &mut self.render_buffer, sample_seed);
             self.base_buffer.copy_from_slice(&self.render_buffer);
         }
+        self.stage_times.effects = tick.lap();
 
         // 3. Modifiers in list order.
         for idx in 0..self.instances.len() {
@@ -788,6 +846,7 @@ impl EffectEngine {
                 self.render_instance(idx, Clock { time_ms, speed_ms, beat_time, base_bpm, speed });
             }
         }
+        tick.lap();
 
         // 4. Intensity (master / group dimmers) on top of everything.
         if parallel && self.intensity_unique {
@@ -810,6 +869,7 @@ impl EffectEngine {
 
         // 6. Output layers (fader overrides, highlight): the final output.
         self.output.apply(&mut self.dmx_buffer, self.wall_ms);
+        self.stage_times.output = tick.lap();
     }
 
     /// Writes every target's chaser value into the base and working buffers
@@ -925,6 +985,7 @@ impl EffectEngine {
         // Per-frame sample fields (base = working value before this modifier):
         // written by the runtime straight into plugin memory when it can
         // (`render_fill`), else into the cache before `render`.
+        let mut tick = Tick::now();
         self.out.clear();
         self.out.resize(cache.samples.len() * arity, 0.0);
         let key = inst.key;
@@ -936,6 +997,7 @@ impl EffectEngine {
                 self.runtime.render(key, &fctx, &cache.samples, arity, &mut self.out)
             }
         };
+        self.stage_times.plugins += tick.lap();
         if result.is_err() {
             self.instances[idx].disabled = true;
             self.sample_caches.insert(key, cache);
@@ -944,6 +1006,7 @@ impl EffectEngine {
 
         // Blend outputs into the working values.
         cache.blend(&self.instances[idx], &self.heads, &mut self.render_buffer, &self.base_buffer, &self.out, parallel);
+        self.stage_times.blend += tick.lap();
         self.sample_caches.insert(key, cache);
     }
 }
