@@ -469,9 +469,14 @@ export function useSelection(
     return rotateMemberCache.fixtures;
   }
 
-  function onMouseMove(event: MouseEvent, rect: DOMRect) {
+  /**
+   * Pointer move of the running interaction. Returns the fixtures a drag /
+   * rotate / handle move changed (the canvas re-encodes only those), else
+   * undefined.
+   */
+  function onMouseMove(event: MouseEvent, rect: DOMRect): Fixture[] | undefined {
     const iv = interaction.value;
-    if (iv.type === 'idle') return;
+    if (iv.type === 'idle') return undefined;
     const world = toWorld(event.clientX - rect.left, event.clientY - rect.top);
 
     if (iv.type === 'marquee') {
@@ -517,6 +522,7 @@ export function useSelection(
       // any other layoutRevision-gated UI) stays live during the drag, exactly
       // like the 3D gizmo's handleDragMove does via the same call.
       engineStore.triggerCanvasSync(moved);
+      return moved;
     } else if (iv.type === 'rotate') {
       const startAngle = Math.atan2(iv.startWorld.y - iv.centerWorld.y, iv.startWorld.x - iv.centerWorld.x);
       const currAngle  = Math.atan2(world.y - iv.centerWorld.y, world.x - iv.centerWorld.x);
@@ -534,10 +540,11 @@ export function useSelection(
         }
       });
       engineStore.triggerCanvasSync(rotated);
+      return rotated;
     } else if (iv.type === 'kind-handle') {
       const f = fixtureLookup.byId(iv.fixtureId);
       const kind = f?.kind ? getKind(f.kind.id) : undefined;
-      if (!f?.kind || !kind?.def.onHandleMove) return;
+      if (!f?.kind || !kind?.def.onHandleMove) return undefined;
       const pos = event.shiftKey ? { x: snapWorld(world.x, DOT_SPACING), y: snapWorld(world.y, DOT_SPACING) } : world;
       try {
         // Pure: always from the drag-start config.
@@ -549,7 +556,9 @@ export function useSelection(
       }
       // Only the handle's fixture was rebuilt (sync hint).
       engineStore.triggerCanvasSync([f]);
+      return [f];
     }
+    return undefined;
   }
 
   function onMouseUp() {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 defineOptions({ inheritAttrs: false });
-import { ref, computed, watch, watchEffect, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, watchEffect, onMounted, onBeforeUnmount, toRaw } from 'vue';
 import { storeToRefs } from 'pinia';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
@@ -549,9 +549,10 @@ function handleMouseMove(e: MouseEvent) {
     cursor.value = 'default';
   } else {
     updateHoveredFixture(e);
-    onMouseMove(e, rect());
+    const changed = onMouseMove(e, rect());
     const t = interaction.value.type;
-    if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync();
+    // Only the fixtures this move changed are re-encoded.
+    if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync(changed);
     updateCursor(e);
   }
 
@@ -563,10 +564,11 @@ function handleMouseMove(e: MouseEvent) {
 
   // Broadcast live drag positions if dragging
   if (interaction.value.type === 'drag') {
-    const iv = interaction.value;
+    // Raw map, read once: a reactive read per fixture wrapped it anew each time.
+    const starts = toRaw(interaction.value.startPositions);
     const fixtures: Array<{ id: string | number; x: number; y: number }> = [];
     for (const f of props.fixtures) {
-      if (iv.startPositions.has(f.id)) {
+      if (starts.has(f.id)) {
         fixtures.push({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
       }
     }

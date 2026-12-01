@@ -32,15 +32,20 @@ interface HeightRange {
 }
 
 /**
- * Per-fixture height ranges. Heights do not depend on the canvas position,
- * so a drag (every frame bumps the layout revision) reuses all of them
- * instead of transforming every head again.
+ * Per-fixture height range, kept on the fixture object under a private
+ * symbol (a WeakMap lookup per fixture costs more than the check itself at
+ * 100k+ fixtures). Heights do not depend on the canvas position, so a drag
+ * (every frame bumps the layout revision) reuses all of them instead of
+ * transforming every head again.
  */
-const ranges = new WeakMap<ViewSwitchFixture, HeightRange>();
+const RANGE = Symbol('heightRange');
+
+/** A fixture with its cached range. */
+type WithRange = ViewSwitchFixture & { [RANGE]?: HeightRange };
 
 /** Lowest / highest head (or the origin without heads) of one fixture. */
-function heightRange(f: ViewSwitchFixture): HeightRange {
-  const cached = ranges.get(f);
+function heightRange(f: WithRange): HeightRange {
+  const cached = f[RANGE];
   if (cached && Object.is(cached.positionZ, f.positionZ) && Object.is(cached.rotation, f.rotation)
     && Object.is(cached.tiltX, f.tiltX) && Object.is(cached.rollZ, f.rollZ)
     && Object.is(cached.sizeX, f.fixtureSize?.x) && Object.is(cached.sizeY, f.fixtureSize?.y)
@@ -56,7 +61,7 @@ function heightRange(f: ViewSwitchFixture): HeightRange {
     positionZ: f.positionZ, rotation: f.rotation, tiltX: f.tiltX, rollZ: f.rollZ,
     sizeX: f.fixtureSize?.x, sizeY: f.fixtureSize?.y, beams: f.beams, min, max,
   };
-  ranges.set(f, range);
+  f[RANGE] = range;
   return range;
 }
 

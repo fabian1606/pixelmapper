@@ -249,6 +249,7 @@ const selectedFixtures = computed(() => {
         <div v-show="activeTab === 'presets'" class="h-full overflow-hidden">
           <PresetsSidebar
             ref="presetsSidebarRef"
+            :active="activeTab === 'presets'"
             :fixtures="fixtures"
             :nodes="nodes"
             @select-fixtures="ids => emit('selectFixtures', ids)"

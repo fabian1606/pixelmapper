@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, watchEffect, inject, nextTick } from 'vue';
+import { ref, computed, watch, watchEffect, inject, nextTick, toRaw } from 'vue';
 import { onClickOutside } from '@vueuse/core';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { OctagonX, ListOrdered } from 'lucide-vue-next';
@@ -228,12 +228,20 @@ function handleBeforeChange(fixtures: Fixture[]) {
  * the tree is scanned once per change instead of once per reader.
  */
 const selectedFixtures = computed<Fixture[]>((previous) => {
-  // Track selection and scene changes explicitly: the scene array is mutated
-  // in place (shallowRef + triggerRef), so `props.nodes` keeps its identity
-  // and an empty traversal would otherwise never read `selectedIds`.
-  void modelTick.value;
   const selectedIds = props.selectedIds;
-  const next = selectedIds.size === 0 ? [] : collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, selectedIds));
+  let all: readonly Fixture[];
+  if (toRaw(props.nodes) === toRaw(engineStore.sceneNodes)) {
+    // The store's tree: its flat list is the same traversal and tracks every
+    // tree trigger (moves and value edits do not change membership).
+    all = engineStore.flatFixtures;
+  }
+  else {
+    // Another tree: track scene changes explicitly (mutated in place, so
+    // `props.nodes` keeps its identity).
+    void modelTick.value;
+    all = collectFixtures(props.nodes);
+  }
+  const next = selectedIds.size === 0 ? [] : all.filter(f => isCoveredBySelection(f, selectedIds));
   return previous && sameFixtures(previous, next) ? previous : next;
 });
 

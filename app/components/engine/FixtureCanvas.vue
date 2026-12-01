@@ -104,6 +104,14 @@ function syncState() {
 const sceneEncoder = new CanvasSceneEncoder();
 
 function syncFixtures() {
+  syncScene(undefined);
+}
+
+/**
+ * Syncs the scene. `hint`: the only fixtures changed since the last sync
+ * (drag frames), so the encoder compares just those.
+ */
+function syncScene(hint: Iterable<Fixture> | undefined) {
   if (!effectEngine && !local) return;
   // Only the changed records while the record layout stays (drag, selection);
   // the complete payload when it changed or a canvas is new (`invalidate`).
@@ -115,7 +123,7 @@ function syncFixtures() {
     highlightIds: props.highlightIds,
     marks: props.marks,
     face: face.value,
-  });
+  }, hint);
   if (patch) {
     // Nothing changed: both canvases already show this scene.
     if (patch.length <= 8) return;
@@ -332,7 +340,7 @@ function syncEffectFocus(focus: { members: string[]; dimmed: string[] }) {
 
 defineExpose({
   // Hit-tests run synchronously against the local WasmCanvas mirror.
-  sync: syncFixtures,
+  sync: (hint?: Iterable<Fixture>) => syncScene(hint),
   syncEffectFocus,
   draw: () => {}, // no-op: worker draws on its own tick
   syncRemoteSelections,

@@ -53,10 +53,16 @@ import { Input } from '@/components/ui/input';
 
 // ─── Props & Emits ────────────────────────────────────────────────────────────
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   fixtures: Fixture[];
   nodes?: SceneNode[];
-}>();
+  /**
+   * False while the panel is hidden (its tab is not shown): the template then
+   * keeps the last rendered unsaved-changes state instead of diffing every
+   * channel after each command for a list nobody sees.
+   */
+  active?: boolean;
+}>(), { active: true });
 
 const emit = defineEmits<{
   /** Called when a preset subgroup is clicked — selects those fixture IDs */
@@ -101,6 +107,9 @@ const unsavedChanges = computed(() => {
   return getUnsavedChanges(props.fixtures, engineStore.effects, props.nodes);
 });
 const hasUnsaved = computed(() => unsavedChanges.value.length > 0);
+/** What the template shows: the live diff while the panel is shown, else the last one (hidden). */
+const shownUnsavedChanges = computed<PresetCategory[]>(prev => (props.active ? unsavedChanges.value : (prev ?? [])));
+const shownHasUnsaved = computed(() => shownUnsavedChanges.value.length > 0);
 
 const basePresets = computed(() => {
   return savedPresets.value.filter(p => !p.basePresetId);
@@ -445,12 +454,12 @@ defineExpose({
 
         <!-- Unsaved changes list (max ~5 items before scroll) -->
         <div class="h-40 overflow-y-auto pb-5" >
-          <div v-if="!hasUnsaved" class="px-3 py-3 text-[10px] text-muted-foreground opacity-50">
+          <div v-if="!shownHasUnsaved" class="px-3 py-3 text-[10px] text-muted-foreground opacity-50">
             No changes in programmer
           </div>
           <div v-else class="py-1 px-1.5 space-y-0.5">
             <button
-              v-for="(category, idx) in unsavedChanges"
+              v-for="(category, idx) in shownUnsavedChanges"
               :key="idx"
               class="flex items-center gap-2 w-full px-2 py-1.5 rounded-sm text-xs hover:bg-accent/60 transition-colors group/ucat text-left"
               @click="handleUnsavedCategoryClick(category)"
@@ -613,7 +622,7 @@ defineExpose({
                   <!-- Create Variant button -->
                   <button
                     type="button"
-                    v-if="activeBaseId === preset.id && hasUnsaved && preset.type !== 'overwrite'"
+                    v-if="activeBaseId === preset.id && shownHasUnsaved && preset.type !== 'overwrite'"
                     class="flex items-center justify-center p-1.5 text-xs font-medium hover:opacity-100 opacity-60 transition-opacity text-foreground"
                     @click.stop="quickSaveVariant(preset)"
                     title="Create Variant from current changes"
@@ -624,7 +633,7 @@ defineExpose({
                   <!-- Overwrite button for base preset -->
                   <button
                     type="button"
-                    v-if="selectedPresetId === preset.id && hasUnsaved"
+                    v-if="selectedPresetId === preset.id && shownHasUnsaved"
                     class="flex items-center justify-center p-1.5 text-xs font-medium hover:opacity-100 opacity-60 transition-opacity"
                     @click.stop="handleOverwrite(preset)"
                     :title="`Overwrite Preset with current changes (${shortcutLabel('design.overwritePreset') ?? 'no shortcut'})`"
@@ -771,7 +780,7 @@ defineExpose({
                         </DropdownMenu>
 
                         <!-- Variant Overwrite -->
-                        <button type="button" v-if="selectedPresetId === variant.id && hasUnsaved" class="p-1.5 text-xs hover:opacity-100 opacity-60 text-foreground" @click.stop="handleOverwrite(variant)" title="Overwrite Variant">
+                        <button type="button" v-if="selectedPresetId === variant.id && shownHasUnsaved" class="p-1.5 text-xs hover:opacity-100 opacity-60 text-foreground" @click.stop="handleOverwrite(variant)" title="Overwrite Variant">
                           <Save class="size-3.5 shrink-0" />
                         </button>
                         
@@ -810,7 +819,7 @@ defineExpose({
           <Button
             variant="outline"
             class="mt-5 h-7 text-[10px] uppercase tracking-widest font-semibold gap-1.5"
-            :disabled="!hasUnsaved"
+            :disabled="!shownHasUnsaved"
             @click="quickSave"
             :title="`Save as new preset (${shortcutLabel('design.savePreset') ?? 'no shortcut'})`"
           >

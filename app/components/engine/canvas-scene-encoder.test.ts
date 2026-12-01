@@ -81,6 +81,32 @@ describe('CanvasSceneEncoder', () => {
     expect(enc.update([b], state())).toBeNull();
   });
 
+  it('a hinted update compares only the hinted fixtures while list and view state are the same', () => {
+    const a = makeBarFixture('a', 0.2, 0.5);
+    const b = makeBarFixture('b', 0.6, 0.5);
+    const list = [a, b];
+    const s = state();
+    const enc = new CanvasSceneEncoder();
+    enc.update(list, s);
+    enc.payload();
+    b.fixturePosition = { x: 0.7, y: 0.5 };
+    a.fixturePosition = { x: 0.1, y: 0.5 };
+    // Only b is hinted: a's change waits for the next full comparison.
+    expect(headers(enc.update(list, s, [b])!)).toHaveLength(1);
+    expect(headers(enc.update(list, s)!)).toHaveLength(1);
+    // Another view state object: the hint is not trusted, everything is compared.
+    a.fixturePosition = { x: 0.15, y: 0.5 };
+    expect(headers(enc.update(list, state(), [b])!)).toHaveLength(1);
+    // An unknown hinted fixture falls back to the full comparison.
+    const s2 = state();
+    enc.update(list, s2);
+    a.fixturePosition = { x: 0.3, y: 0.5 };
+    expect(headers(enc.update(list, s2, [makeBarFixture('x', 0, 0)])!)).toHaveLength(1);
+    // The complete payload holds every hinted change.
+    const full = headers(enc.payload());
+    expect(full).toHaveLength(2);
+  });
+
   it('a sync costs in proportion to the changed fixtures, not the scene', () => {
     // 20k fixtures: a sync with one moved fixture must stay far below a full encode.
     const fixtures = Array.from({ length: 20_000 }, (_, i) => makeBarFixture(`f${i}`, (i % 200) / 200, Math.floor(i / 200) / 100));
@@ -97,6 +123,17 @@ describe('CanvasSceneEncoder', () => {
       expect(headers(patch!).length).toBe(1);
     }
     expect(best).toBeLessThan(Math.max(fullMs / 10, 2));
+    // Drag frames with a hint: independent of the scene size.
+    const s = state();
+    enc.update(fixtures, s);
+    let hinted = Infinity;
+    for (let r = 0; r < 5; r++) {
+      fixtures[7]!.fixturePosition = { x: 0.6 + r / 100, y: 0.5 };
+      t = performance.now();
+      expect(headers(enc.update(fixtures, s, [fixtures[7]!])!).length).toBe(1);
+      hinted = Math.min(hinted, performance.now() - t);
+    }
+    expect(hinted).toBeLessThan(Math.max(best / 5, 0.5));
   });
 
   const canvasPkg = enginePkgDir('rs-engine-canvas');

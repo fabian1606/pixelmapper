@@ -158,6 +158,11 @@ export class CanvasSceneEncoder {
   private out: Uint8Array | null = null;
   /** True once a complete payload of the current layout was handed out. */
   private sent = false;
+  /** Payload index of each fixture of `layout`. */
+  private indexOf = new Map<Fixture, number>();
+  /** Inputs of the last `update` (a hinted update needs them unchanged). */
+  private lastFixtures: readonly Fixture[] | null = null;
+  private lastState: CanvasSceneState | null = null;
 
   /**
    * Forgets what was handed out: the next `update` returns null, so the
@@ -173,10 +178,31 @@ export class CanvasSceneEncoder {
    * for `WasmCanvas.patch_scene` while the record layout (same fixtures in
    * the same order) is the one of the last complete payload handed out —
    * an empty patch (count 0) when nothing changed — or null when the
-   * complete payload (`payload()`) must be sent instead.
+   * complete payload (`payload()`) must be sent instead. `hint`: the only
+   * fixtures that changed since the last update (a drag frame); used while
+   * the list and view state are the same objects as last time.
    */
-  update(fixtures: readonly Fixture[], state: CanvasSceneState): Uint8Array | null {
+  update(fixtures: readonly Fixture[], state: CanvasSceneState, hint?: Iterable<Fixture>): Uint8Array | null {
     const prev = this.layout;
+    const sameInputs = fixtures === this.lastFixtures && sameState(state, this.lastState);
+    this.lastFixtures = fixtures;
+    this.lastState = state;
+    if (hint && this.sent && sameInputs) {
+      // Drag frames: the caller knows which fixtures it changed and nothing
+      // else did (same list, same view state), so only those are compared.
+      const changed: Entry[] = [];
+      let known = true;
+      for (const f of hint) {
+        const i = this.indexOf.get(f);
+        if (i === undefined) { known = false; break; }
+        const e = this.refresh(prev[i]!, f, state);
+        if (e !== prev[i]) { prev[i] = e; changed.push(e); }
+      }
+      if (known) {
+        if (changed.length > 0) this.out = null;
+        return writePayload(changed);
+      }
+    }
     if (this.sent && fixtures.length === prev.length) {
       // Same layout so far: compare in place (no per-sync array of all records).
       const changed: Entry[] = [];
@@ -196,6 +222,7 @@ export class CanvasSceneEncoder {
       }
     }
     this.layout = fixtures.map(f => this.entry(f, state));
+    this.indexOf = new Map(this.layout.map((e, i) => [e.fixture, i]));
     this.out = null;
     this.sent = false;
     return null;
@@ -235,6 +262,12 @@ export class CanvasSceneEncoder {
     this.entries.set(f, entry);
     return entry;
   }
+}
+
+/** True when both view states hold the same values / objects. */
+function sameState(a: CanvasSceneState, b: CanvasSceneState | null): boolean {
+  return !!b && a.selectedIds === b.selectedIds && a.editingId === b.editingId && a.focusedHandle === b.focusedHandle
+    && a.mutedIds === b.mutedIds && a.highlightIds === b.highlightIds && a.marks === b.marks && a.face === b.face;
 }
 
 /** Index of the photometry cache in `recordDeps` (set after encoding). */
