@@ -1485,10 +1485,24 @@ export const useEngineStore = defineStore('engine', () => {
     throttledFlush();
   }
 
-  /** `flushEngineOutput` for canvas edits (drags; same `fixtures` hint). */
-  const triggerCanvasSync = (fixtures?: Iterable<Fixture>) => {
-    flushEngineOutput(fixtures);
+  /**
+   * `flushEngineOutput` for canvas edits (drags; same `fixtures` hint).
+   * `positionsOnly`: the fixtures' positions alone changed (drag frames),
+   * so their values are neither compared nor re-sent.
+   */
+  const triggerCanvasSync = (fixtures?: Iterable<Fixture>, positionsOnly = false) => {
+    if (positionsOnly && fixtures) moveFixtures(fixtures);
+    else flushEngineOutput(fixtures);
   };
+
+  /** `flushEngineOutput` for fixtures whose positions alone changed (values untouched). */
+  function moveFixtures(fixtures: Iterable<Fixture>): void {
+    const list = Array.isArray(fixtures) || fixtures instanceof Set ? fixtures : [...fixtures];
+    sync.hintMoved(list);
+    noteModel(list as readonly Fixture[] | ReadonlySet<Fixture>);
+    if (!initialized) return;
+    throttledFlush();
+  }
 
   /**
    * Lightweight alternative to triggerCanvasSync for use during continuous
@@ -2072,6 +2086,7 @@ export const useEngineStore = defineStore('engine', () => {
     bufferRevision,
     channelsRevision,
     layoutRevision,
+    patchRevision,
     channelValuesTick,
     overrideMap,
     setOverride,

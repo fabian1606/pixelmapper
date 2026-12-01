@@ -157,6 +157,15 @@ export class EngineSync {
     }
   }
 
+  /**
+   * Notes fixtures whose position alone changed (drag frames): their layout
+   * is compared, their chasers are not (a move leaves every value alone).
+   */
+  hintMoved(fixtures: Iterable<Fixture>): void {
+    if (this.layoutAll) return;
+    for (const p of fixtures) this.layoutPending.add(toRaw(p));
+  }
+
   /** The engine lost its state (reset / new engine): the next sync sends full packets. */
   invalidate(): void {
     this.queue = [];
@@ -241,6 +250,9 @@ export class EngineSync {
     const carried = this.carried;
     this.carried = new Map();
     const candidates = all ? fixtures : this.live(new Set([...this.layoutPending, ...this.chaserPending, ...carried.keys()]));
+    // Fixtures only moved (`hintMoved`) are not compared for chaser changes.
+    const chaserCandidates = all || this.layoutPending.size === 0 ? candidates
+      : this.live(new Set([...this.chaserPending, ...carried.keys()]));
     this.layoutAll = this.chaserAll = false;
     this.layoutPending.clear();
     this.chaserPending.clear();
@@ -269,7 +281,7 @@ export class EngineSync {
     const timingOthers: Fixture[] = [];
     trace('sync.chasers', () => {
       const bases = this.deps.globalBases();
-      for (const f of candidates) {
+      for (const f of chaserCandidates) {
         // Changes a channel sync already sent count for the effect stages only.
         const own = this.shadow.diffChasers(f, bases);
         const bits = own | (carried.size > 0 ? carried.get(f) ?? 0 : 0);

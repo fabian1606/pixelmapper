@@ -249,6 +249,11 @@ describe.skipIf(!coreReady)('incremental engine sync = full rebuild (randomized)
           for (const f of fs) { f.fixturePosition.x = rand(); f.fixturePosition.y = rand(); }
           store.triggerCanvasSync(fs);
         }],
+        ['move (drag frame, positions only)', () => {
+          const fs = [pick(flat()), pick(flat()), pick(flat())];
+          for (const f of fs) { f.fixturePosition.x = rand(); f.fixturePosition.y = rand(); }
+          store.triggerCanvasSync(fs, true);
+        }],
         ['move (command)', () => {
           const f = pick(flat());
           history.execute(new MoveFixtureCommand(flat(), [{ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }], [{ id: f.id, x: rand(), y: rand() }]));

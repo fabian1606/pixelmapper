@@ -257,12 +257,23 @@ function getSelectedFixtures(): Fixture[] {
   return selectedFixtures.value;
 }
 
+/**
+ * The selected fixtures for readers of their channel lists only (category
+ * tabs and markers): those change with the patch / channel lists
+ * (`patchRevision`) or the tree, not with every drag frame's positions.
+ */
+function getSelectedChannelFixtures(): Fixture[] {
+  if (toRaw(props.nodes) === toRaw(engineStore.sceneNodes)) void engineStore.patchRevision;
+  else void modelTick.value;
+  return selectedFixtures.value;
+}
+
 
 
 // Computed tabs visibility -------------------------------------------------
 
 const availableTabs = computed(() => {
-  return getAvailableCategories(getSelectedFixtures());
+  return getAvailableCategories(getSelectedChannelFixtures());
 });
 
 // Extension scope: in the position section, `signature` is the pan/tilt target
@@ -307,7 +318,7 @@ const activeTabFixtureCount = computed(() => {
 const modifiedCategories = computed<Set<ChannelCategoryKey>>(() => {
   // Chaser configs are plain objects: re-check on every channel value change.
   void engineStore.channelValuesTick;
-  const fixtures = getSelectedFixtures();
+  const fixtures = getSelectedChannelFixtures();
   // Channel values and motion / texture effects (shared with the timeline).
   const modified = programmedCategories(fixtures, engineStore.effects);
 

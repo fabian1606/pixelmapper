@@ -541,6 +541,8 @@ function updateHoveredFixture(e: MouseEvent) {
 onBeforeUnmount(() => canvasHover.setHovered(null));
 
 function handleMouseMove(e: MouseEvent) {
+  /** Fixtures a drag move changed (list order), for the collaboration broadcast. */
+  let dragged: readonly Fixture[] | undefined;
   // Swap state first, so the hover reflects this move's partner.
   if (onSwapMouseMove(e, rect())) { updateHoveredFixture(e); updateCursor(e); return; }
   if (effectOwnsPointer.value) {
@@ -551,6 +553,7 @@ function handleMouseMove(e: MouseEvent) {
     updateHoveredFixture(e);
     const changed = onMouseMove(e, rect());
     const t = interaction.value.type;
+    if (t === 'drag') dragged = changed;
     // Only the fixtures this move changed are re-encoded.
     if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync(changed);
     updateCursor(e);
@@ -562,16 +565,11 @@ function handleMouseMove(e: MouseEvent) {
   const world = viewportToWorld(e.clientX - r.left, e.clientY - r.top);
   liveBus.dispatch('cursor.move', { wx: world.x, wy: world.y, context: 'editor' });
 
-  // Broadcast live drag positions if dragging
-  if (interaction.value.type === 'drag') {
-    // Raw map, read once: a reactive read per fixture wrapped it anew each time.
-    const starts = toRaw(interaction.value.startPositions);
+  // Broadcast live drag positions if dragging: the fixtures this move
+  // changed are the dragged ones in list order (a scan of every fixture found the same).
+  if (interaction.value.type === 'drag' && dragged) {
     const fixtures: Array<{ id: string | number; x: number; y: number }> = [];
-    for (const f of props.fixtures) {
-      if (starts.has(f.id)) {
-        fixtures.push({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
-      }
-    }
+    for (const f of dragged) fixtures.push({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
     if (fixtures.length > 0) liveBus.dispatch('fixture.drag', { fixtures });
   }
 }

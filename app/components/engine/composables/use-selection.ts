@@ -562,8 +562,9 @@ export function useSelection(
       // Fixture position fields are plain (non-reactive), mutated directly above
       // for drag performance — bump layoutRevision so the position panel (and
       // any other layoutRevision-gated UI) stays live during the drag, exactly
-      // like the 3D gizmo's handleDragMove does via the same call.
-      engineStore.triggerCanvasSync(moved);
+      // like the 3D gizmo's handleDragMove does via the same call. Positions
+      // only: the sync compares no values of the moved fixtures.
+      engineStore.triggerCanvasSync(moved, true);
       return moved;
     } else if (iv.type === 'rotate') {
       const startAngle = Math.atan2(iv.startWorld.y - iv.centerWorld.y, iv.startWorld.x - iv.centerWorld.x);
