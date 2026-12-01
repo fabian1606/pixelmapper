@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use rs_engine_core::runtime_wasmtime::WasmtimeRuntime;
 
-use super::activity::{raise_thread_priority, OutputActivity};
+use super::activity::{configure_engine_pools, raise_thread_priority, OutputActivity};
 use super::clock::{SystemClock, WallClock};
 use super::command::EngineCommand;
 use super::core::{BackgroundJob, EngineCore, Frame};
@@ -122,6 +122,8 @@ pub struct EngineHandle {
 impl EngineHandle {
     /// Starts the engine thread with the native plugin runtime.
     pub fn spawn(config: RunnerConfig) -> Result<Self, String> {
+        // Render pool sized and set up before the engine's first frame.
+        configure_engine_pools();
         let runtime = WasmtimeRuntime::new().map_err(|e| format!("plugin runtime failed to start: {e:?}"))?;
         let outbox = UiOutbox::start();
         let events = outbox.clone();

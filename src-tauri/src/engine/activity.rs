@@ -80,6 +80,54 @@ pub fn raise_thread_priority(period: std::time::Duration, computation: std::time
     }
 }
 
+// ── Render thread pool ───────────────────────────────
+
+/// Render worker threads: the performance cores minus one (the engine
+/// thread, the Tokio sink tasks and the UI keep a performance core; the
+/// efficiency cores are left to them and to the background pool). Render
+/// loops are memory-bound, so more workers buy little and cost jitter.
+/// `PM_ENGINE_THREADS` overrides it (measurements).
+pub fn render_threads() -> usize {
+    if let Some(n) = std::env::var("PM_ENGINE_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0) {
+        return n;
+    }
+    let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    #[cfg(target_os = "macos")]
+    let performance = mac::sysctl_u32("hw.perflevel0.physicalcpu").map(|n| n as usize).unwrap_or(all / 2);
+    #[cfg(not(target_os = "macos"))]
+    let performance = all / 2;
+    performance.saturating_sub(1).max(2).min(all)
+}
+
+/// Sizes the engine's render pool and sets up its threads (once per
+/// process, before the first frame): render workers at user-interactive QoS
+/// like the engine thread, the background pool (layout jobs) at utility
+/// QoS so it never takes cores from a frame.
+pub fn configure_engine_pools() {
+    use rs_engine_core::engine::par::{configure, PoolConfig, PoolRole};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // `PM_ENGINE_THREADS=default`: rayon's own pool (before/after measurements).
+        if std::env::var("PM_ENGINE_THREADS").is_ok_and(|v| v == "default") {
+            return;
+        }
+        let threads = render_threads();
+        let setup = std::sync::Arc::new(|role: PoolRole| {
+            #[cfg(target_os = "macos")]
+            match role {
+                PoolRole::Render => mac::set_qos_user_interactive(),
+                PoolRole::Background => mac::set_qos_utility(),
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = role;
+        });
+        // A pool built before (tests in one process) stays as it is.
+        if let Err(e) = configure(PoolConfig { render_threads: threads, background_threads: 2, setup: Some(setup) }) {
+            eprintln!("[engine] render pool already running ({e}); keeping it");
+        }
+    });
+}
+
 /// Minimal libSystem / Mach FFI for the engine thread's scheduling.
 #[cfg(target_os = "macos")]
 mod mac {
@@ -87,6 +135,8 @@ mod mac {
 
     /// `QOS_CLASS_USER_INTERACTIVE` from `<sys/qos.h>`.
     const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    /// `QOS_CLASS_UTILITY` from `<sys/qos.h>`.
+    const QOS_CLASS_UTILITY: u32 = 0x11;
     /// `THREAD_TIME_CONSTRAINT_POLICY` from `<mach/thread_policy.h>`.
     const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
     /// `THREAD_TIME_CONSTRAINT_POLICY_COUNT` (number of `u32` fields).
@@ -111,11 +161,28 @@ mod mac {
 
     unsafe extern "C" {
         fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        fn sysctlbyname(name: *const std::ffi::c_char, oldp: *mut std::ffi::c_void, oldlenp: *mut usize, newp: *mut std::ffi::c_void, newlen: usize) -> i32;
         fn mach_thread_self() -> u32;
         fn mach_task_self() -> u32;
         fn mach_port_deallocate(task: u32, name: u32) -> i32;
         fn mach_timebase_info(info: *mut TimebaseInfo) -> i32;
         fn thread_policy_set(thread: u32, flavor: u32, policy_info: *const u32, count: u32) -> i32;
+    }
+
+    /// Utility QoS for the current thread (background builds).
+    pub fn set_qos_utility() {
+        // SAFETY: plain libSystem call on the current thread with valid constants.
+        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+    }
+
+    /// A u32 sysctl value by name (e.g. `hw.perflevel0.physicalcpu`).
+    pub fn sysctl_u32(name: &str) -> Option<u32> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let mut value: u32 = 0;
+        let mut len = std::mem::size_of::<u32>();
+        // SAFETY: valid NUL-terminated name and an out buffer of `len` bytes.
+        let rc = unsafe { sysctlbyname(name.as_ptr(), &mut value as *mut u32 as *mut std::ffi::c_void, &mut len, std::ptr::null_mut(), 0) };
+        (rc == 0 && len == std::mem::size_of::<u32>()).then_some(value)
     }
 
     /// User-interactive QoS for the current thread.
