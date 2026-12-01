@@ -9,8 +9,11 @@
  * `ready`, so the peer sees one client and one ordered stream.
  *
  * Sends never block: `sendFrame` refuses while more than
- * `MAX_BUFFERED_BYTES` wait in the socket (the frame is dropped; the next
- * one carries the newer state anyway).
+ * `max(MAX_BUFFERED_BYTES, frame size)` wait in the socket (the frame is
+ * dropped; the next one carries the newer state anyway). Scaling the limit
+ * with the frame keeps "at most about one older frame queued" for frame
+ * sets larger than the fixed limit (1,960 universes ≈ 1 MB), which a fixed
+ * 256 KiB would refuse whenever the previous frame had not fully drained.
  */
 import { RELAY_ABNORMAL_CLOSE, type RelayCommand, type RelayEvent } from './relay-protocol';
 
@@ -89,10 +92,14 @@ export class RelaySocket {
     return this.ws?.bufferedAmount ?? 0;
   }
 
-  /** Sends one sink frame when ready and not backpressured. */
+  /**
+   * Sends one sink frame when ready and not backpressured: refused while
+   * more than `max(MAX_BUFFERED_BYTES, data.byteLength)` bytes wait, i.e.
+   * while more than about one older frame is still queued.
+   */
   sendFrame(data: Uint8Array): FrameSendResult {
     if (!this.canSend() || !this.ready) return 'down';
-    if (this.ws.bufferedAmount > MAX_BUFFERED_BYTES) return 'busy';
+    if (this.ws.bufferedAmount > Math.max(MAX_BUFFERED_BYTES, data.byteLength)) return 'busy';
     try {
       this.ws.send(data);
       return 'sent';

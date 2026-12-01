@@ -12,7 +12,7 @@ import { SinkSocketRelays } from '../sink-socket-relay';
 import type { SinkAssignment } from '../engine-host';
 import { SinkRuntime, STATS_INTERVAL_MS } from './sink-runtime';
 import { MAX_BUFFERED_BYTES } from './relay-socket';
-import { encodeFrameSet } from './frame-set';
+import { encodeFrameSet, universeFrameSetSize, writeUniverseFrameSet } from './frame-set';
 import { WORKER_ID_BASE, targetProblem } from './artnet-driver';
 
 // ── Fakes ──────────────────────────────────────
@@ -83,6 +83,20 @@ describe('frame-set parity', () => {
     const a = new Uint8Array(512).map((_, i) => i & 0xff);
     const entries = [{ route: 1, data: a }, { route: 300, data: a.subarray(0, 10) }, { route: 0, data: a }, { route: 2, data: new Uint8Array(0) }, { route: 3, data: new Uint8Array(600) }];
     for (const sync of [true, false]) expect(encodeFrameSet(entries, sync)).toEqual(connectorEncodeFrameSet(entries, sync));
+  });
+});
+
+describe('universe frame-set writer', () => {
+  it('writes the same bytes as encodeFrameSet into a reused buffer', () => {
+    const dmx = Uint8Array.from({ length: 512 * 4 }, (_, i) => (i * 13) & 0xff);
+    const routes = Uint16Array.from([3, 1, 65535]);
+    const offsets = Uint32Array.from([1024, 0, 1536]);
+    const out = new Uint8Array(universeFrameSetSize(3)).fill(0xee);
+    for (const sync of [true, false]) {
+      writeUniverseFrameSet(out, routes, offsets, dmx, sync);
+      const entries = [...routes].map((route, i) => ({ route, data: dmx.subarray(offsets[i]!, offsets[i]! + 512) }));
+      expect(out).toEqual(connectorEncodeFrameSet(entries, sync));
+    }
   });
 });
 
@@ -212,6 +226,62 @@ describe('SinkRuntime with relays', () => {
     expect(stats).toHaveLength(1);
     expect(stats[0]).toMatchObject({ connectorId: 'a', drops: 4, lastSendAt: 1000 + STATS_INTERVAL_MS + 1 });
     expect((stats[0] as { fps: number }).fps).toBe(11);
+  });
+
+  it('scales the backpressure limit with the frame set: ~1 MB sets go out while at most one older set is queued', async () => {
+    const { runtime, relays, handlers, events } = setup();
+    const n = 1960;
+    runtime.setSinks([sink('a', Array.from({ length: n }, (_, i) => ({ universe: i + 1, target: { ip: '10.0.0.9', portAddress: i } })))]);
+    const socket = relays.openSocket(URL, handlers);
+    await flush();
+    const ws = FakeWebSocket.all[0]!;
+    ws.open();
+    socket.setReady(true);
+    await flush();
+    const dmx = frame(n);
+    runtime.frame(dmx, 1000);
+    const size = ws.binaries()[0]!.length;
+    expect(size).toBeGreaterThan(MAX_BUFFERED_BYTES);
+    // Half a set still queued (> 256 KiB): sent (a fixed 256 KiB limit dropped it).
+    ws.bufferedAmount = size / 2;
+    runtime.frame(dmx, 1016);
+    // More than one whole set queued: dropped (latest state wins, counted).
+    ws.bufferedAmount = size + 1;
+    runtime.frame(dmx, 1032);
+    ws.bufferedAmount = 0;
+    runtime.frame(dmx, 1000 + STATS_INTERVAL_MS);
+    expect(ws.binaries()).toHaveLength(3);
+    expect(events.find(e => e.type === 'sink.stats')).toMatchObject({ drops: 1 });
+    // Every set carries all universes, byte for byte.
+    const set = decodeFrameSet(ws.binaries()[2]!)!;
+    expect(set.entries).toHaveLength(n);
+    expect(set.entries[n - 1]).toMatchObject({ route: n });
+    expect(set.entries[n - 1]!.data).toEqual(dmx.subarray((n - 1) * 512, n * 512));
+  });
+
+  it('allocates route ids like before (smallest free id, kept ids stable) and plans per frame length', async () => {
+    const { runtime, relays, handlers } = setup();
+    const t = (p: number) => ({ nodeId: 'N', portAddress: p });
+    runtime.setSinks([sink('a', [{ universe: 1, target: t(1) }, { universe: 2, target: t(2) }, { universe: 3, target: t(3) }])]);
+    runtime.setSinks([sink('a', [{ universe: 1, target: t(1) }, { universe: 3, target: t(3) }, { universe: 4, target: t(4) }, { universe: 5, target: t(5) }])]);
+    const socket = relays.openSocket(URL, handlers);
+    await flush();
+    const ws = FakeWebSocket.all[0]!;
+    ws.open();
+    socket.setReady(true);
+    await flush();
+    runtime.frame(frame(5), 0);
+    // Route 2 was dropped while 4 and 5 were added: ids 1 and 3 stay; the ids of
+    // the previous table (incl. 2) count as taken during the rebuild, so the new ones get 4 and 5.
+    expect(JSON.parse(ws.texts()[0]!).routes.map((r: { route: number; portAddress: number }) => [r.portAddress, r.route])).toEqual([[1, 1], [3, 3], [4, 4], [5, 5]]);
+    // Next rebuild: id 2 is free again and is the smallest.
+    runtime.setSinks([sink('a', [{ universe: 1, target: t(1) }, { universe: 3, target: t(3) }, { universe: 4, target: t(4) }, { universe: 5, target: t(5) }, { universe: 2, target: t(6) }])]);
+    runtime.frame(frame(5), 0);
+    expect(JSON.parse(ws.texts().at(-1)!).routes.map((r: { route: number; portAddress: number }) => [r.portAddress, r.route])).toEqual([[1, 1], [3, 3], [4, 4], [5, 5], [6, 2]]);
+    expect(decodeFrameSet(ws.binaries().at(-1)!)!.entries.map(e => [e.route, e.data[0]])).toEqual([[1, 1], [3, 3], [4, 4], [5, 5], [2, 2]]);
+    // A shorter frame re-plans: universes past it are left out.
+    runtime.frame(frame(3), 16);
+    expect(decodeFrameSet(ws.binaries().at(-1)!)!.entries.map(e => e.route)).toEqual([1, 3, 2]);
   });
 
   it('reports a rejected route table and refused targets as non-fatal sink errors', async () => {

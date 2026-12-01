@@ -49,3 +49,40 @@ export function encodeFrameSet(entries: readonly FrameSetEntry[], sync: boolean)
   }
   return out;
 }
+
+/** Bytes of one universe entry (header + 512 slots) in a frame set. */
+const UNIVERSE_ENTRY_BYTES = ENTRY_HEADER_BYTES + MAX_DMX_LENGTH;
+
+/** Size of a frame set with `count` full-universe entries (`writeUniverseFrameSet`). */
+export function universeFrameSetSize(count: number): number {
+  return HEADER_BYTES + count * UNIVERSE_ENTRY_BYTES;
+}
+
+/**
+ * Writes a frame set of full universes straight from the rendered frame into
+ * `out` (exactly `universeFrameSetSize(routes.length)` bytes, reusable
+ * between frames): entry `i` = route `routes[i]` with the 512 bytes of
+ * `dmx` at `offsets[i]`. Same bytes as `encodeFrameSet` with the matching
+ * entries (parity-tested), without per-frame entry objects or a new buffer.
+ * The caller guarantees valid routes (1–65535) and `offsets[i] + 512 ≤ dmx.length`.
+ */
+export function writeUniverseFrameSet(out: Uint8Array, routes: Uint16Array, offsets: Uint32Array, dmx: Uint8Array, sync: boolean): void {
+  const count = routes.length;
+  out[0] = 0x50; // 'P'
+  out[1] = 0x4d; // 'M'
+  out[2] = 0x01;
+  out[3] = sync ? 0x01 : 0;
+  out[4] = count & 0xff;
+  out[5] = (count >> 8) & 0xff;
+  let o = HEADER_BYTES;
+  for (let i = 0; i < count; i++) {
+    const route = routes[i]!;
+    const from = offsets[i]!;
+    out[o] = route & 0xff;
+    out[o + 1] = (route >> 8) & 0xff;
+    out[o + 2] = MAX_DMX_LENGTH & 0xff;
+    out[o + 3] = (MAX_DMX_LENGTH >> 8) & 0xff;
+    out.set(dmx.subarray(from, from + MAX_DMX_LENGTH), o + ENTRY_HEADER_BYTES);
+    o += UNIVERSE_ENTRY_BYTES;
+  }
+}
