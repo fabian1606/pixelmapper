@@ -44,6 +44,137 @@ function exactFragment(fixture: Fixture, stored: FixtureFragment): FixtureFragme
   return json === stored.json ? stored : makeFragment(fixture.id, json);
 }
 
+// ── Incremental capture ──────────────────────────────────────────────────────
+
+/** One node list of the last captured tree. */
+interface ListMemo {
+  /** The live list's nodes (raw), as captured. */
+  src: SceneNode[];
+  /** Doc nodes of `src` (shared with the docs handed out: never mutated). */
+  out: DocNode[];
+  /** Memo of each group's children, by index in `src`. */
+  groups: Map<number, ListMemo>;
+}
+
+/** Doc group of a live group (children given). */
+function docGroupOf(group: FixtureGroup, children: DocNode[]): DocGroup {
+  return {
+    kind: 'group',
+    id: group.id,
+    name: group.name,
+    expanded: group.expanded,
+    ...(group.links.length ? { links: group.links.map(f => f.id) } : {}),
+    children,
+  };
+}
+
+/** True when `doc` still describes the fields of `group` (children aside). */
+function sameGroupFields(doc: DocGroup, group: FixtureGroup): boolean {
+  if (doc.id !== group.id || doc.name !== group.name || doc.expanded !== group.expanded) return false;
+  const links = group.links;
+  const ids = doc.links;
+  if (!ids) return links.length === 0;
+  if (ids.length !== links.length) return false;
+  for (let i = 0; i < links.length; i++) if (ids[i] !== links[i]!.id) return false;
+  return true;
+}
+
+/** Full capture of a node list (every fixture's fragment from the cache), with its memo. */
+function fullCapture(list: readonly SceneNode[], cache: FragmentCache): ListMemo {
+  const src = toRaw(list as SceneNode[]);
+  const out: DocNode[] = new Array(src.length);
+  const groups = new Map<number, ListMemo>();
+  const copy: SceneNode[] = new Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const node = toRaw(src[i]!);
+    copy[i] = node;
+    if (node instanceof FixtureGroup) {
+      const child = fullCapture(node.children, cache);
+      groups.set(i, child);
+      out[i] = docGroupOf(node, child.out);
+    }
+    else out[i] = cache.fragment(node as Fixture);
+  }
+  return { src: copy, out, groups };
+}
+
+/** True when every list of the tree holds the same nodes as captured in `memo`. */
+function sameTree(list: readonly SceneNode[], memo: ListMemo): boolean {
+  const src = toRaw(list as SceneNode[]);
+  const was = memo.src;
+  if (src.length !== was.length) return false;
+  for (let i = 0; i < src.length; i++) if (src[i] !== was[i]) return false;
+  for (const [i, child] of memo.groups) {
+    if (!sameTree((was[i] as FixtureGroup).children, child)) return false;
+  }
+  return true;
+}
+
+/** Changed fixtures per list memo above which the list gets a position map instead of `indexOf` scans. */
+const SCAN_LIMIT = 16;
+
+/**
+ * Doc nodes of the live tree when it has the same structure as `memo`
+ * (same lists of the same nodes): the memo's nodes with the fragments of
+ * `changes` replaced and group fields refreshed (copy on write, the memo
+ * follows). Null when the structure changed (full capture needed).
+ */
+function patchCapture(root: readonly SceneNode[], memo: ListMemo, changes: ReadonlySet<Fixture>, cache: FragmentCache): DocNode[] | null {
+  if (!sameTree(root, memo)) return null;
+  // List memo of every group (the tree is unchanged, so `parent` locates a fixture's list).
+  const byGroup = new Map<FixtureGroup, ListMemo>();
+  const collect = (m: ListMemo) => {
+    for (const [i, child] of m.groups) {
+      byGroup.set(m.src[i] as FixtureGroup, child);
+      collect(child);
+    }
+  };
+  collect(memo);
+  // Changed fixtures per list.
+  const perList = new Map<ListMemo, Fixture[]>();
+  for (const f of changes) {
+    const m = f.parent ? byGroup.get(toRaw(f.parent)) : memo;
+    if (!m) continue; // not in the tree (deleted, or its group is not)
+    const list = perList.get(m);
+    if (list) list.push(f);
+    else perList.set(m, [f]);
+  }
+  /** Applies the changes below `m` (depth first); returns its (possibly new) doc nodes. */
+  const apply = (m: ListMemo): DocNode[] | null => {
+    let out = m.out;
+    const set = (i: number, node: DocNode) => {
+      if (out === m.out) out = m.out.slice();
+      out[i] = node;
+    };
+    for (const [i, child] of m.groups) {
+      const before = child.out;
+      const children = apply(child);
+      if (!children) return null;
+      const group = m.src[i] as FixtureGroup;
+      const doc = m.out[i] as DocGroup;
+      if (children !== before || !sameGroupFields(doc, group)) set(i, docGroupOf(group, children));
+    }
+    const fixtures = perList.get(m);
+    if (fixtures) {
+      let positions: Map<SceneNode, number> | null = null;
+      if (fixtures.length > SCAN_LIMIT) {
+        positions = new Map();
+        for (let i = 0; i < m.src.length; i++) positions.set(m.src[i]!, i);
+      }
+      for (const f of fixtures) {
+        const i = positions ? (positions.get(f) ?? -1) : m.src.indexOf(f);
+        // Not where `parent` says: let the caller capture in full.
+        if (i < 0) return null;
+        const fragment = cache.fragment(f);
+        if (fragment !== out[i]) set(i, fragment);
+      }
+    }
+    m.out = out;
+    return out;
+  };
+  return apply(memo);
+}
+
 // ── Live doc ─────────────────────────────────────────────────────────────────
 
 export class LiveDoc {
@@ -85,28 +216,25 @@ export class LiveDoc {
   capture(): SnapshotDoc {
     const parts = this.host.parts();
     const head = serializeHead(parts);
-    const cache = this.cache;
-    const walk = (nodes: readonly SceneNode[]): DocNode[] => {
-      const out: DocNode[] = new Array(nodes.length);
-      for (let i = 0; i < nodes.length; i++) {
-        const node = toRaw(nodes[i]!);
-        if (node instanceof FixtureGroup) {
-          const group: DocGroup = {
-            kind: 'group',
-            id: node.id,
-            name: node.name,
-            expanded: node.expanded,
-            ...(node.links.length ? { links: node.links.map(f => f.id) } : {}),
-            children: walk(node.children),
-          };
-          out[i] = group;
-        }
-        else out[i] = cache.fragment(node as Fixture);
-      }
-      return out;
-    };
-    return { head, nodes: walk(parts.sceneNodes) };
+    const root = toRaw(parts.sceneNodes);
+    const changes = this.cache.takeChanges();
+    // Same tree as the last capture: patch its nodes with the changed
+    // fragments only (pointer compares over the tree, no per-fixture lookup).
+    const patched = changes && this.memo ? patchCapture(root, this.memo, changes, this.cache) : null;
+    if (patched) {
+      this.captureStats.patched++;
+      return { head, nodes: patched };
+    }
+    this.captureStats.full++;
+    this.memo = fullCapture(root, this.cache);
+    return { head, nodes: this.memo.out };
   }
+
+  /** How often `capture` patched the previous doc / walked the whole tree (tests, diagnostics). */
+  readonly captureStats = { patched: 0, full: 0 };
+
+  /** Tree of the last capture (list identities and the doc nodes built from them). */
+  private memo: ListMemo | null = null;
 
   /**
    * Rebuilds stale fragments until `deadline` (`performance.now()` value);

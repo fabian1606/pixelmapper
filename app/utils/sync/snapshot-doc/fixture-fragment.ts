@@ -28,11 +28,21 @@ export interface FixtureFragment {
   readonly json: string;
   /** `hash128(json)`. */
   readonly hash: string;
+  /**
+   * Content-defined chunk boundary candidate (the hash's last two hex digits
+   * masked by `CHUNK_CUT_MASK` are 0), computed once here instead of per
+   * fragment on every chunk encode (`DocChunker`).
+   */
+  readonly cut: boolean;
 }
+
+/** A fragment may end a storage chunk when its hash's last byte masked by this is 0 (1 in 64). */
+export const CHUNK_CUT_MASK = 0x3f;
 
 /** Fragment from its canonical JSON (id read from `id`, hash computed). */
 export function makeFragment(id: string | number, json: string, hash = hash128(json)): FixtureFragment {
-  return Object.freeze({ kind: 'fixture' as const, id, json, hash });
+  const cut = (parseInt(hash.slice(-2), 16) & CHUNK_CUT_MASK) === 0;
+  return Object.freeze({ kind: 'fixture' as const, id, json, hash, cut });
 }
 
 // ── Known-shape writer ───────────────────────────────────────────────────────

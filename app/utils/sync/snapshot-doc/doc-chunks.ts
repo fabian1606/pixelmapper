@@ -56,8 +56,6 @@ const MIN_CHUNK_CHARS = 64 * 1024;
 const MAX_CHUNK_CHARS = 1024 * 1024;
 /** And after this many fragments. */
 const MAX_CHUNK_FRAGMENTS = 4096;
-/** Boundary when the fragment hash's last hex digits are 0 (1 in 16·16). */
-const BOUNDARY_MASK = 0x3f;
 
 // ── Encoder (keeps chunks between writes) ────────────────────────────────────
 
@@ -65,6 +63,12 @@ const BOUNDARY_MASK = 0x3f;
 interface MemoChunk {
   fragments: readonly FixtureFragment[];
   chunk: DocChunk;
+  /**
+   * The chunk ended at a boundary its own fragments decide (size, count or
+   * a cut fragment), not only because the doc ended there: the same
+   * fragments from the same start end the chunk at the same place again.
+   */
+  natural: boolean;
 }
 
 /**
@@ -74,22 +78,30 @@ interface MemoChunk {
  */
 export class DocChunker {
   private memo = new Map<FixtureFragment, MemoChunk>();
+  /** Scene of the last encode and its tree / chunks (docs are immutable: same nodes = same result). */
+  private last: { nodes: readonly DocNode[]; tree: SkeletonNode[]; chunks: DocChunk[] } | null = null;
 
   /** Remember the chunks of a doc read from storage (their fragments are shared with it). */
   remember(fragments: readonly FixtureFragment[], chunks: readonly DocChunk[]): void {
     let at = 0;
     const next = new Map<FixtureFragment, MemoChunk>();
-    for (const chunk of chunks) {
+    chunks.forEach((chunk, k) => {
       const n = chunk.ids.length;
       const list = fragments.slice(at, at + n);
       at += n;
-      if (list.length > 0) next.set(list[0]!, { fragments: list, chunk });
-    }
+      // Every chunk but the last one ended at a boundary of its own.
+      if (list.length > 0) next.set(list[0]!, { fragments: list, chunk, natural: k < chunks.length - 1 });
+    });
     this.memo = next;
+    this.last = null;
   }
 
   /** Manifest and chunks of `doc` (chunks in order; reused ones are the same objects). */
   encode(doc: SnapshotDoc): { manifest: DocManifest; chunks: DocChunk[] } {
+    const last = this.last;
+    if (last && last.nodes === doc.nodes) {
+      return { manifest: { head: doc.head, tree: last.tree, chunks: last.chunks.map(c => c.key) }, chunks: last.chunks };
+    }
     const fragments: FixtureFragment[] = [];
     const tree = skeletonOf(doc.nodes, fragments);
     const chunks: DocChunk[] = [];
@@ -97,24 +109,42 @@ export class DocChunker {
     let start = 0;
     let chars = 0;
     for (let i = 0; i < fragments.length; i++) {
+      if (i === start) {
+        // A chunk start: the same fragments as a remembered chunk that ended
+        // at its own boundary give the same chunk (no per-fragment work).
+        const hit = this.memo.get(fragments[i]!);
+        if (hit?.natural && this.sameRun(hit.fragments, fragments, i)) {
+          chunks.push(hit.chunk);
+          next.set(fragments[i]!, hit);
+          i += hit.fragments.length - 1;
+          start = i + 1;
+          continue;
+        }
+      }
       const f = fragments[i]!;
       chars += f.json.length + 1;
       const count = i - start + 1;
-      const last = i === fragments.length - 1;
-      const boundary = last
-        || chars >= MAX_CHUNK_CHARS
+      const natural = chars >= MAX_CHUNK_CHARS
         || count >= MAX_CHUNK_FRAGMENTS
-        || (chars >= MIN_CHUNK_CHARS && (parseInt(f.hash.slice(-2), 16) & BOUNDARY_MASK) === 0);
-      if (!boundary) continue;
+        || (chars >= MIN_CHUNK_CHARS && f.cut);
+      if (!natural && i !== fragments.length - 1) continue;
       const list = fragments.slice(start, i + 1);
       const chunk = this.reuse(list) ?? buildChunk(list);
       chunks.push(chunk);
-      next.set(list[0]!, { fragments: list, chunk });
+      next.set(list[0]!, { fragments: list, chunk, natural });
       start = i + 1;
       chars = 0;
     }
     this.memo = next;
+    this.last = { nodes: doc.nodes, tree, chunks };
     return { manifest: { head: doc.head, tree, chunks: chunks.map(c => c.key) }, chunks };
+  }
+
+  /** True when `fragments` from `at` start with exactly the fragments of `run`. */
+  private sameRun(run: readonly FixtureFragment[], fragments: readonly FixtureFragment[], at: number): boolean {
+    if (at + run.length > fragments.length) return false;
+    for (let k = 1; k < run.length; k++) if (run[k] !== fragments[at + k]) return false;
+    return true;
   }
 
   /** The memoized chunk of exactly these fragments, if any. */

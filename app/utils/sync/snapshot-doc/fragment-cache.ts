@@ -50,6 +50,13 @@ export class FragmentCache {
   private prewarmAt = 0;
   private prewarmList: readonly Fixture[] | null = null;
   private prewarmEpoch = 0;
+  /**
+   * Fixtures whose fragment may differ from the one the last `takeChanges`
+   * caller saw (noted, rebuilt to a new fragment, scrub hits, seeds); null =
+   * unknown (every fixture). Lets `LiveDoc.capture` patch its previous doc
+   * instead of looking up every fixture's fragment.
+   */
+  private changes: Set<Fixture> | null = null;
   readonly stats: FragmentCacheStats = { built: 0, scrubHits: 0 };
 
   /** Notes changed fixtures; no argument / null = unknown (all stale). */
@@ -57,9 +64,26 @@ export class FragmentCache {
     if (!fixtures) {
       this.epoch++;
       this.dirty.clear();
+      this.changes = null;
       return;
     }
-    for (const f of fixtures) this.dirty.add(toRaw(f));
+    const changes = this.changes;
+    for (const f of fixtures) {
+      const raw = toRaw(f);
+      this.dirty.add(raw);
+      changes?.add(raw);
+    }
+  }
+
+  /**
+   * Fixtures whose fragment may have changed since the previous call (null =
+   * unknown: every fixture); starts a new change set. The first call after
+   * creation / `clear` returns null.
+   */
+  takeChanges(): Set<Fixture> | null {
+    const out = this.changes;
+    this.changes = new Set();
+    return out;
   }
 
   /** Forget everything (project switch). */
@@ -67,6 +91,7 @@ export class FragmentCache {
     this.entries = new WeakMap();
     this.dirty.clear();
     this.epoch++;
+    this.changes = null;
   }
 
   /**
@@ -75,6 +100,8 @@ export class FragmentCache {
    */
   seed(fixture: Fixture, fragment: FixtureFragment): void {
     const f = toRaw(fixture);
+    const previous = this.entries.get(f);
+    if (previous?.fragment !== fragment) this.changes?.add(f);
     this.entries.set(f, { fragment, epoch: this.epoch });
     this.dirty.delete(f);
   }
@@ -106,6 +133,7 @@ export class FragmentCache {
     const fragment = entry && entry.fragment.json === json && entry.fragment.id === f.id
       ? entry.fragment
       : makeFragment(f.id, json);
+    if (fragment !== entry?.fragment) this.changes?.add(f);
     this.entries.set(f, { fragment, epoch: this.epoch });
     this.dirty.delete(f);
     return fragment;
@@ -165,6 +193,7 @@ export class FragmentCache {
       if (json !== entry.fragment.json) {
         hits++;
         this.stats.scrubHits++;
+        this.changes?.add(f);
         this.entries.set(f, { fragment: makeFragment(f.id, json), epoch: this.epoch });
       }
     }

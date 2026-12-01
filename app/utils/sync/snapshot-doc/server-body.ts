@@ -58,11 +58,27 @@ export function utf8Length(text: string): number {
 }
 
 /**
+ * Sum of the fixture fragments' JSON lengths of `nodes` (a lower bound of
+ * the snapshot JSON's length), counted until it exceeds `limit`.
+ */
+function fragmentCharsUpTo(nodes: SnapshotDoc['nodes'], limit: number): number {
+  let chars = 0;
+  for (const node of nodes) {
+    chars += node.kind === 'group' ? fragmentCharsUpTo(node.children, limit - chars) : node.json.length;
+    if (chars > limit) return chars;
+  }
+  return chars;
+}
+
+/**
  * Request JSON `{ ...fields, snapshot: <doc as ProjectSnapshot JSON> }`, or
  * `json: null` when the snapshot exceeds `maxBytes`. The size is checked
  * from the parts' lengths before any large string is built.
  */
 export function snapshotRequestJson(fields: Record<string, unknown>, doc: SnapshotDoc, maxBytes = SERVER_SNAPSHOT_MAX_BYTES): SnapshotBody {
+  // Fixture texts alone over the limit: no parts list of the whole scene.
+  const fragmentChars = fragmentCharsUpTo(doc.nodes, maxBytes);
+  if (fragmentChars > maxBytes) return { json: null, bytes: fragmentChars };
   const parts = docJsonParts(doc);
   let chars = 0;
   for (const p of parts) chars += p.length;

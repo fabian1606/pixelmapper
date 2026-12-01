@@ -1,5 +1,7 @@
 import { isPlainObject } from '~/utils/sync/merge/values';
 import { canonicalStringify } from '~/utils/sync/snapshot-doc/canonical-json';
+import { hash128 } from '~/utils/sync/snapshot-doc/fragment-hash';
+import type { FixtureFragment } from '~/utils/sync/snapshot-doc/fixture-fragment';
 import type { DocNode, SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
@@ -25,7 +27,9 @@ import type { DocNode, SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-do
  * near V8's string length limit): SHA-256 over the canonical head (without
  * `clockEpoch`) and the scene tree, in which every fixture contributes the
  * 128-bit hash of its canonical fragment and every group its canonical
- * fields without `expanded`. Same normalized content ⇒ same hash; different
+ * fields without `expanded`; each node list is digested in blocks of 1024
+ * nodes (128-bit hash of the blocks' tokens, memoized per fragment block, so
+ * an edit re-digests only its block). Same normalized content ⇒ same hash; different
  * content ⇒ different hash (up to hash collisions). Its values differ from
  * `snapshotContentHash`'s; the two are never compared with each other.
  */
@@ -70,18 +74,53 @@ export async function snapshotContentHash(snapshot: unknown): Promise<string> {
 
 // ── Hash tree of a SnapshotDoc ───────────────────────────────────────────────
 
-/** Token text of a doc's scene tree (see the file header). */
+/** Nodes per hashed block of a node list (position-based, so equal content gives equal blocks). */
+const HASH_BLOCK = 1024;
+
+/** Block digests of fragment-only blocks, keyed by the block's first fragment (verified by identity). */
+const blockMemo = new WeakMap<FixtureFragment, { fragments: FixtureFragment[]; digest: string }>();
+
+/** Token of one node (a fixture's hash, or a group's fields and children). */
+function nodeToken(node: DocNode): string {
+  if (node.kind !== 'group') return `F${node.hash}`;
+  // Group fields without `expanded` (UI state), children as nested tokens.
+  const fields: Record<string, unknown> = { _type: 'group', id: node.id, name: node.name };
+  if (node.links !== undefined) fields.links = node.links;
+  return `G${canonicalStringify(fields)}(${treeTokens(node.children)})`;
+}
+
+/**
+ * Token text of a node list (see the file header): one digest per block of
+ * `HASH_BLOCK` consecutive nodes. Blocks of fixtures only are memoized by
+ * fragment identity, so hashing a doc after an edit re-digests the edited
+ * blocks only (fragments are shared between docs).
+ */
 function treeTokens(nodes: readonly DocNode[]): string {
   let out = '';
-  for (const node of nodes) {
-    if (node.kind !== 'group') {
-      out += `F${node.hash}`;
-      continue;
+  for (let start = 0; start < nodes.length; start += HASH_BLOCK) {
+    const end = Math.min(nodes.length, start + HASH_BLOCK);
+    const first = nodes[start]!;
+    let digest: string | null = null;
+    if (first.kind !== 'group') {
+      const hit = blockMemo.get(first);
+      if (hit && hit.fragments.length === end - start) {
+        let same = true;
+        for (let i = start + 1; same && i < end; i++) same = hit.fragments[i - start] === nodes[i];
+        if (same) digest = hit.digest;
+      }
     }
-    // Group fields without `expanded` (UI state), children as nested tokens.
-    const fields: Record<string, unknown> = { _type: 'group', id: node.id, name: node.name };
-    if (node.links !== undefined) fields.links = node.links;
-    out += `G${canonicalStringify(fields)}(${treeTokens(node.children)})`;
+    if (digest === null) {
+      let text = '';
+      let fragmentsOnly = true;
+      for (let i = start; i < end; i++) {
+        const node = nodes[i]!;
+        if (node.kind === 'group') fragmentsOnly = false;
+        text += nodeToken(node);
+      }
+      digest = hash128(text);
+      if (fragmentsOnly) blockMemo.set(first as FixtureFragment, { fragments: nodes.slice(start, end) as FixtureFragment[], digest });
+    }
+    out += `B${digest}`;
   }
   return out;
 }
