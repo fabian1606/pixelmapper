@@ -6,6 +6,7 @@ import { UpdateDmxCommand } from '~/components/engine/commands/update-dmx-comman
 import { requestFixtureChanges } from '~/utils/extensions/fixture-change-guard';
 import { patchStateAt, patchStateOf } from '~/utils/extensions/fixture-patch-state';
 import type { Fixture } from '~/utils/engine/core/fixture';
+import { FixtureListIndex } from '~/utils/engine/fixture-list-index';
 import {
   CELL_W,
   CELL_H,
@@ -66,8 +67,19 @@ const selection = computed<ReadonlySet<string | number>>(() => props.selectedIds
 const ownsSelection = computed(() => props.selectedIds === undefined);
 
 // ─── Universes ────────────────────────────────────────────────────────────────
-/** Fixtures by start universe — one pass over the scene per change. */
-const fixturesByUniverse = computed(() => groupFixturesByUniverse(engineStore.flatFixtures));
+/** Fixtures by start universe, rebuilt only when the list or a fixture's universe changed. */
+const universeIndex0 = new FixtureListIndex<Fixture, Map<number, Fixture[]>>(groupFixturesByUniverse, f => f.universe);
+/** Model changes since the last index lookup (store change feed). */
+const modelChanges = engineStore.subscribeModelChanges();
+/**
+ * Fixtures by start universe. A new Map per scene change as before (its
+ * readers, e.g. the cell memo, refresh per change), copied from the index
+ * instead of a pass over the scene.
+ */
+const fixturesByUniverse = computed(() => {
+  const list = engineStore.flatFixtures;
+  return new Map(universeIndex0.get(list, engineStore.fixtureListVersion(), modelChanges.take()));
+});
 const usedUniverses = computed(() => gridUniverses(fixturesByUniverse.value, props.universes));
 /** Universe → row index. */
 const universeIndex = computed(() => new Map(usedUniverses.value.map((u, i) => [u, i])));
@@ -253,6 +265,7 @@ onMounted(() => {
   nextTick(setupVisibilityTracking);
 });
 onUnmounted(() => {
+  modelChanges.close();
   scrollContainerRef.value?.removeEventListener('scroll', onScroll);
   stripObserver?.disconnect();
   rowObserver?.disconnect();

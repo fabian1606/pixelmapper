@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue';
+import { computed, ref, toRaw, type Ref } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Point } from './use-camera';
 import type { FixturePositionSnapshot } from '../commands/move-fixture-command';
@@ -105,7 +105,11 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     if (swapDrag.value || !opts.isAvailable()) return [];
     // Fixture positions are plain fields — layoutRevision is their change signal.
     void engineStore.layoutRevision;
-    const selected = selectedLeafFixtures(opts.getFixtures(), opts.selectedIds.value);
+    const list = opts.getFixtures();
+    // The store's list: its cover of the selection (same fixtures and order, no scan).
+    const selected = toRaw(list) === toRaw(engineStore.flatFixtures)
+      ? engineStore.coveredBy(opts.selectedIds.value)
+      : selectedLeafFixtures(list, opts.selectedIds.value);
     if (selected.length < 2 || selected.length > MAX_SWAP_HANDLES) return [];
     const face = currentFace();
     return selected.map((f) => {

@@ -1,9 +1,16 @@
 import { useEngineStore } from '~/stores/engine-store';
 import {
   buildUniverseChannelGroups,
-  fixturesByTouchedUniverse,
+  indexFixturesByTouchedUniverse,
+  touchedRange,
   type ChannelGroup,
 } from '~/components/design/universe-channel-groups';
+import type { ChangeCursor } from '~/stores/engine-sync/change-feed';
+import type { Fixture } from '~/utils/engine/core/fixture';
+import { FixtureListIndex } from '~/utils/engine/fixture-list-index';
+
+/** Fixtures by touched universe, kept across scene changes (one per engine store, with its change cursor). */
+const indexByStore = new WeakMap<object, { index: FixtureListIndex<Fixture, Map<number, Fixture[]>>; changes: ChangeCursor }>();
 
 export type { ChannelInfo, ChannelGroup } from '~/components/design/universe-channel-groups';
 
@@ -16,7 +23,17 @@ export function useUniverseInspector() {
    * channels touch the universe are visited (cached index per scene change).
    */
   function buildChannelGroups(universe: number): ChannelGroup[] {
-    const touching = fixturesByTouchedUniverse(engineStore.flatFixtures).get(universe) ?? [];
+    let shared = indexByStore.get(engineStore);
+    if (!shared) {
+      shared = {
+        index: new FixtureListIndex<Fixture, Map<number, Fixture[]>>(list => indexFixturesByTouchedUniverse(list), touchedRange),
+        changes: engineStore.subscribeModelChanges(),
+      };
+      indexByStore.set(engineStore, shared);
+    }
+    // Reading the list tracks every scene change, as before.
+    const list = engineStore.flatFixtures;
+    const touching = shared.index.get(list, engineStore.fixtureListVersion(), shared.changes.take()).get(universe) ?? [];
     return buildUniverseChannelGroups(touching, universe);
   }
 

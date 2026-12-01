@@ -13,6 +13,9 @@ import {
 } from '~/utils/connectors/binary-encoder';
 import { EngineSync, touchedFixturesOf } from '~/stores/engine-sync/engine-sync';
 import { FixtureIndex } from '~/stores/engine-sync/fixture-index';
+import { ChangeFeed } from '~/stores/engine-sync/change-feed';
+import { coveredFixtures, indexGroupsById } from '~/stores/engine-sync/selection-cover';
+import { FixtureListIndex } from '~/utils/engine/fixture-list-index';
 import type { Effect } from '~/utils/effects/types';
 import { cloneEffect, cloneEffects } from '~/utils/effects/defaults';
 import { applyEffectCycles } from '~/utils/effects/effect-cycles';
@@ -485,8 +488,16 @@ export const useEngineStore = defineStore('engine', () => {
     // kind ids and the extension data maps, without per-fixture arrays.
     const fixtureKinds = new Set<string | undefined>();
     const dataMaps: (Record<string, Record<string, unknown>> | undefined)[] = [projectExtension.extensionData];
-    for (const f of toRaw(flatFixtures.value)) {
-      fixtureKinds.add(f.kind?.id);
+    const list = toRaw(flatFixtures.value);
+    // Runs of the same kind (or none) add once (most projects: one kind or none).
+    let lastKind: string | undefined | null = null;
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i]!;
+      const kind = f.kind?.id;
+      if (kind !== lastKind) {
+        fixtureKinds.add(kind);
+        lastKind = kind;
+      }
       if (f.extensionData) dataMaps.push(f.extensionData);
     }
     for (const p of liveStore.pages) for (const w of p.widgets) dataMaps.push(w.extensionData);
@@ -560,6 +571,28 @@ export const useEngineStore = defineStore('engine', () => {
     return currentIndex().indexOf(toRaw(fixture));
   }
 
+  /** Groups of the tree by id, per flat list array (a new one per tree trigger). */
+  let groupIndex: { list: readonly Fixture[]; groups: Map<string | number, FixtureGroup[]> } | null = null;
+  /** Last `coveredBy` result (readers ask repeatedly for the same selection). */
+  let coveredMemo: { list: readonly Fixture[]; ids: ReadonlySet<string | number>; out: Fixture[] } | null = null;
+
+  /**
+   * Fixtures of the flat list covered by `ids` (selected themselves, through
+   * an ancestor group or a group they are linked into), in flat order: the
+   * same list as `flatFixtures.filter(f => isCoveredBySelection(f, ids))`,
+   * in proportion to the covered fixtures (`engine-sync/selection-cover.ts`).
+   * Reading it tracks `flatFixtures`. The result is shared: do not mutate it.
+   */
+  function coveredBy(ids: ReadonlySet<string | number>): Fixture[] {
+    const list = flatFixtures.value;
+    const index = currentIndex();
+    if (coveredMemo && coveredMemo.list === list && coveredMemo.ids === ids) return coveredMemo.out;
+    if (groupIndex?.list !== list) groupIndex = { list, groups: indexGroupsById(sceneNodes.value) };
+    const out = coveredFixtures(ids, index, groupIndex.groups);
+    coveredMemo = { list, ids, out };
+    return out;
+  }
+
   /** `fixtures` in flat list order (absent ones dropped). */
   function inFlatOrder(fixtures: Iterable<Fixture>): Fixture[] {
     const index = currentIndex();
@@ -580,6 +613,13 @@ export const useEngineStore = defineStore('engine', () => {
    */
   const channelValuesTick = ref(0);
 
+  /**
+   * Model change feed (engine-sync/change-feed.ts): the same notes as the
+   * save path's, for derived state updated per change (canvas records,
+   * view-switch heights). Unlike `liveDoc`, unknown notes always count.
+   */
+  const modelChanges = new ChangeFeed();
+
   // ── Universe tracking ─────────────────────────────────────────────────────
 
   /**
@@ -588,15 +628,24 @@ export const useEngineStore = defineStore('engine', () => {
    */
   const fixturesByUniverse = computed(() => {
     void patchRevision.value;
+    // A new Map per change as before, copied from an index that is rebuilt
+    // only when the list or a changed fixture's universe changed.
+    return new Map(universeLists.get(flatFixtures.value, currentIndex().version, universeChanges.take()));
+  });
+
+  /** Fixtures by start universe, kept across list arrays (see `FixtureListIndex`). */
+  const universeLists = new FixtureListIndex<Fixture, Map<number, Fixture[]>>((list) => {
     const map = new Map<number, Fixture[]>();
-    for (const fixture of flatFixtures.value) {
+    for (const fixture of list) {
       const u = fixture.universe;
-      const list = map.get(u);
-      if (list) list.push(fixture);
+      const at = map.get(u);
+      if (at) at.push(fixture);
       else map.set(u, [fixture]);
     }
     return map;
-  });
+  }, f => f.universe);
+  /** Model changes since the last `fixturesByUniverse` run. */
+  const universeChanges = modelChanges.subscribe();
 
   /** Universe numbers currently used by fixtures, as a Set (O(1) `has`). */
   const usedUniverseSet = computed(() => new Set(fixturesByUniverse.value.keys()));
@@ -635,6 +684,11 @@ export const useEngineStore = defineStore('engine', () => {
     parts: () => projectParts(),
     fixtures: () => flatFixtures.value,
   });
+  /** Notes changed fixtures for the save path and the change feed (no argument = unknown). */
+  function noteModel(fixtures?: readonly Fixture[] | ReadonlySet<Fixture> | null): void {
+    liveDoc.note(fixtures);
+    modelChanges.note(fixtures);
+  }
 
   const sync = new EngineSync({
     fixtures: () => flatFixtures.value,
@@ -642,7 +696,7 @@ export const useEngineStore = defineStore('engine', () => {
     gradientEffects: () => engineEffects(),
     globalBases: () => globalBases.value,
     withId: key => currentIndex().withId(key),
-    onModelWrite: fixtures => liveDoc.note(fixtures),
+    onModelWrite: fixtures => noteModel(fixtures),
   });
   let modifiersPacket: Uint8Array = new Uint8Array(0);
   /** Effects packet (0x17), framed; empty list until the first rebuild. */
@@ -1121,8 +1175,11 @@ export const useEngineStore = defineStore('engine', () => {
     onHistoryApplied((_origin, command) => {
       historyNoted = true;
       // Save path: the fixtures whose serialization the command may have changed.
-      liveDoc.note(serialTouchedFixtures(command));
+      const serialTouched = serialTouchedFixtures(command);
+      liveDoc.note(serialTouched);
       const touched = touchedFixturesOf(command);
+      // Change feed: everything the command may have changed (both hints).
+      modelChanges.note(serialTouched && touched ? [...serialTouched, ...touched] : null);
       // Value readers follow a history step synchronously when it may have
       // changed values (unknown commands, or touched fixtures whose chasers
       // differ from the last sync), as a deep reactive config notified.
@@ -1395,7 +1452,7 @@ export const useEngineStore = defineStore('engine', () => {
     // moves fixtures leaves them alone, as the former deep reactivity did).
     if (!list || sync.valuesChanged(list)) channelValuesTick.value++;
     sync.hint(list);
-    liveDoc.note(list);
+    noteModel(list as readonly Fixture[] | ReadonlySet<Fixture> | undefined);
     if (!initialized) return;
     throttledFlush();
   }
@@ -1418,7 +1475,7 @@ export const useEngineStore = defineStore('engine', () => {
     // One-shot iterables are read once, for both consumers.
     const list = fixtures && !Array.isArray(fixtures) && !(fixtures instanceof Set) ? [...fixtures] : fixtures;
     sync.hint(list, false);
-    liveDoc.note(list);
+    noteModel(list as readonly Fixture[] | ReadonlySet<Fixture> | undefined);
     if (!initialized) return;
     // A changed fixture list needs the full sync (layout first).
     if (sync.listChanged()) {
@@ -1575,7 +1632,7 @@ export const useEngineStore = defineStore('engine', () => {
       captureDoc: buildSnapshot,
       applyDoc: applyProjectDoc,
       prepareDoc: (doc, deadline) => liveDoc.prepare(doc, deadline),
-      noteChanged: fixtures => liveDoc.note(fixtures),
+      noteChanged: fixtures => noteModel(fixtures),
       replayContext: getReplayContext,
       engineStore: useEngineStore(),
     });
@@ -1966,6 +2023,18 @@ export const useEngineStore = defineStore('engine', () => {
     flatFixtures,
     getFixtureById,
     fixtureIndexOf,
+    /** Version of the flat list's content (bumps when fixtures are added, removed or reordered). */
+    fixtureListVersion: () => currentIndex().version,
+    coveredBy,
+    /** Every fixture of the flat list whose id is one of `ids` (list order per id). */
+    fixturesWithIds: (ids: Iterable<string | number>): Fixture[] => {
+      const index = currentIndex();
+      const out: Fixture[] = [];
+      for (const id of ids) for (const f of index.withId(String(id))) if (f.id === id) out.push(f);
+      return out;
+    },
+    /** A cursor on the model change feed (see `engine-sync/change-feed.ts`). */
+    subscribeModelChanges: () => modelChanges.subscribe(),
     fixturesByUniverse,
     usedUniverseSet,
     globalBases,

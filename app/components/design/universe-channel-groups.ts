@@ -73,6 +73,19 @@ export function fixturesByTouchedUniverse<F extends MapFixture>(fixtures: readon
   return index as Map<number, F[]>;
 }
 
+/** Packed first / last touched universe of a fixture (`first * 2^20 + last`, -1 = no channels). */
+export function touchedRange(fixture: MapFixture): number {
+  const channels = fixture.channels;
+  if (channels.length === 0) return -1;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const ch of channels) {
+    if (ch.addressOffset < min) min = ch.addressOffset;
+    if (ch.addressOffset > max) max = ch.addressOffset;
+  }
+  return universeOf(fixture.startAddress + min) * 1048576 + universeOf(fixture.startAddress + max);
+}
+
 /**
  * Build a flat 512-element channel map for a universe from the fixtures
  * touching it, then group contiguous assigned/unassigned runs.

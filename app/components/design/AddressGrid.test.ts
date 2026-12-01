@@ -26,6 +26,9 @@ const store = reactive({
   selectedIds: shallowRef<Set<string | number>>(new Set()),
   bufferRevision: ref(0),
   getOutputBuffer: () => new Uint8Array(0),
+  // Change feed of the real store: "unknown" every time (indexes rebuild per change).
+  fixtureListVersion: () => 0,
+  subscribeModelChanges: () => ({ take: () => null, close: () => {} }),
 });
 const executed: { fixture: TestFixture; before: number; after: number }[] = [];
 

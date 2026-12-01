@@ -136,6 +136,57 @@ describe('CanvasSceneEncoder', () => {
     expect(hinted).toBeLessThan(Math.max(best / 5, 0.5));
   });
 
+  it('updateChanged patches exactly what update would (named changes, new list arrays, scrub of a missed change)', () => {
+    const fixtures = Array.from({ length: 2000 }, (_, i) => makeBarFixture(`f${i}`, (i % 50) / 50, Math.floor(i / 50) / 40));
+    const plain = new CanvasSceneEncoder();
+    const inc = new CanvasSceneEncoder();
+    let s = state();
+    plain.encode(fixtures, s);
+    inc.encode(fixtures, s);
+    // Records (key → version-independent bytes) of a patch.
+    const records = (p: Uint8Array) => headers(p).map(h => h[0]);
+    for (let r = 0; r < 20; r++) {
+      const touched = [fixtures[(r * 37) % 2000]!, fixtures[(r * 91) % 2000]!];
+      for (const f of touched) f.fixturePosition = { x: f.fixturePosition.x + 0.001, y: f.fixturePosition.y };
+      // Every other round: a new array of the same list, and a selection change.
+      const list = r % 2 ? fixtures.slice() : fixtures;
+      if (r % 3 === 0) s = state({ selectedIds: new Set([`f${r}`]) });
+      const changed = new Set(touched);
+      // The selection's fixtures (old and new) are named by the caller.
+      for (const f of fixtures) if (f.id === `f${r}` || f.id === `f${r - 3}` || f.id === `f${r - 2}` || f.id === `f${r - 1}`) changed.add(f);
+      expect(records(inc.updateChanged(list, s, changed)!)).toEqual(records(plain.update(list, s)!));
+    }
+    // A change nobody named is found by the rotating window within n / 512 updates.
+    fixtures[1500]!.fixturePosition = { x: 0.99, y: 0.99 };
+    let found = false;
+    for (let k = 0; k < 4 && !found; k++) found = headers(inc.updateChanged(fixtures, s, [])!).length > 0;
+    expect(found).toBe(true);
+    // Complete payloads agree.
+    plain.update(fixtures, s);
+    expect(headers(inc.payload()).map(h => [h[0], h[2]])).toEqual(headers(plain.payload()).map(h => [h[0], h[2]]));
+  });
+
+  it('updateChanged costs the named changes, not the scene (100k fixtures)', () => {
+    const fixtures = Array.from({ length: 100_000 }, (_, i) => makeBarFixture(`f${i}`, (i % 400) / 400, Math.floor(i / 400) / 250));
+    const enc = new CanvasSceneEncoder();
+    const s = state();
+    enc.encode(fixtures, s);
+    let t = performance.now();
+    enc.update(fixtures.slice(), s);
+    const fullCompare = performance.now() - t;
+    let best = Infinity;
+    for (let r = 0; r < 5; r++) {
+      const f = fixtures[r * 1000]!;
+      f.fixturePosition = { x: 0.5, y: r / 10 };
+      const list = fixtures.slice();
+      t = performance.now();
+      expect(headers(enc.updateChanged(list, s, [f])!).length).toBeGreaterThanOrEqual(1);
+      best = Math.min(best, performance.now() - t);
+    }
+    // A new list array costs a pointer compare; no record is compared beyond the named ones + 512.
+    expect(best).toBeLessThan(Math.max(fullCompare / 4, 3));
+  }, 60_000);
+
   const canvasPkg = enginePkgDir('rs-engine-canvas');
   it.skipIf(!existsSync(join(canvasPkg, 'rs_engine_canvas_bg.wasm')))('round-trips through the canvas build', async () => {
     const mod = await import(join(canvasPkg, 'rs_engine_canvas.js'));

@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { ref, toRaw } from 'vue';
 import type { SelectionGestures } from '../canvas-features';
 import type { Json } from '@pixelmapper/extension-api';
 import type { Fixture } from '~/utils/engine/core/fixture';
@@ -180,6 +180,18 @@ export function useSelection(
   let beforeRotationSnapshot: FixtureRotationSnapshot[] = [];
   /** Figma-style alignment guides: per-axis sorted candidate centers, built once per drag. */
   let alignSession: AlignmentSession | null = null;
+  /** Inputs of the alignment session of the running drag, until its first pointer move builds it. */
+  let pendingAlign: { selectedIds: Set<string | number>; startPositions: Map<string | number, Point> } | null = null;
+
+  /**
+   * Fixtures covered by `ids` in list order: the store's cover (from the
+   * selected nodes) for the store's list, else a scan of the list.
+   */
+  function coveredFixtures(ids: Set<string | number>): readonly Fixture[] {
+    const list = getFixtures();
+    if (toRaw(list) === toRaw(engineStore.flatFixtures)) return engineStore.coveredBy(ids);
+    return list.filter(f => isCoveredBySelection(f, ids));
+  }
   /** Live guide/spacing data for the SVG overlay — null except while a drag has active matches. */
   const alignmentGuides = ref<AlignmentResult | null>(null);
 
@@ -347,8 +359,7 @@ export function useSelection(
     const startOrigins = new Map<string | number, Vec3>();
     let minStartZ = Infinity;
     beforeSnapshot = [];
-    for (const f of getFixtures()) {
-      if (!isCoveredBySelection(f, effectiveSelectedIds)) continue;
+    for (const f of coveredFixtures(effectiveSelectedIds)) {
       const z = Number.isFinite(f.positionZ) ? f.positionZ : 0;
       startPositions.set(f.id, canvasPoint(f));
       startOrigins.set(f.id, { x: f.fixturePosition.x, y: f.fixturePosition.y, z });
@@ -357,7 +368,9 @@ export function useSelection(
         ? { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z }
         : { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
     }
-    beginAlignmentSession(effectiveSelectedIds, startPositions);
+    // Built on the first pointer move of the drag (a click alone never needs it).
+    alignSession = null;
+    pendingAlign = { selectedIds: effectiveSelectedIds, startPositions };
     interaction.value = {
       type: 'drag', startWorld: world, startPositions, startOrigins,
       minStartZ: Number.isFinite(minStartZ) ? minStartZ : 0, face,
@@ -498,6 +511,11 @@ export function useSelection(
       // matched axes to candidate centers / equal spacings and grid-snaps
       // the rest (gridSpacing param).
       let snappedDx: number, snappedDy: number;
+      if (pendingAlign) {
+        // Same inputs as at the drag start: nothing has moved yet.
+        beginAlignmentSession(pendingAlign.selectedIds, pendingAlign.startPositions);
+        pendingAlign = null;
+      }
       if (alignSession) {
         const tolerance = ALIGN_TOLERANCE_PX / (getScale?.() ?? 1);
         const res = queryAlignment(alignSession, [dx, dy], [tolerance, tolerance], [spacing, spacing]);
@@ -667,6 +685,7 @@ export function useSelection(
 
     interaction.value = { type: 'idle' };
     alignSession = null;
+    pendingAlign = null;
     alignmentGuides.value = null;
     // The gesture's member caches end with it.
     dragMemberCache = null;

@@ -229,19 +229,18 @@ function handleBeforeChange(fixtures: Fixture[]) {
  */
 const selectedFixtures = computed<Fixture[]>((previous) => {
   const selectedIds = props.selectedIds;
-  let all: readonly Fixture[];
+  let next: Fixture[];
   if (toRaw(props.nodes) === toRaw(engineStore.sceneNodes)) {
-    // The store's tree: its flat list is the same traversal and tracks every
-    // tree trigger (moves and value edits do not change membership).
-    all = engineStore.flatFixtures;
+    // The store's tree: the store's cover of the selection (its flat list
+    // order; tracks every tree trigger like the flat list did).
+    next = selectedIds.size === 0 ? [] : engineStore.coveredBy(selectedIds);
   }
   else {
     // Another tree: track scene changes explicitly (mutated in place, so
     // `props.nodes` keeps its identity).
     void modelTick.value;
-    all = collectFixtures(props.nodes);
+    next = selectedIds.size === 0 ? [] : collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, selectedIds));
   }
-  const next = selectedIds.size === 0 ? [] : all.filter(f => isCoveredBySelection(f, selectedIds));
   return previous && sameFixtures(previous, next) ? previous : next;
 });
 

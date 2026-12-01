@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { ref } from 'vue';
 import { FixtureIndex } from '~/stores/engine-sync/fixture-index';
+import { coveredFixtures, indexGroupsById } from '~/stores/engine-sync/selection-cover';
 import { Fixture } from '~/utils/engine/core/fixture';
 import { WORLD_HEIGHT, WORLD_WIDTH } from '~/utils/engine/constants';
 import { useSelection, type CanvasHitTester } from './use-selection';
@@ -21,6 +22,8 @@ const fakeStore = {
   getFixtureById: (id: string | number) => { index.update(live); return index.byId(id); },
   fixtureIndexOf: (f: Fixture) => { index.update(live); return index.indexOf(f); },
   triggerCanvasSync() {},
+  // The store's selection cover over the live list (the real implementation).
+  coveredBy: (ids: ReadonlySet<string | number>) => { index.update(live); return coveredFixtures(ids, index, indexGroupsById(live)); },
 };
 vi.mock('~/stores/engine-store', () => ({ useEngineStore: () => fakeStore }));
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, watch, inject, nextTick } from 'vue';
+import { ref, onMounted, onBeforeUnmount, watch, inject, nextTick, toRaw } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import type { Interaction } from './composables/use-selection';
@@ -107,15 +107,87 @@ function syncFixtures() {
   syncScene(undefined);
 }
 
+/** Model changes since the last scene sync (store change feed). */
+const modelCursor = engineStore.subscribeModelChanges();
+
+/** View state of the last complete or incremental scene sync (copies of the id sets). */
+interface SyncedView {
+  list: readonly Fixture[];
+  selectedIds: Set<string | number>;
+  /** Fixtures the selection covered then. */
+  covered: readonly Fixture[];
+  muted: Set<string | number>;
+  highlight: Set<string | number>;
+  marks: Map<string | number, string>;
+  editingId: string | number | null;
+  focusedId: string | number | null;
+}
+let syncedView: SyncedView | null = null;
+
+/** True when `fixtures` is the store's flat list (the change feed covers it). */
+function isStoreList(fixtures: readonly Fixture[]): boolean {
+  return toRaw(fixtures) === toRaw(engineStore.flatFixtures);
+}
+
+/** The view state to remember after a sync. */
+function viewOf(list: readonly Fixture[], covered: readonly Fixture[] | null): SyncedView {
+  return {
+    list,
+    selectedIds: props.selectedIds,
+    covered: covered ?? engineStore.coveredBy(props.selectedIds),
+    muted: new Set(props.mutedIds ?? []),
+    highlight: new Set(props.highlightIds ?? []),
+    marks: new Map(props.marks ?? []),
+    editingId: props.editingId,
+    focusedId: props.focusedHandle?.fixtureId ?? null,
+  };
+}
+
+/** Ids in exactly one of `a`, `b`. */
+function idDiff(a: ReadonlySet<string | number>, b: ReadonlySet<string | number>): (string | number)[] {
+  const out: (string | number)[] = [];
+  for (const id of a) if (!b.has(id)) out.push(id);
+  for (const id of b) if (!a.has(id)) out.push(id);
+  return out;
+}
+
+/**
+ * Fixtures whose record may differ from the last sync: model changes of
+ * the change feed plus fixtures whose view state (selection cover, muted,
+ * highlighted, mark, edit mode, focused handle) changed. Null when unknown
+ * (first sync, unknown model change, another fixture list): compare all.
+ */
+function changedSinceSync(changes: Set<Fixture> | null): Set<Fixture> | null {
+  const last = syncedView;
+  if (!changes || !last || !isStoreList(props.fixtures)) return null;
+  const out = changes;
+  const addIds = (ids: Iterable<string | number>) => { for (const f of engineStore.fixturesWithIds(ids)) out.add(f); };
+  // Selection cover: the selection or the tree (groups, links) may have changed.
+  if (props.selectedIds !== last.selectedIds || props.fixtures !== last.list) {
+    for (const f of last.covered) out.add(f);
+    for (const f of engineStore.coveredBy(props.selectedIds)) out.add(f);
+  }
+  addIds(idDiff(last.muted, new Set(props.mutedIds ?? [])));
+  addIds(idDiff(last.highlight, new Set(props.highlightIds ?? [])));
+  const marks = props.marks ?? new Map();
+  for (const [id, mark] of marks) if (last.marks.get(id) !== mark) addIds([id]);
+  for (const id of last.marks.keys()) if (!marks.has(id)) addIds([id]);
+  const focusedId = props.focusedHandle?.fixtureId ?? null;
+  // Edit mode / handle focus: the old and new fixture (handle ids may change on one fixture).
+  addIds([last.editingId, props.editingId, last.focusedId, focusedId].filter((id): id is string | number => id !== null));
+  return out;
+}
+
 /**
  * Syncs the scene. `hint`: the only fixtures changed since the last sync
- * (drag frames), so the encoder compares just those.
+ * (drag frames), so the encoder compares just those. Without a hint the
+ * store's change feed and the view state changes name what to compare.
  */
 function syncScene(hint: Iterable<Fixture> | undefined) {
   if (!effectEngine && !local) return;
   // Only the changed records while the record layout stays (drag, selection);
   // the complete payload when it changed or a canvas is new (`invalidate`).
-  const patch = sceneEncoder.update(props.fixtures, {
+  const state = {
     selectedIds: props.selectedIds,
     editingId: props.editingId,
     focusedHandle: props.focusedHandle,
@@ -123,7 +195,15 @@ function syncScene(hint: Iterable<Fixture> | undefined) {
     highlightIds: props.highlightIds,
     marks: props.marks,
     face: face.value,
-  }, hint);
+  };
+  let patch: Uint8Array | null;
+  if (hint) patch = sceneEncoder.update(props.fixtures, state, hint);
+  else {
+    // Drag frames leave their changes in the feed: the next full sync re-checks them.
+    const changed = changedSinceSync(modelCursor.take());
+    patch = changed ? sceneEncoder.updateChanged(props.fixtures, state, changed) : sceneEncoder.update(props.fixtures, state);
+    syncedView = isStoreList(props.fixtures) ? viewOf(props.fixtures, null) : null;
+  }
   if (patch) {
     // Nothing changed: both canvases already show this scene.
     if (patch.length <= 8) return;
@@ -148,9 +228,11 @@ function syncScene(hint: Iterable<Fixture> | undefined) {
 // ─── Sync: Selection state only (CHEAP — no JSON, no R-Tree rebuild) ──────────────────────────
 function syncSelected() {
   if (!effectEngine && !local) return;
-  const arr = props.fixtures
-    .filter(f => isCoveredBySelection(f, props.selectedIds))
-    .map(f => String(f.id));
+  // The store's list: covered fixtures from the selected nodes (same list, same order).
+  const covered = isStoreList(props.fixtures)
+    ? engineStore.coveredBy(props.selectedIds)
+    : props.fixtures.filter(f => isCoveredBySelection(f, props.selectedIds));
+  const arr = covered.map(f => String(f.id));
   if (!local) effectEngine?.setCanvasSelected(arr);
   if (localCanvas) localCanvas.set_selected(arr);
 }
@@ -259,6 +341,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  modelCursor.close();
   unregisterCapture?.();
   unregisterCapture = null;
   if (rafId !== null) {

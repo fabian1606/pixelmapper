@@ -89,3 +89,101 @@ export function needsViewSwitch(
   if (fixtures.some(isFixtureOriented)) return true;
   return headHeightSpread(fixtures) * STAGE_SIZE_METERS > HEIGHT_SPREAD_THRESHOLD_M;
 }
+
+// ── Incremental tracker ──────────────────────────────────────────────────────
+
+/** Fixtures re-checked per update besides the changed ones (missed-change safety net). */
+const SCRUB_FIXTURES = 256;
+
+/**
+ * `needsViewSwitch` kept up to date per change: the number of oriented
+ * fixtures and the height extremes are updated from the changed fixtures
+ * (`update(list, sameList, changed)`), so a drag frame costs the moved
+ * fixtures, not a pass over every head. Recomputed in full when the list
+ * changed, the changes are unknown (null) or an extreme fixture moved
+ * inward. Same answer as `needsViewSwitch(list, boundViews)`.
+ *
+ * Each tracker remembers, on the fixture under its own symbols, the height
+ * range object and the orientation it counted (the range objects are the
+ * shared `heightRange` cache entries, so this adds no objects per fixture).
+ */
+export class ViewSwitchTracker {
+  private readonly countedRange = Symbol('viewSwitchRange');
+  private readonly countedOriented = Symbol('viewSwitchOriented');
+  private list: readonly ViewSwitchFixture[] | null = null;
+  private oriented = 0;
+  private min = Infinity;
+  private max = -Infinity;
+  private scrubAt = 0;
+  /** Full recomputes so far (tests, diagnostics). */
+  fullPasses = 0;
+
+  /**
+   * The view-switch answer for `list` after `changed` (null = unknown);
+   * `sameList` = the list holds the same fixtures as at the last update.
+   */
+  update(list: readonly ViewSwitchFixture[], sameList: boolean, changed: Iterable<ViewSwitchFixture> | null, boundViews: Iterable<ViewFace | undefined> = []): boolean {
+    if (!changed || !sameList || this.list === null || !this.patch(list, changed)) this.full(list);
+    this.list = list;
+    for (const v of boundViews) if (viewFaceOrDefault(v) !== 'top') return true;
+    if (this.oriented > 0) return true;
+    const spread = this.max > this.min ? this.max - this.min : 0;
+    return spread * STAGE_SIZE_METERS > HEIGHT_SPREAD_THRESHOLD_M;
+  }
+
+  /** Recomputes the counts over every fixture. */
+  private full(list: readonly ViewSwitchFixture[]): void {
+    this.fullPasses++;
+    const rangeKey = this.countedRange;
+    const orientedKey = this.countedOriented;
+    let oriented = 0;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const f of list as readonly Record<symbol, unknown>[]) {
+      const fixture = f as unknown as WithRange;
+      const o = isFixtureOriented(fixture);
+      f[orientedKey] = o;
+      if (o) oriented++;
+      const r = heightRange(fixture);
+      f[rangeKey] = r;
+      if (r.min < min) min = r.min;
+      if (r.max > max) max = r.max;
+    }
+    this.oriented = oriented;
+    this.min = min;
+    this.max = max;
+  }
+
+  /** Applies the changed fixtures (and a scrub window); false when a full recompute is needed. */
+  private patch(list: readonly ViewSwitchFixture[], changed: Iterable<ViewSwitchFixture>): boolean {
+    const rangeKey = this.countedRange;
+    const orientedKey = this.countedOriented;
+    const one = (f: Record<symbol, unknown>): boolean => {
+      const was = f[rangeKey] as HeightRange | undefined;
+      const wasOriented = f[orientedKey] as boolean | undefined;
+      // Not counted by this tracker (a new fixture): recount.
+      if (!was || wasOriented === undefined) return false;
+      const fixture = f as unknown as WithRange;
+      const o = isFixtureOriented(fixture);
+      if (o !== wasOriented) {
+        this.oriented += o ? 1 : -1;
+        f[orientedKey] = o;
+      }
+      const r = heightRange(fixture);
+      if (r === was) return true;
+      // An extreme moved inward: the new extreme is unknown.
+      if ((was.min === this.min && r.min > was.min) || (was.max === this.max && r.max < was.max)) return false;
+      f[rangeKey] = r;
+      if (r.min < this.min) this.min = r.min;
+      if (r.max > this.max) this.max = r.max;
+      return true;
+    };
+    for (const f of changed) if (!one(f as unknown as Record<symbol, unknown>)) return false;
+    const n = list.length;
+    for (let k = 0; k < Math.min(SCRUB_FIXTURES, n); k++) {
+      if (this.scrubAt >= n) this.scrubAt = 0;
+      if (!one(list[this.scrubAt++] as unknown as Record<symbol, unknown>)) return false;
+    }
+    return true;
+  }
+}

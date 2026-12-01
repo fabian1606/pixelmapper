@@ -26,7 +26,7 @@ import { useEngineStore } from '~/stores/engine-store';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import { useActiveEffect } from '~/composables/effects/use-active-effect';
-import { needsViewSwitch } from '~/utils/views/needs-view-switch';
+import { ViewSwitchTracker } from '~/utils/views/needs-view-switch';
 import { boundFace, collectBoundViews } from '~/utils/views/bound-views';
 import { DEFAULT_VIEW_FACE, type ViewFace } from '~/utils/views/view-faces';
 import { getStepGradient } from '~/utils/effects/gradient';
@@ -97,16 +97,35 @@ export const VIEW_SHORTCUT_IDS: Record<ViewFace, ShortcutId> = {
 
 // ── Composables ──────────────────────────────────────────────────────────────
 
-/** Whether the 2D editor offers faces other than `top` (view cube shown). */
+/** One visibility computed per engine store (its tracker keeps per-fixture state). */
+const visibleByStore = new WeakMap<object, ComputedRef<boolean>>();
+
+/**
+ * Whether the 2D editor offers faces other than `top` (view cube shown).
+ * One shared computed per store: `needsViewSwitch` kept up to date from the
+ * store's model change feed (`ViewSwitchTracker`), so a drag frame costs the
+ * moved fixtures instead of a pass over every head.
+ */
 export function useViewSwitchVisible(): ComputedRef<boolean> {
   const engineStore = useEngineStore();
+  const shared = visibleByStore.get(engineStore);
+  if (shared) return shared;
   const { flatFixtures, effects, modifiers, savedPresets, layoutRevision } = storeToRefs(engineStore);
-  return computed(() => {
+  const tracker = new ViewSwitchTracker();
+  const changes = engineStore.subscribeModelChanges();
+  let listVersion = -1;
+  const visible = computed(() => {
     // Fixtures are mutated in place; the layout revision bumps on every
     // position / orientation change, so it is the recompute signal.
     void layoutRevision.value;
-    return needsViewSwitch(flatFixtures.value, collectBoundViews(effects.value, modifiers.value, savedPresets.value));
+    const list = flatFixtures.value;
+    const version = engineStore.fixtureListVersion();
+    const sameList = version === listVersion;
+    listVersion = version;
+    return tracker.update(list, sameList, changes.take(), collectBoundViews(effects.value, modifiers.value, savedPresets.value));
   });
+  visibleByStore.set(engineStore, visible);
+  return visible;
 }
 
 /**

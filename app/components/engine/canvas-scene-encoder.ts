@@ -163,6 +163,8 @@ export class CanvasSceneEncoder {
   /** Inputs of the last `update` (a hinted update needs them unchanged). */
   private lastFixtures: readonly Fixture[] | null = null;
   private lastState: CanvasSceneState | null = null;
+  /** Position of the rotating safety-net window of `updateChanged`. */
+  private scrubAt = 0;
 
   /**
    * Forgets what was handed out: the next `update` returns null, so the
@@ -228,6 +230,48 @@ export class CanvasSceneEncoder {
     return null;
   }
 
+  /**
+   * `update` for a caller that knows every fixture whose record may have
+   * changed since the last update (`changed`: model changes and fixtures
+   * whose view state changed). While the record layout and face stay and a
+   * complete payload was handed out, only `changed` (plus a small rotating
+   * window, a safety net for a missed change) is compared — not every
+   * fixture. Otherwise the same as `update(fixtures, state)`.
+   */
+  updateChanged(fixtures: readonly Fixture[], state: CanvasSceneState, changed: Iterable<Fixture>): Uint8Array | null {
+    const prev = this.layout;
+    if (!this.sent || !this.lastState || state.face !== this.lastState.face || fixtures.length !== prev.length) {
+      return this.update(fixtures, state);
+    }
+    if (fixtures !== this.lastFixtures) {
+      // A new array of the same list (the store's list is new per tree trigger).
+      for (let i = 0; i < fixtures.length; i++) if (prev[i]!.fixture !== fixtures[i]) return this.update(fixtures, state);
+    }
+    this.lastFixtures = fixtures;
+    this.lastState = state;
+    const changedAt: number[] = [];
+    const visit = (i: number) => {
+      const e = this.refresh(prev[i]!, prev[i]!.fixture, state);
+      if (e !== prev[i]) {
+        prev[i] = e;
+        changedAt.push(i);
+      }
+    };
+    for (const f of changed) {
+      const i = this.indexOf.get(f);
+      if (i !== undefined) visit(i);
+    }
+    const n = prev.length;
+    for (let k = 0; k < Math.min(SCRUB_RECORDS, n); k++) {
+      if (this.scrubAt >= n) this.scrubAt = 0;
+      visit(this.scrubAt++);
+    }
+    if (changedAt.length === 0) return writePayload([]);
+    this.out = null;
+    changedAt.sort((a, b) => a - b);
+    return writePayload(changedAt.map(i => prev[i]!));
+  }
+
   /** Complete payload of the current scene (all records, in payload order). */
   payload(): Uint8Array {
     this.out ??= writePayload(this.layout);
@@ -269,6 +313,9 @@ function sameState(a: CanvasSceneState, b: CanvasSceneState | null): boolean {
   return !!b && a.selectedIds === b.selectedIds && a.editingId === b.editingId && a.focusedHandle === b.focusedHandle
     && a.mutedIds === b.mutedIds && a.highlightIds === b.highlightIds && a.marks === b.marks && a.face === b.face;
 }
+
+/** Records `updateChanged` re-checks per call besides the changed ones (missed-change safety net). */
+const SCRUB_RECORDS = 512;
 
 /** Index of the photometry cache in `recordDeps` (set after encoding). */
 const PHOTOMETRY_DEP = 4;
