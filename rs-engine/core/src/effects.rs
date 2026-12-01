@@ -30,11 +30,15 @@
 
 use std::collections::HashMap;
 
+#[path = "effect_cache.rs"]
+mod cache;
+
+use cache::{ClusterRefs, SegmentCache, TextureCache, TextureFrame};
 use crate::distribution::Grouping;
 use crate::engine::layout::{Cluster, LayoutIndex};
-use crate::motion::{mask, Segment};
+use crate::motion::{mask, MaskStack, Segment};
 use crate::engine::par::{self, Scatter};
-use crate::texture::{gain, PreparedTexture, Texture};
+use crate::texture::{gain, sparkle, strobe, PreparedTexture, Texture, TextureKind};
 use crate::timing::layer_progress;
 use crate::types::{Playback, RenderTarget, SpeedConfig, SpeedMode};
 use crate::view::{face_bit, FacePoints, ViewCache, ViewFace, VIEW_FACE_COUNT};
@@ -156,6 +160,10 @@ struct EffectPlan {
     targets: Vec<u32>,
     /// Per scaled target: its index in `clusters`.
     target_slot: Vec<u32>,
+    /// Static per-cluster data of each segment / texture (by index in the
+    /// effect; built on first use, see effect_cache.rs).
+    segments: Vec<Option<SegmentCache>>,
+    textures: Vec<Option<TextureCache>>,
 }
 
 impl EffectPlan {
@@ -237,6 +245,62 @@ fn cluster_factor(
     factor
 }
 
+/// Frame data of the cached factor path (one effect).
+struct CachedFrame<'a> {
+    effect: &'a EffectDef,
+    /// Eased progress per segment (`None` = inactive this frame).
+    eased: &'a [Option<f32>],
+    segs: &'a [&'a SegmentCache],
+    texs: &'a [(&'a PreparedTexture<'a>, TextureFrame<'a>)],
+    beat_time: f32,
+    time_ms: f32,
+    time_mode: bool,
+}
+
+impl CachedFrame<'_> {
+    /// Factor of plan cluster `k`: `cluster_factor` from the caches.
+    ///
+    /// # Safety
+    /// No other thread may evaluate cluster `k` concurrently (noise state).
+    #[inline]
+    unsafe fn factor(&self, k: usize) -> f32 {
+        let segments = &self.effect.segments;
+        let m = if segments.is_empty() {
+            1.0
+        } else {
+            let mut stack = MaskStack::default();
+            for (j, seg) in segments.iter().enumerate() {
+                let Some(q) = self.eased[j] else { continue }; // inactive: transparent
+                stack.add(seg.blend, self.segs[j].value(seg, q, k));
+            }
+            stack.finish()
+        };
+        let mut factor = m;
+        if factor > 0.0 {
+            // Texture stack bottom → top, starting at 1 (no change).
+            let mut stack = 1.0f32;
+            for (tex, data) in self.texs {
+                let (x, y) = data.points[k];
+                let strength = tex.k * tex.tex.anchor_weight(x, y, m);
+                if strength <= 0.0 {
+                    continue; // no strength here: transparent
+                }
+                let seed = data.seeds[k];
+                let n = match (tex.tex.kind, &data.noise) {
+                    // SAFETY: forwarded (cluster `k` is this chunk's).
+                    (TextureKind::Noise, Some(noise)) => unsafe { noise.value(k, seed) },
+                    (TextureKind::Sparkle, _) => sparkle(&tex.tex.params, seed, self.beat_time),
+                    (TextureKind::Strobe, _) => strobe(&tex.tex.params, seed, self.beat_time, self.time_ms, self.time_mode),
+                    _ => tex.value(seed, x, y, self.beat_time, self.time_ms, self.time_mode),
+                };
+                stack = tex.tex.blend.apply(stack, gain(strength, n));
+            }
+            factor = m * stack;
+        }
+        factor
+    }
+}
+
 /// Applies every effect to `buf` (working values 0–255). `seed_of` gives the
 /// per-head texture seed of (fixture hash, head, texture key).
 /// `layout_rev` identifies the layout `frame.layout` was built from.
@@ -255,13 +319,19 @@ pub fn render_effects(
     let parallel = frame.parallel && !serial;
     let mut frame_perms: HashMap<usize, Vec<u32>> = HashMap::new();
     let mut active: Vec<PreparedTexture> = Vec::new();
+    // Index in `effect.textures` (and strength) of every active texture.
+    let mut active_ids: Vec<(usize, f32)> = Vec::new();
     for (e, effect) in effects.iter().enumerate() {
         let motion_p = effect.motion.progress(frame.beat_time, frame.time_ms);
         let texture_p = effect.texture.progress(frame.beat_time, frame.time_ms);
         active.clear();
-        active.extend(
-            effect.textures.iter().filter_map(|t| t.strength_at(texture_p).map(|k| (t, k))).filter(|(_, k)| *k > 0.0).map(|(t, k)| t.prepare(k)),
-        );
+        active_ids.clear();
+        for (j, t) in effect.textures.iter().enumerate() {
+            if let Some(k) = t.strength_at(texture_p).filter(|k| *k > 0.0) {
+                active.push(t.prepare(k));
+                active_ids.push((j, k));
+            }
+        }
         if effect.segments.is_empty() && active.is_empty() {
             continue; // mask 1 and no texture: nothing changes
         }
@@ -276,17 +346,45 @@ pub fn render_effects(
         cache.factors.resize(plan.clusters.len(), 0.0);
         let clusters = &frame.layout.clusters;
         if serial {
+            // Random grouping: the original per-sample evaluation, one
+            // permutation cache over the frame.
             for (k, f) in cache.factors.iter_mut().enumerate() {
                 *f = cluster_factor(&ef, &clusters[plan.clusters[k] as usize], frame, seed_of, &mut frame_perms);
             }
         } else {
+            let plan = &mut cache.plans[e];
+            let refs = ClusterRefs { ids: &plan.clusters, clusters, targets: frame.targets, views: frame.views, fixture_hashes: frame.fixture_hashes, parallel };
+            // Segment / texture caches (built or rebuilt when changed).
+            plan.segments.resize_with(effect.segments.len(), || None);
+            for (j, seg) in effect.segments.iter().enumerate() {
+                if !plan.segments[j].as_ref().is_some_and(|c| c.matches(seg)) {
+                    plan.segments[j] = Some(SegmentCache::build(seg, &refs));
+                }
+            }
+            plan.textures.resize_with(effect.textures.len(), || None);
+            for &(j, _) in &active_ids {
+                let tex = &effect.textures[j];
+                if !plan.textures[j].as_ref().is_some_and(|c| c.matches(tex)) {
+                    plan.textures[j] = Some(TextureCache::build(tex, &refs, seed_of));
+                }
+            }
+            let eased: Vec<Option<f32>> = effect.segments.iter().map(|s| s.eased(motion_p)).collect();
+            let segs: Vec<&SegmentCache> = plan.segments.iter().map(|c| c.as_ref().expect("segment cache")).collect();
+            // Active textures with their frame data, in stack order.
+            let mut tex_frames: Vec<Option<TextureFrame>> = plan.textures.iter_mut().map(|c| c.as_mut().map(|c| c.frame(frame.beat_time))).collect();
+            let mut texs: Vec<(&PreparedTexture, TextureFrame)> = Vec::with_capacity(active.len());
+            for (a, &(j, _)) in active.iter().zip(&active_ids) {
+                texs.push((a, tex_frames[j].take().expect("texture cache")));
+            }
+            let fc = CachedFrame { effect, eased: &eased, segs: &segs, texs: &texs, beat_time: frame.beat_time, time_ms: frame.time_ms, time_mode: ef.time_mode };
             par::for_slices(&mut cache.factors, parallel, 1024, |start, out| {
-                let mut perms = HashMap::new();
-                for (k, f) in out.iter_mut().enumerate() {
-                    *f = cluster_factor(&ef, &clusters[plan.clusters[start + k] as usize], frame, seed_of, &mut perms);
+                for (j, f) in out.iter_mut().enumerate() {
+                    // SAFETY: chunks cover disjoint clusters.
+                    *f = unsafe { fc.factor(start + j) };
                 }
             });
         }
+        let plan = &cache.plans[e];
 
         // Phase B: scale every target of the plan by its cluster's factor.
         let factors = &cache.factors;

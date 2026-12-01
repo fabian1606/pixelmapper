@@ -74,7 +74,9 @@ fn main() {
             other => panic!("unknown argument {other}"),
         }
     }
-    let times: Vec<f32> = (0..12).map(|k| 900.0 + k as f32 * 137.0).collect();
+    // Coarse jumps, then a run of 16 ms ticks (caches that only advance).
+    let mut times: Vec<f32> = (0..12).map(|k| 900.0 + k as f32 * 137.0).collect();
+    times.extend((0..40).map(|k| 3000.0 + k as f32 * 16.0));
     for n in sizes {
         let strips = scale::strip_count(n);
         let cases: Vec<(&str, Variant, bool, Vec<EffectDef>, Vec<ModifierInstance>, bool)> = vec![
