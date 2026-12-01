@@ -86,7 +86,6 @@ describe.skipIf(!ENABLED)('persistence at scale: old vs new', () => {
       const { snapshotContentHash, docContentHash } = await import('~/utils/sync/snapshot-content-hash');
       const { LiveDoc } = await import('~/utils/sync/snapshot-doc/live-doc');
       const { deserializeDoc } = await import('~/utils/sync/snapshot-doc/doc-deserialize');
-      const { DocChunker } = await import('~/utils/sync/snapshot-doc/doc-chunks');
       const { snapshotRequestJson } = await import('~/utils/sync/snapshot-doc/server-body');
       const { IndexedDbProjectStore } = await import('~/utils/persistence/project-store');
       const { computeRebase } = await import('~/utils/sync/sync-rebase');
@@ -136,8 +135,7 @@ describe.skipIf(!ENABLED)('persistence at scale: old vs new', () => {
         live.scrub(performance.now() + 2);
         const edited = live.capture();
         const t1 = performance.now();
-        new DocChunker().encode(edited);
-        const t2 = performance.now();
+        const t2 = t1;
         await store.putWorkingSnapshot('p', { doc: edited });
         const t3 = performance.now();
         edits.push([t1 - t0, t2 - t1, t3 - t2]);
@@ -152,7 +150,7 @@ describe.skipIf(!ENABLED)('persistence at scale: old vs new', () => {
       row('content hash', ms(tOldHash), ms(tNewHash));
       row('IndexedDB write (Node emulation)', `${ms(tClone)} structuredClone`, `${ms(tFirstPut)} first (fake-indexeddb, all chunks)`);
       row('IndexedDB read (Node emulation)', '—', ms(tReadSame));
-      row('autosave after 1-pixel edit', `${ms(tOldAutosave)} (serialize + clone)`, `capture ${med(0).toFixed(1)} + encode ${med(1).toFixed(1)} + put ${med(2).toFixed(1)} ms (median of 5)`);
+      row('autosave after 1-pixel edit', `${ms(tOldAutosave)} (serialize + clone)`, `capture ${med(0).toFixed(1)} + chunk encode / put ${med(2).toFixed(1)} ms (median of 5)`);
       row('server body', `JSON.stringify of ${(JSON.stringify(oldSnap).length / 1e6).toFixed(0)} M chars`, `${body.json === null ? 'not built (over 40 MiB)' : 'built'} after ${ms(tBody)}, ${(body.bytes / 1048576).toFixed(0)} MiB`);
       row('heap', `project ${heapProject} MB, old snapshot +${heapOldSnap} MB`, `doc (fragments) +${heapDoc} MB`);
 

@@ -1151,7 +1151,9 @@ export const useEngineStore = defineStore('engine', () => {
 
     // Global bases are baked into unprogrammed channels by every sync
     // (`EngineSync`); a change of the bases re-bakes and re-sends every channel.
-    watch(globalBases, () => markChannelsDirty(), { deep: true });
+    // Save path: bases reach the model only through `bakeBase`, which reports
+    // every fixture it changed (`onModelWrite`), so this unknown hint is not one.
+    watch(globalBases, () => liveDoc.whileApplying(() => markChannelsDirty()), { deep: true });
 
     // Tempo layers to the worker: base tempo (the music) and the speed
     // multiplier separately — the engine switches speed on the next common beat.
@@ -1459,7 +1461,9 @@ export const useEngineStore = defineStore('engine', () => {
    * live fixtures whose serialization equals the doc's are kept.
    */
   function applyProjectDoc(doc: SnapshotDoc) {
-    applyRestored(liveDoc.deserialize(doc, true), doc.head.liveControllers ?? []);
+    const restored = liveDoc.deserialize(doc, true);
+    // The full flush of the install says "unknown": the cache is exact here.
+    liveDoc.whileApplying(() => applyRestored(restored, doc.head.liveControllers ?? []));
   }
 
   /** Installs a deserialized project (shared by `applyProjectSnapshot` / `applyProjectDoc`). */

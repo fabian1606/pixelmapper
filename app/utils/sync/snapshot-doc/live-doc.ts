@@ -4,7 +4,7 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { serializeHead, type ProjectParts, type RestoredProject } from '~/utils/engine/serialize';
 import { deserializeDoc, fixtureOfFragment } from './doc-deserialize';
 import { FragmentCache } from './fragment-cache';
-import type { FixtureFragment } from './fixture-fragment';
+import { fixtureJson, makeFragment, type FixtureFragment } from './fixture-fragment';
 import { forEachFragment, type DocGroup, type DocNode, type SnapshotDoc } from './snapshot-doc';
 
 /**
@@ -29,20 +29,56 @@ export interface LiveDocHost {
   fixtures(): readonly Fixture[];
 }
 
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+/**
+ * The fragment `fixture` serializes to right after it was parsed from
+ * `stored`: `stored` itself when the text is equal (keeps its hash), else a
+ * fresh one. Loading fills defaults (`rangeMin ?? 0`, `positionZ ?? 0`) and
+ * rebuilds kind fixtures, so a stored text is not always a fixed point;
+ * seeding the cache with the exact text keeps every later capture identical
+ * to a fresh serialization.
+ */
+function exactFragment(fixture: Fixture, stored: FixtureFragment): FixtureFragment {
+  const json = fixtureJson(fixture);
+  return json === stored.json ? stored : makeFragment(fixture.id, json);
+}
+
 // ── Live doc ─────────────────────────────────────────────────────────────────
 
 export class LiveDoc {
   readonly cache = new FragmentCache();
   /** Fixtures parsed ahead of an apply (`prepare`), consumed by `deserialize`. */
-  private prepared = new WeakMap<FixtureFragment, Fixture>();
+  private prepared = new WeakMap<FixtureFragment, { fixture: Fixture; exact: FixtureFragment }>();
   /** Resume state of `prepare` (doc and its fragments in order). */
   private preparing: { doc: SnapshotDoc; fragments: FixtureFragment[]; at: number } | null = null;
 
   constructor(private readonly host: LiveDocHost) {}
 
+  /** While > 0, "unknown" notes are ignored (see `whileApplying`). */
+  private applying = 0;
+
   /** Notes changed fixtures (no argument = unknown = all). */
   note(fixtures?: Iterable<Fixture> | null): void {
+    if (!fixtures && this.applying > 0) return;
     this.cache.note(fixtures);
+  }
+
+  /**
+   * Runs `fn` with "unknown" notes ignored: for calls whose unknown hint is
+   * known not to change the model beyond named notes — the install of a
+   * just-deserialized state (the cache is exactly what `deserialize` seeded)
+   * and a change of the global bases (reaching the model only through
+   * `bakeBase`, which names the fixtures). Notes naming fixtures still count.
+   */
+  whileApplying<T>(fn: () => T): T {
+    this.applying++;
+    try {
+      return fn();
+    }
+    finally {
+      this.applying--;
+    }
   }
 
   /** Doc of the live state (synchronous; costs the noted changes + a tree walk). */
@@ -101,7 +137,10 @@ export class LiveDoc {
     while (job.at < job.fragments.length) {
       if ((job.at & 31) === 0 && performance.now() >= deadline) return false;
       const fragment = job.fragments[job.at++]!;
-      if (!this.prepared.has(fragment)) this.prepared.set(fragment, fixtureOfFragment(fragment));
+      if (!this.prepared.has(fragment)) {
+        const fixture = fixtureOfFragment(fragment);
+        this.prepared.set(fragment, { fixture, exact: exactFragment(fixture, fragment) });
+      }
     }
     this.preparing = null;
     return true;
@@ -137,21 +176,18 @@ export class LiveDoc {
       const ready = prepared.get(fragment);
       if (ready) {
         prepared.delete(fragment);
-        preparedHits.add(ready);
-        return ready;
+        preparedHits.set(ready.fixture, ready.exact);
+        return ready.fixture;
       }
       return reuse ? reuseOf(fragment) : undefined;
     };
-    const preparedHits = new Set<Fixture>();
+    const preparedHits = new Map<Fixture, FixtureFragment>();
     const restored = deserializeDoc(doc, {
       reuse: reuseAny,
       loaded: (fixture, fragment, reused) => {
         // A live fixture keeps its cache entry; a prepared one is new.
         if (reused && !preparedHits.has(fixture)) return;
-        // Kind fixtures are rebuilt from their config on load: their live
-        // serialization may differ from the stored one, so they stay stale.
-        if (fixture.kind) cache.note([fixture]);
-        else cache.seed(fixture, fragment);
+        cache.seed(fixture, preparedHits.get(fixture) ?? exactFragment(fixture, fragment));
       },
     });
     return restored;
