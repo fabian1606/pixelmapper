@@ -1,11 +1,9 @@
 /**
  * Universe lists for the connections page (overview chips, output `<select>`s).
  *
- * Derived once per change of the engine store's `usedUniverses` /
- * `totalUniverses` with O(1) "used" lookups, instead of an
+ * Derived once per change of the engine store's `usedUniverseSet` /
+ * `totalUniverses` with O(1) "used" lookups (the store's set), instead of an
  * `usedUniverses.includes(u)` per universe and per output (O(U²)).
- * Candidate for the engine store (a `usedUniverseSet` there would serve all
- * consumers).
  */
 import { computed, type ComputedRef } from 'vue';
 import { storeToRefs } from 'pinia';
@@ -35,8 +33,10 @@ export function useUniverseOptions(): {
   usedUniverseSet: ComputedRef<Set<number>>;
   universeOptions: ComputedRef<UniverseOption[]>;
 } {
-  const { usedUniverses, totalUniverses } = storeToRefs(useEngineStore());
-  const usedUniverseSet = computed(() => new Set(usedUniverses.value));
+  const store = useEngineStore();
+  const { totalUniverses } = storeToRefs(store);
+  // The store's set (computed there once per fixture list / layout change).
+  const usedUniverseSet = computed(() => store.usedUniverseSet);
   const universeOptions = computed(() => buildUniverseOptions(usedUniverseSet.value, totalUniverses.value));
   return { usedUniverseSet, universeOptions };
 }
