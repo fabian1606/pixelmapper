@@ -95,16 +95,20 @@ function renderFrame(engine: WasmEngine) {
     canvasFrames.requestFrame();
   }
 
-  // 2) Previews for the UI and the legacy connectors (D3).
+  // 2) Previews for the UI and the legacy connectors (D3). Only a preview
+  //    that is actually posted is built (DMX copy + signature readback).
+  lastFrame = { elapsed, clock };
+  frameStale = false;
   if (previews.due(now)) {
     postPreview(buildPreview(engine, view, elapsed, clock));
     previews.posted(now);
-    pendingPreview = null;
+    previewPending = false;
   }
   else if (previews.awaitingAck) {
-    // Latest wins: keep this frame and post it as soon as the ack arrives,
-    // instead of waiting for the next tick.
-    pendingPreview = buildPreview(engine, view, elapsed, clock);
+    // Latest wins: remember that this frame is unsent; it is built from the
+    // engine's still-current output as soon as the ack arrives, instead of
+    // waiting for the next tick (no copy per skipped tick).
+    previewPending = true;
   }
 
   // 3) Heartbeat: cheap liveness signal for the watchdog, also while
@@ -134,10 +138,21 @@ interface PreviewMessage {
 }
 
 /**
- * Newest frame skipped while the previous preview waited for its ack; it is
- * posted when the ack arrives (latest wins, older ones are dropped).
+ * True when the newest rendered frame was skipped while the previous preview
+ * waited for its ack: it is posted when the ack arrives (latest wins).
  */
-let pendingPreview: PreviewMessage | null = null;
+let previewPending = false;
+/** Clock of the newest rendered frame (its DMX is `engine.get_dmx_view()` until the next render). */
+let lastFrame: { elapsed: number; clock: Record<string, number> } | null = null;
+/**
+ * True when a message since the last render may have changed what the
+ * engine's output buffers hold (packets can resize or clear them, a reset
+ * replaces the engine, new signature requests): a pending preview then waits
+ * for the next tick instead of being built from those buffers on the ack.
+ */
+let frameStale = true;
+/** Messages that set `frameStale`. */
+const OUTPUT_CHANGING_MESSAGES = new Set(['dispatch', 'modifiers-sync', 'reset', 'signatures-request', 'plugin-load', 'plugin-unload', 'plugins-suspend']);
 
 /**
  * Preview path (D3): the final frame with its clock and signature tuples
@@ -262,6 +277,7 @@ function handleMessage(e: MessageEvent) {
     ids?: Array<string | number>;
     requestId?: number;
   };
+  if (OUTPUT_CHANGING_MESSAGES.has(m.type)) frameStale = true;
   switch (m.type) {
     case 'dispatch':
       if (engine && m.packetType !== undefined && m.data) {
@@ -321,13 +337,15 @@ function handleMessage(e: MessageEvent) {
       break;
     case 'preview-ack':
       // The main thread consumed the last preview; the next one may go out.
+      // The skipped newest frame is still the engine's output (nothing
+      // rendered or changed it since), so it is built only now.
       previews.ack();
-      if (pendingPreview) {
+      if (previewPending && !frameStale && engine && lastFrame) {
         const now = Date.now();
         if (previews.due(now)) {
-          postPreview(pendingPreview);
+          postPreview(buildPreview(engine, engine.get_dmx_view(), lastFrame.elapsed, lastFrame.clock));
           previews.posted(now);
-          pendingPreview = null;
+          previewPending = false;
         }
       }
       break;
@@ -348,7 +366,8 @@ function handleMessage(e: MessageEvent) {
       engine.reset_clock(bpm);
       lastTime = Date.now();
       previews.reset();
-      pendingPreview = null;
+      previewPending = false;
+      lastFrame = null;
       renderHandle = setInterval(tick, 16);
       break;
     case 'canvas.init':

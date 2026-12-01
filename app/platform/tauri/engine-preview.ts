@@ -44,9 +44,14 @@ export function isPreviewMessage(message: unknown): message is ArrayBuffer | Uin
 
 /**
  * Decodes one preview. Accepts an `ArrayBuffer` or any byte view (also at
- * an unaligned offset): the header is read through a `DataView`, and the
- * signature values and the DMX are copied into buffers of their own, so the
- * result owns its data and the f32 values are always aligned.
+ * an unaligned offset): the header is read through a `DataView`; the
+ * signature values are copied into an aligned buffer of their own.
+ *
+ * DMX (up to ~1 MB per preview at 1M channels): an `ArrayBuffer` message —
+ * what the Tauri channel delivers, a fresh buffer per message that nobody
+ * else holds — is used in place (`dmx` is a view into it, no copy); a byte
+ * view may belong to someone else, so its DMX is copied. Either way the
+ * result owns its data.
  *
  * Returns null for a message that is not a version-1 preview or is
  * truncated (the caller logs it once and skips it).
@@ -64,8 +69,11 @@ export function decodePreview(message: ArrayBuffer | Uint8Array): DecodedPreview
   if (dmxStart + dmxLength > bytes.byteLength) return null;
 
   const preview: EnginePreview = {
-    // Copy: the receiver owns the DMX (the store keeps it as its output buffer).
-    dmx: bytes.slice(dmxStart, dmxStart + dmxLength),
+    // The receiver owns the DMX (the store keeps it as its output buffer):
+    // the message buffer itself when it is one, else a copy (see above).
+    dmx: message instanceof ArrayBuffer
+      ? bytes.subarray(dmxStart, dmxStart + dmxLength)
+      : bytes.slice(dmxStart, dmxStart + dmxLength),
     elapsedMs: view.getFloat64(8, true),
     clock: {
       beatTime: view.getFloat32(24, true),

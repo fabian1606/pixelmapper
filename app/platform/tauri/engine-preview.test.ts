@@ -64,6 +64,14 @@ describe('native engine previews', () => {
     expect(d.preview.signatures!.values[0]).toBe(0.25);
   });
 
+  it('uses the DMX of an ArrayBuffer message in place (no 1 MB copy per preview)', () => {
+    const buffer = nativeLayout(6, [0.5], [1, 2, 3]);
+    const d = decodePreview(buffer)!;
+    expect(d.preview.dmx.buffer).toBe(buffer);
+    expect([...d.preview.dmx]).toEqual([1, 2, 3]);
+    expect(d.preview.signatures!.values.buffer).not.toBe(buffer);
+  });
+
   it('rejects other kinds, versions and truncated messages', () => {
     const good = nativeLayout(1, [1], [1, 2]);
     const kind = new Uint8Array(good.slice(0));

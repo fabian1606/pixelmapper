@@ -213,14 +213,21 @@ export class WorkerEngineHost implements EngineHost {
 
   // ── Packets ───────────────────────────────────
 
+  /** Posts a packet as a transferred copy (the replay cache keeps its own bytes). */
   private postPacket(packetType: number, data: Uint8Array): void {
     const copy = data.slice();
     this.worker?.postMessage({ type: 'dispatch', packetType, data: copy.buffer }, [copy.buffer]);
   }
 
+  /**
+   * Dispatches a packet: one copy, transferred to the worker. The replay
+   * cache keeps `payload` itself (no second copy of up to megabytes per
+   * dispatch): callers hand over a freshly built array and never modify it
+   * afterwards (the store builds a new packet on every change).
+   */
   dispatch(packetType: number, payload: Uint8Array): void {
     if (!this.worker) return;
-    this.packets.set(packetType, payload.slice());
+    this.packets.set(packetType, payload);
     this.postPacket(packetType, payload);
   }
 
@@ -233,8 +240,9 @@ export class WorkerEngineHost implements EngineHost {
     this.worker?.postMessage({ type: 'modifiers-sync', packet: copy.buffer, plugins }, [copy.buffer]);
   }
 
+  /** Like `dispatch`: the replay cache keeps `packet` itself (never modified by the caller). */
   syncModifiers(packet: Uint8Array, plugins: string[]): void {
-    this.modifiersReplay = { packet: packet.slice(), plugins: plugins.slice() };
+    this.modifiersReplay = { packet, plugins: plugins.slice() };
     this.postModifiers(packet, plugins);
   }
 

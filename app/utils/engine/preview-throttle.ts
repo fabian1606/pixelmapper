@@ -14,9 +14,11 @@
  *   faster.
  * - A preview unacknowledged for `staleAfterMs` counts as lost and the next
  *   one is posted anyway, so a missing ack can never stop previews for good.
- * - The worker keeps the newest frame skipped while waiting (`awaitingAck`)
- *   and posts it right when the ack arrives, so a slow ack costs latency of
- *   at most one round trip, not a whole tick.
+ * - The worker remembers that the newest frame was skipped while waiting
+ *   (`awaitingAck`) and builds + posts it right when the ack arrives (from
+ *   the engine's still-current output; nothing is copied for skipped
+ *   frames), so a slow ack costs latency of at most one round trip, not a
+ *   whole tick.
  *
  * Why not rAF on the main thread: rAF stops in hidden windows, but agent
  * screenshots, live collaboration and extensions read previews there too;
