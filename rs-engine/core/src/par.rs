@@ -83,6 +83,21 @@ where
     f(0, out);
 }
 
+/// Elements per chunk of the parallel buffer fills / copies below.
+const FILL_CHUNK: usize = 1 << 16;
+
+/// `out.fill(v)` in parallel chunks (`for_slices`): a frame's 1–4 MB
+/// buffers are not cleared on one thread.
+pub fn fill<T: Copy + Send + Sync>(out: &mut [T], v: T, parallel: bool) {
+    for_slices(out, parallel, FILL_CHUNK, |_, s| s.fill(v));
+}
+
+/// `out.copy_from_slice(src)` in parallel chunks (equal lengths).
+pub fn copy<T: Copy + Send + Sync>(out: &mut [T], src: &[T], parallel: bool) {
+    assert_eq!(out.len(), src.len(), "par::copy: length mismatch");
+    for_slices(out, parallel, FILL_CHUNK, |start, s| s.copy_from_slice(&src[start..start + s.len()]));
+}
+
 // ── Pools ────────────────────────────────────────
 //
 // Render loops run on rayon's global pool. A host may size it and set up its

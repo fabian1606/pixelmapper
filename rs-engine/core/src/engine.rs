@@ -801,9 +801,10 @@ impl EffectEngine {
     pub fn render(&mut self, time_ms: f32, _delta_time_ms: f32) {
         let mut tick = Tick::now();
         self.stage_times = StageTimes::default();
-        self.dmx_buffer.fill(0);
-        self.base_buffer.fill(0.0);
-        self.render_buffer.fill(0.0);
+        let parallel = self.parallel;
+        par::fill(&mut self.dmx_buffer, 0, parallel);
+        par::fill(&mut self.base_buffer, 0.0, parallel);
+        par::fill(&mut self.render_buffer, 0.0, parallel);
 
         // Tempo layers: base beat → speed switch → effective beat / speed time.
         let base_beat = self.clock.beat_time(time_ms);
@@ -812,7 +813,6 @@ impl EffectEngine {
         let speed_ms = self.speed.time(time_ms);
         let base_bpm = self.clock.bpm();
         let speed = self.speed.speed();
-        let parallel = self.parallel;
 
         // 1. Base values from chasers (speed time; one beat = 60000 / base bpm of it).
         // Beat-unit steps follow the effective beat, ms-unit steps the speed time
@@ -836,7 +836,7 @@ impl EffectEngine {
                 parallel,
             };
             render_effects(&self.effects, &frame, &mut self.effects_cache, self.layout_rev, &mut self.render_buffer, sample_seed);
-            self.base_buffer.copy_from_slice(&self.render_buffer);
+            par::copy(&mut self.base_buffer, &self.render_buffer, parallel);
         }
         self.stage_times.effects = tick.lap();
 
@@ -986,13 +986,23 @@ impl EffectEngine {
         // written by the runtime straight into plugin memory when it can
         // (`render_fill`), else into the cache before `render`.
         let mut tick = Tick::now();
-        self.out.clear();
-        self.out.resize(cache.samples.len() * arity, 0.0);
+        let len = cache.samples.len() * arity;
+        let writes_all = self.runtime.fill_writes_every_output();
+        if !writes_all {
+            self.out.clear();
+        }
+        // A runtime that writes every output overwrites the old values.
+        self.out.resize(len, 0.0);
+        self.out.truncate(len);
         let key = inst.key;
         let frame = cache.frame(inst, &self.heads, &self.render_buffer, sp);
         let result = match self.runtime.render_fill(key, &fctx, &frame, arity, &mut self.out, parallel) {
             Some(r) => r,
             None => {
+                if writes_all {
+                    // `render` gets the zeroed buffer as before.
+                    self.out.fill(0.0);
+                }
                 cache.fill(inst, &self.heads, &self.render_buffer, sp, parallel);
                 self.runtime.render(key, &fctx, &cache.samples, arity, &mut self.out)
             }

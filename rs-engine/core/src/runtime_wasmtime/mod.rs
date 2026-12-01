@@ -499,6 +499,11 @@ impl ModifierRuntime for WasmtimeRuntime {
         Some(r)
     }
 
+    /// Every chunk's outputs are read back from plugin memory on success.
+    fn fill_writes_every_output(&self) -> bool {
+        true
+    }
+
     fn release(&mut self, instance: u32) {
         self.lock().instances.remove(&instance);
     }

@@ -28,7 +28,7 @@ use crate::engine::layout::LayoutIndex;
 use crate::engine::par::{self, Scatter};
 use crate::room::Room;
 use crate::runtime::{sample, Sample, SampleFill};
-use crate::signatures::{from_dmx16, rgb_read, rgb_write, to_dmx16, Signature};
+use crate::signatures::{from_dmx16, rgb_read, rgb_write, to_dmx16, ColorSystem, Signature};
 use crate::types::{BlendMode, OutputMode, RenderTarget};
 use crate::view::{FaceCache, ViewCache, ViewFace};
 
@@ -121,6 +121,37 @@ enum SampleRef {
     Head(u32),
 }
 
+/// DMX slots of an rgb sample's head (`HeadColor` in 20 bytes): the per-frame
+/// loops read these instead of the head (≈ 140 bytes, several cache lines).
+#[derive(Debug, Clone, Copy)]
+struct RgbSlots {
+    dmx: [u32; 4],
+    system: ColorSystem,
+}
+
+impl RgbSlots {
+    /// The slots of `c` (`None` when one does not fit in u32: such a head
+    /// keeps the generic path).
+    fn of(c: &HeadColor) -> Option<Self> {
+        let mut dmx = [0u32; 4];
+        for (d, &s) in dmx.iter_mut().zip(&c.dmx) {
+            *d = u32::try_from(s).ok()?;
+        }
+        Some(RgbSlots { dmx, system: c.system })
+    }
+
+    /// `read_rgb` of these slots in `buf`.
+    #[inline(always)]
+    fn read<B: Slots + ?Sized>(&self, buf: &B) -> [f32; 3] {
+        let mut vals = [0.0f32; 4];
+        for k in 0..self.system.channel_count() {
+            let d = self.dmx[k] as usize;
+            vals[k] = (if d < buf.len() { buf.at(d) } else { 0.0 }) / 255.0;
+        }
+        rgb_read(self.system, &vals)
+    }
+}
+
 // ── Cache ────────────────────────────────────────
 
 /// Static inputs of the samples (cache validation).
@@ -175,6 +206,9 @@ pub(crate) struct SampleCache {
     pub room: Room,
     /// Slots of different samples are pairwise distinct and in bounds.
     disjoint: bool,
+    /// rgb instances: the color slots of every sample (`RgbSlots`); empty
+    /// for other signatures or when a slot does not fit in u32.
+    rgb: Vec<RgbSlots>,
 }
 
 impl SampleCache {
@@ -254,7 +288,9 @@ impl SampleCache {
             view: inst.view,
         };
         let src = refs.iter().map(|r| r.1).collect();
-        SampleCache { targeting, refs: refs.into_iter().map(|r| r.0).collect(), src, samples, max_heads, room, disjoint }
+        let refs: Vec<SampleRef> = refs.into_iter().map(|r| r.0).collect();
+        let rgb = rgb_slots(&refs, inst.signature, l.heads);
+        SampleCache { targeting, refs, src, samples, max_heads, room, disjoint, rgb }
     }
 
     /// Layout delta without a changed cluster split: rewrites the position
@@ -300,12 +336,10 @@ impl SampleCache {
     /// Writes the per-frame fields: BASE from the working values `buf`
     /// and PHASE = speed phase `sp` − spatial (legacy phase, ABI v1).
     pub fn fill(&mut self, inst: &ModifierInstance, heads: &[Head], buf: &[f32], sp: f32, parallel: bool) {
-        let refs = &self.refs;
         let signature = inst.signature;
+        let (refs, rgb) = (&self.refs, &self.rgb);
         par::for_slices(&mut self.samples, parallel, 8192, |start, out| {
-            for (k, s) in out.iter_mut().enumerate() {
-                frame_fields(s, refs[start + k], signature, heads, buf, sp);
-            }
+            frame_fields_range(out, start, refs, rgb, signature, heads, buf, sp);
         });
     }
 
@@ -345,7 +379,22 @@ impl SampleCache {
     {
         let arity = inst.signature.arity();
         let (signature, strength) = (inst.signature, inst.strength);
-        if parallel && self.disjoint {
+        if parallel && self.disjoint && !self.rgb.is_empty() {
+            // rgb heads from the compact slots (all in bounds: `disjoint`).
+            let scatter = Scatter::new(buf);
+            let rgb = &self.rgb;
+            par::for_chunks(rgb.len(), true, 8192, |range| {
+                let mut slots = Disjoint(&scatter);
+                for n in range {
+                    blend_rgb(&mut slots, base, &rgb[n], &out[n * 3..n * 3 + 3], strength, &f);
+                }
+            });
+        } else if !self.rgb.is_empty() {
+            // rgb heads from the compact slots, in sample order.
+            for (n, c) in self.rgb.iter().enumerate() {
+                blend_rgb(buf, base, c, &out[n * 3..n * 3 + 3], strength, &f);
+            }
+        } else if parallel && self.disjoint {
             let scatter = Scatter::new(buf);
             par::for_chunks(self.refs.len(), true, 8192, |range| {
                 let mut slots = Disjoint(&scatter);
@@ -382,6 +431,26 @@ fn frame_fields(s: &mut Sample, r: SampleRef, signature: Signature, heads: &[Hea
     s.0[sample::PHASE] = sp - s.0[sample::SPATIAL];
 }
 
+/// `frame_fields` for the samples `out` = `start..start + out.len()` of a
+/// cache (`refs`, and its `rgb` slots when present: the same values without
+/// reading the heads).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn frame_fields_range(out: &mut [Sample], start: usize, refs: &[SampleRef], rgb: &[RgbSlots], signature: Signature, heads: &[Head], buf: &[f32], sp: f32) {
+    let end = start + out.len();
+    if !rgb.is_empty() {
+        for (s, slots) in out.iter_mut().zip(&rgb[start..end]) {
+            let v = slots.read(buf);
+            s.0[sample::BASE0..sample::BASE0 + 3].copy_from_slice(&v);
+            s.0[sample::PHASE] = sp - s.0[sample::SPATIAL];
+        }
+        return;
+    }
+    for (s, &r) in out.iter_mut().zip(&refs[start..end]) {
+        frame_fields(s, r, signature, heads, buf, sp);
+    }
+}
+
 /// One frame's samples of a `SampleCache` (`SampleCache::frame`).
 pub(crate) struct FrameSamples<'a> {
     cache: &'a SampleCache,
@@ -403,11 +472,10 @@ impl SampleFill for FrameSamples<'_> {
     /// the same in the cache whether `fill` ran on it or not (it writes the
     /// same fields of a sample every frame), so the bytes equal `fill`'s.
     fn write(&self, start: usize, dst: &mut [Sample]) {
-        let (statics, refs) = (&self.cache.samples[start..start + dst.len()], &self.cache.refs[start..start + dst.len()]);
-        for ((d, s), &r) in dst.iter_mut().zip(statics).zip(refs) {
-            *d = *s;
-            frame_fields(d, r, self.signature, self.heads, self.buf, self.sp);
-        }
+        // One block copy of the cached samples (plugin memory is the
+        // destination, the chunk stays in cache), then the per-frame fields.
+        dst.copy_from_slice(&self.cache.samples[start..start + dst.len()]);
+        frame_fields_range(dst, start, &self.cache.refs, &self.cache.rgb, self.signature, self.heads, self.buf, self.sp);
     }
 }
 
@@ -449,6 +517,47 @@ where
             }
         }
     }
+}
+
+/// `blend_sample` of an rgb head given by its compact slots (same reads,
+/// operations and writes; the slots are in bounds).
+#[inline(always)]
+fn blend_rgb<B, F>(buf: &mut B, base: &[f32], c: &RgbSlots, o: &[f32], strength: f32, f: &F)
+where
+    B: Slots + ?Sized,
+    F: Fn(f32, f32, f32, f32) -> f32,
+{
+    let prev = c.read(buf);
+    let b = c.read(base);
+    let mut rgb = [0.0f32; 3];
+    for k in 0..3 {
+        rgb[k] = f(prev[k], b[k], o[k], strength);
+    }
+    let vals = rgb_write(c.system, rgb);
+    for k in 0..c.system.channel_count() {
+        let d = c.dmx[k] as usize;
+        if d < buf.len() {
+            buf.put(d, vals[k] * 255.0);
+        }
+    }
+}
+
+/// Compact color slots of an rgb instance's samples (every sample is a
+/// head with a color system); empty for other signatures or when a head's
+/// slots do not fit in u32.
+fn rgb_slots(refs: &[SampleRef], signature: Signature, heads: &[Head]) -> Vec<RgbSlots> {
+    if signature != Signature::Rgb {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        let SampleRef::Head(h) = *r else { return Vec::new() };
+        match heads[h as usize].color.as_ref().and_then(RgbSlots::of) {
+            Some(c) => out.push(c),
+            None => return Vec::new(),
+        }
+    }
+    out
 }
 
 // ── Placement ────────────────────────────────────

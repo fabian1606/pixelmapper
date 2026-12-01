@@ -133,6 +133,13 @@ pub trait ModifierRuntime {
     fn render_fill(&mut self, _instance: u32, _ctx: &FrameCtx, _fill: &dyn SampleFill, _arity: usize, _out: &mut [f32], _parallel: bool) -> Option<Result<(), RuntimeError>> {
         None
     }
+    /// True when every successful `render_fill` writes all count × arity
+    /// output values: the engine then hands it the output buffer without
+    /// zeroing it first (a runtime that may leave values unwritten keeps
+    /// the zeroed buffer, the default).
+    fn fill_writes_every_output(&self) -> bool {
+        false
+    }
     /// Frees an instance that is no longer used.
     fn release(&mut self, _instance: u32) {}
 }

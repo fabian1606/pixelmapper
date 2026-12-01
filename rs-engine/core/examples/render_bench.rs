@@ -22,7 +22,7 @@
 //   --threads n     render pool of n threads set up like the desktop host's
 //                   (`par::configure`; pool and calling thread at the
 //                   user-interactive QoS class on macOS); default: rayon's pool
-//   --stages        print the mean wall time per render stage of each case
+//   --stages        print the median wall time per render stage of each case
 //                   (`EffectEngine::stage_times`)
 //   --paced         start frames on a 16 ms grid (idle time between frames,
 //                   as the engine thread) instead of back to back
@@ -273,20 +273,24 @@ fn measure(e: &mut EffectEngine, max_frames: usize, budget: Duration, events: &E
     let per_frame = (warm / WARMUP_FRAMES as u32).max(Duration::from_micros(1));
     let frames = ((budget.as_secs_f64() / per_frame.as_secs_f64()) as usize).clamp(MIN_FRAMES.min(max_frames), max_frames);
     let mut ms: Vec<f64> = Vec::with_capacity(frames);
-    let mut stages = [0.0f64; 5];
+    let mut stages: [Vec<f64>; 5] = Default::default();
     for _ in 0..frames {
         ms.push(frame(e).as_secs_f64() * 1e3);
         if let Some(r) = trap_reason(e, events) {
             return Outcome::Trap(r);
         }
         let st = e.stage_times;
-        for (sum, v) in stages.iter_mut().zip([st.chasers, st.effects, st.plugins, st.blend, st.output]) {
-            *sum += v;
+        for (list, v) in stages.iter_mut().zip([st.chasers, st.effects, st.plugins, st.blend, st.output]) {
+            list.push(v);
         }
     }
     if STAGES.load(std::sync::atomic::Ordering::Relaxed) {
-        let m = stages.map(|v| v / frames as f64 / 1e3);
-        eprintln!("    stages (mean ms): chasers {:.2}  effects {:.2}  plugins {:.2}  blend {:.2}  output {:.2}", m[0], m[1], m[2], m[3], m[4]);
+        // Median per stage (robust against frames hit by background load).
+        let m = stages.map(|mut v| {
+            v.sort_by(|a, b| a.total_cmp(b));
+            v[v.len() / 2] / 1e3
+        });
+        eprintln!("    stages (p50 ms): chasers {:.2}  effects {:.2}  plugins {:.2}  blend {:.2}  output {:.2}", m[0], m[1], m[2], m[3], m[4]);
     }
     ms.sort_by(|a, b| a.total_cmp(b));
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
