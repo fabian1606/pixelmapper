@@ -23,6 +23,8 @@ import { customFixtureKey, saveCustomFixture } from '~/utils/fixture-definitions
 import AddFixtureDialog from '~/components/engine/AddFixtureDialog.vue';
 import CustomFixtureEditorDialog from '~/components/engine/custom-fixture-editor/CustomFixtureEditorDialog.vue';
 import FixtureWorkspace from '~/components/engine/FixtureWorkspace.vue';
+import { groupExpandVersion } from '~/components/engine/fixture-sidebar-tree';
+import { buildVisibleRowOrder, rangeSelection } from '~/components/engine/composables/visible-row-order';
 import { useShortcuts } from '~/components/engine/composables/use-shortcuts';
 import { useViewSwitchVisible, viewFaceShortcuts } from '~/components/engine/composables/use-view-switch';
 import ViewportModeSwitcher, { type ViewportMode } from '~/components/design/ViewportModeSwitcher.vue';
@@ -83,44 +85,27 @@ function handleOpenPropertiesTab(tab: string, isModifier?: boolean, effectId?: s
 // without shift. Range-select spans from here to the shift-clicked node.
 let selectionAnchor: string | number | null = null
 
-// Flatten the scene tree into the order the rows appear in the sidebar,
-// descending only into expanded groups (collapsed groups contribute just
-// their own row). This linear order defines what "between two nodes" means.
-function flattenVisibleNodes(nodes: SceneNode[]): SceneNode[] {
-  const out: SceneNode[] = []
-  for (const node of nodes) {
-    out.push(node)
-    if (node instanceof FixtureGroup && node.expanded) {
-      out.push(...flattenVisibleNodes(node.children))
-    }
-  }
-  return out
-}
+/**
+ * The sidebar's visible row order with an id index, rebuilt only when the
+ * tree (the store's `flatFixtures` is a new array after every tree change)
+ * or a group's expansion changed — a shift-click used to flatten and search
+ * the whole visible tree.
+ */
+const visibleOrder = computed(() => {
+  void flatFixtures.value
+  void groupExpandVersion.value
+  return buildVisibleRowOrder(sceneNodes.value)
+})
 
 function handleSelect(id: string | number, mods: { range: boolean; toggle: boolean }) {
   if (mods.range) {
-    const flat = flattenVisibleNodes(sceneNodes.value)
     // Anchor = the last non-shift click, or — if that's gone/stale — any node
     // that's currently selected (so shift extends from a selection made
-    // anywhere: canvas, 3D, or a drilled-into group member).
-    let anchor = selectionAnchor
-    if (anchor === null || !flat.some(n => n.id === anchor)) {
-      anchor = flat.find(n => selectedIds.value.has(n.id))?.id ?? null
-    }
-    const a = anchor !== null ? flat.findIndex(n => n.id === anchor) : -1
-    const b = flat.findIndex(n => n.id === id)
-    if (a !== -1 && b !== -1 && a !== b) {
-      const [lo, hi] = a < b ? [a, b] : [b, a]
-      // Shift-range ignores groups entirely — it only ever yields individual
-      // leaf fixtures. Expanded group headers are skipped (their children are
-      // already their own rows in the slice); a collapsed group contributes
-      // all of its leaf fixtures.
-      const ids = flat.slice(lo, hi + 1).flatMap(n =>
-        n instanceof FixtureGroup
-          ? (n.expanded ? [] : n.getAllFixtures().map(f => f.id))
-          : [n.id]
-      )
-      selectedIds.value = new Set(ids)
+    // anywhere: canvas, 3D, or a drilled-into group member). Shift-range
+    // only ever yields individual leaf fixtures.
+    const range = rangeSelection(visibleOrder.value, selectionAnchor, id, selectedIds.value)
+    if (range) {
+      selectedIds.value = range
       // Keep the anchor so the user can grow/shrink the range with more shift-clicks.
       return
     }

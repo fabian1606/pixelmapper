@@ -115,10 +115,17 @@ export function hasRow(node: SceneNode, roots: readonly SceneNode[]): boolean {
   return true;
 }
 
+/**
+ * Bumped on every expand / collapse through `setExpanded`
+ * (`FixtureGroup.expanded` is not reactive). Module-wide, so code outside
+ * the sidebar that depends on the visible rows (the editor's shift-range
+ * order) can track it too.
+ */
+export const groupExpandVersion = shallowRef(0);
+
 /** Creates the tree state and provides it to the rows. */
 export function createSceneTree(opts: SceneTreeOptions): SceneTree {
-  /** Bumped on every expand / collapse (`FixtureGroup.expanded` is not reactive). */
-  const expandVersion = shallowRef(0);
+  const expandVersion = groupExpandVersion;
 
   const layout = computed(() => {
     opts.revision();
