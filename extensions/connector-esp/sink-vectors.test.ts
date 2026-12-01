@@ -21,7 +21,7 @@ import type { Platform, SerialApi, SerialPortHandle } from '@pixelmapper/extensi
 import { installSharedGlobals } from '~/utils/extensions/shared-globals';
 import { resetRegistry } from '~/utils/extensions/registry';
 import { REPO_ROOT } from '~~/scripts/engine-packages';
-import { colorCommand, dmxFrame, universeMap } from './protocol';
+import { colorCommand, dmxFrame, espUniverseMap, universeMap } from './protocol';
 import { EspSerialConnector } from './serial-connector';
 import { EspNowBridgeConnector } from './espnow-bridge-connector';
 
@@ -83,9 +83,9 @@ function packetVectors() {
     dmxFrame: [
       { universe: 1, data: hex(dmx(512, 1)) },
       { universe: 7, data: hex(dmx(40, 2)) }, // short data: zero-padded to 512
-      { universe: 300, data: hex(dmx(600, 3)) }, // universe & 0xff, data cut at 512
+      { universe: 255, data: hex(dmx(600, 3)) }, // highest addressable universe, data cut at 512
     ].map(v => ({ ...v, expected: hex(dmxFrame(v.universe, Buffer.from(v.data, 'hex'))) })),
-    universeMap: [[], [1], [2, 5], [1, 2, 3, 4, 5, 6, 7, 8], [256, 513]]
+    universeMap: [[], [1], [2, 5], [1, 2, 3, 4, 5, 6, 7, 8], [255, 1]]
       .map(universes => ({ universes, expected: hex(universeMap(universes)) })),
     colorCommand: [[0, 0, 0, 255], [255, 128, 1, 0], [12, 34, 56, 78]]
       .map(([r, g, b, d]) => ({ rgbd: [r, g, b, d], expected: hex(colorCommand(r!, g!, b!, d!)) })),
@@ -203,5 +203,27 @@ describe('serial-esp golden vectors (TS ↔ Rust)', () => {
     }
     expect(existsSync(VECTORS_PATH), 'run with PM_WRITE_ESP_VECTORS=1 once').toBe(true);
     expect(JSON.parse(readFileSync(VECTORS_PATH, 'utf8'))).toEqual(vectors);
+  }, 20_000);
+
+  // Mirrors `universes_above_255_are_skipped_not_wrapped` in esp_protocol.rs
+  // (same inputs; kept out of the vectors file, which would need 150 kB of DMX).
+  it('skips universes above 255 instead of wrapping them (logged once)', async () => {
+    const writes: Uint8Array[] = [];
+    installHost('[boot] ok\n', writes);
+    const c = EspSerialConnector.fromConfig('esp-big', { outputCount: 3, outputMapping: [256, 1, 257] });
+    await c.connect();
+    await new Promise(r => setTimeout(r, 550));
+    drain(writes);
+    const buf = new Uint8Array(300 * 512).fill(7);
+    legacySendFrame(c, buf);
+    legacySendFrame(c, buf);
+    const one = hex(dmxFrame(1, buf.subarray(0, 512)));
+    expect(drain(writes)).toBe(hex(universeMap([1])) + one + one);
+    expect(c.logs.filter(l => l.text.includes('not sent'))).toHaveLength(2);
+    expect(espUniverseMap([256, 1, 0, 257, 255])).toEqual([1, 255]);
+    expect(espUniverseMap(Array.from({ length: 300 }, () => 1))).toHaveLength(255);
+    expect(() => dmxFrame(256, buf)).toThrow(RangeError);
+    expect(() => universeMap([256])).toThrow(RangeError);
+    await c.disconnect();
   }, 20_000);
 });

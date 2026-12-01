@@ -38,16 +38,28 @@ describe('ESP encoding parity (worker vs. connector)', () => {
     });
   }
 
-  it('pixelFrame: empty, RGB, RGBW, slot index wrap and long strips', () => {
+  it('pixelFrame: empty, RGB, RGBW, highest slot and long strips', () => {
     const cases: Array<[number, Uint8Array]> = [
       [0, new Uint8Array(0)],
       [1, Uint8Array.from([1, 2, 3])],
       [2, Uint8Array.from({ length: 16 }, (_, i) => 255 - i)],
-      [256 + 3, Uint8Array.from([9, 9, 9])],
+      [254, Uint8Array.from([9, 9, 9])],
       [0, Uint8Array.from({ length: 1500 }, (_, i) => i & 0xff)],
+      [3, new Uint8Array(worker.MAX_PIXEL_FRAME_BYTES).fill(5)],
     ];
     for (const [slot, bytes] of cases) {
       expect(Array.from(worker.pixelFrame(slot, bytes))).toEqual(Array.from(connector.pixelFrame(slot, bytes)));
+    }
+  });
+
+  it('pixelFrame refuses what the firmware format cannot carry (no wrapping), with the same rule', () => {
+    expect(worker.MAX_STRIP_SLOTS).toBe(connector.MAX_STRIP_SLOTS);
+    expect(worker.MAX_PIXEL_FRAME_BYTES).toBe(connector.MAX_PIXEL_FRAME_BYTES);
+    for (const [slot, len] of [[255, 3], [259, 3], [0, worker.MAX_PIXEL_FRAME_BYTES + 1]] as const) {
+      expect(worker.pixelFrameProblem(slot, len)).toBe(connector.pixelFrameProblem(slot, len));
+      expect(worker.pixelFrameProblem(slot, len)).not.toBeNull();
+      expect(() => worker.pixelFrame(slot, new Uint8Array(len))).toThrow(RangeError);
+      expect(() => connector.pixelFrame(slot, new Uint8Array(len))).toThrow(RangeError);
     }
   });
 

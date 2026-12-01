@@ -15,7 +15,7 @@
  */
 import { ref } from 'vue';
 import { ConnectorBase, getFixture, type ConnectorEngineState, type ConnectorStatus, type FixtureId, type WsFramesSinkSpec } from '@pixelmapper/extension-api';
-import { pixelFrame, stripSlots, versionRequest, type StripSlotPayload } from './protocol';
+import { pixelFrame, pixelFrameProblem, stripSlots, versionRequest, type StripSlotPayload } from './protocol';
 import { stripOf } from './strip-view';
 import { hostSinkSocketOpener, openNodeSocket, type NodeSocket, type SinkSocketOpener } from './node-socket';
 
@@ -126,8 +126,22 @@ export class WsStripConnector extends ConnectorBase {
       this.pushLog(`[sync] strip-slots (${this.resolved.length})`);
     }
     this.resolved.forEach((r, i) => {
-      this.send(pixelFrame(i, state.dmxBuffer.subarray(r.start, r.start + r.count)));
+      const bytes = state.dmxBuffer.subarray(r.start, r.start + r.count);
+      // Slots the firmware format cannot carry are skipped (logged once), never wrapped.
+      const problem = pixelFrameProblem(i, bytes.length);
+      if (problem) return this.logOnce(problem);
+      this.send(pixelFrame(i, bytes));
     });
+  }
+
+  /** Slot problems already logged. */
+  private readonly loggedProblems = new Set<string>();
+
+  /** Logs `text` once per connector instance. */
+  private logOnce(text: string): void {
+    if (this.loggedProblems.has(text)) return;
+    this.loggedProblems.add(text);
+    this.pushLog(`[sync] ${text}`);
   }
 
   /**

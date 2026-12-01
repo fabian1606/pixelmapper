@@ -16,6 +16,13 @@
 //!
 //! Golden vectors (`esp_vectors.json`) are generated from the TypeScript
 //! side by `extensions/connector-esp/sink-vectors.test.ts`.
+//!
+//! **Limits** (the firmware format must not change): the universe of a
+//! DMX frame and the count and entries of a universe map are one byte each.
+//! Universes outside 1–255 are never sent (no frame, not in the map: they
+//! would wrap onto another universe) and the map holds at most 255 entries;
+//! `serial_esp.rs` reports such universes once as a non-fatal `sink.error`.
+//! Same rule as `isEspUniverse` / `espUniverseMap` in `protocol.ts`.
 
 /// Slots of one universe.
 pub const UNIVERSE_SIZE: usize = 512;
@@ -25,6 +32,26 @@ pub const TYPE_UNIVERSE_MAP: u8 = 0x18;
 pub const TYPE_COLOR_CMD: u8 = 0x20;
 /// `TYPE_DMX_FRAME`: `[universe, 512 slots]`.
 pub const TYPE_DMX_FRAME: u8 = 0x21;
+/// Highest universe a serial node can address (`MAX_ESP_UNIVERSE`).
+pub const MAX_ESP_UNIVERSE: u32 = 255;
+/// Most entries of a universe map (count byte).
+pub const MAX_UNIVERSE_MAP_ENTRIES: usize = 255;
+
+/// True for a universe a serial node can receive (1–255, `isEspUniverse`).
+pub fn is_esp_universe(universe: u32) -> bool {
+    (1..=MAX_ESP_UNIVERSE).contains(&universe)
+}
+
+/// The universe-map entries of the mapped `universes` (`espUniverseMap`):
+/// only addressable universes, in order, at most 255.
+pub fn esp_universe_map(universes: &[u32]) -> Vec<u8> {
+    universes.iter().filter(|u| is_esp_universe(**u)).take(MAX_UNIVERSE_MAP_ENTRIES).map(|u| *u as u8).collect()
+}
+
+/// Universes of `universes` that cannot be sent (outside 1–255; 0 = unmapped is not listed).
+pub fn unaddressable_universes(universes: &[u32]) -> Vec<u32> {
+    universes.iter().copied().filter(|u| *u != 0 && !is_esp_universe(*u)).collect()
+}
 
 // ── Packets (protocol.ts) ────────────────────────────
 
@@ -35,18 +62,19 @@ pub fn push_frame(out: &mut Vec<u8>, packet_type: u8, payload: &[u8]) {
     out.extend_from_slice(payload);
 }
 
-/// `universeMap(universes)`: count and universes truncated to a byte, as the TS `Uint8Array`.
-pub fn push_universe_map(out: &mut Vec<u8>, universes: &[u32]) {
+/// `universeMap(universes)`: count and universes (at most 255 entries, see `esp_universe_map`).
+pub fn push_universe_map(out: &mut Vec<u8>, universes: &[u8]) {
+    assert!(universes.len() <= MAX_UNIVERSE_MAP_ENTRIES, "universe map of {} entries", universes.len());
     let mut payload = Vec::with_capacity(1 + universes.len());
     payload.push(universes.len() as u8);
-    payload.extend(universes.iter().map(|u| (*u & 0xff) as u8));
+    payload.extend_from_slice(universes);
     push_frame(out, TYPE_UNIVERSE_MAP, &payload);
 }
 
 /// `dmxFrame(universe, data)`: the first 512 bytes of `data`, zero-padded.
-pub fn push_dmx_frame(out: &mut Vec<u8>, universe: u32, data: &[u8]) {
+pub fn push_dmx_frame(out: &mut Vec<u8>, universe: u8, data: &[u8]) {
     let mut payload = [0u8; 1 + UNIVERSE_SIZE];
-    payload[0] = (universe & 0xff) as u8;
+    payload[0] = universe;
     let n = data.len().min(UNIVERSE_SIZE);
     payload[1..1 + n].copy_from_slice(&data[..n]);
     push_frame(out, TYPE_DMX_FRAME, &payload);
@@ -60,14 +88,15 @@ pub fn push_color_command(out: &mut Vec<u8>, rgbd: [u8; 4]) {
 // ── esp-dmx ──────────────────────────────────────────
 
 /// DMX frames of one engine frame for `universes` (empty = nothing to send).
+/// Universes above 255 are skipped (they do not fit the universe byte).
 pub fn encode_dmx_frames(universes: &[u32], dmx: &[u8]) -> Vec<u8> {
     let total = (dmx.len() / UNIVERSE_SIZE).max(1) as u32;
     let zeros = [0u8; UNIVERSE_SIZE];
     let mut out = Vec::new();
-    for &u in universes.iter().filter(|u| **u >= 1 && **u <= total) {
+    for &u in universes.iter().filter(|u| is_esp_universe(**u) && **u <= total) {
         let start = (u as usize - 1) * UNIVERSE_SIZE;
         // An incomplete last universe is sent as zeros (`universeSlice`).
-        push_dmx_frame(&mut out, u, dmx.get(start..start + UNIVERSE_SIZE).unwrap_or(&zeros));
+        push_dmx_frame(&mut out, u as u8, dmx.get(start..start + UNIVERSE_SIZE).unwrap_or(&zeros));
     }
     out
 }
@@ -83,8 +112,9 @@ impl UniverseMapState {
     /// The map packet to write before `frames`, if `universes` differs from the last sent one.
     pub fn prefix(&self, universes: &[u32]) -> Option<Vec<u8>> {
         (self.sent.as_deref() != Some(universes)).then(|| {
-            let mut out = Vec::with_capacity(6 + universes.len());
-            push_universe_map(&mut out, universes);
+            let map = esp_universe_map(universes);
+            let mut out = Vec::with_capacity(6 + map.len());
+            push_universe_map(&mut out, &map);
             out
         })
     }
@@ -163,13 +193,13 @@ mod tests {
     }
     #[derive(Deserialize)]
     struct DmxFrameCase {
-        universe: u32,
+        universe: u8,
         data: String,
         expected: String,
     }
     #[derive(Deserialize)]
     struct MapCase {
-        universes: Vec<u32>,
+        universes: Vec<u8>,
         expected: String,
     }
     #[derive(Deserialize)]
@@ -243,6 +273,25 @@ mod tests {
             }
             assert_eq!(out, unhex(&step.expected), "esp-dmx step {i} ({:?})", step.universes);
         }
+    }
+
+    #[test]
+    fn universes_above_255_are_skipped_not_wrapped() {
+        let dmx = vec![7u8; 300 * UNIVERSE_SIZE];
+        // 256 would wrap onto 0 and 257 onto universe 1: neither is sent.
+        let frames = encode_dmx_frames(&[256, 1, 257], &dmx);
+        let mut one = Vec::new();
+        push_dmx_frame(&mut one, 1, &dmx[..UNIVERSE_SIZE]);
+        assert_eq!(frames, one);
+        assert_eq!(esp_universe_map(&[256, 1, 0, 257, 255]), vec![1, 255]);
+        assert_eq!(unaddressable_universes(&[256, 1, 0, 300]), vec![256, 300]);
+        // At most 255 map entries (the count byte).
+        assert_eq!(esp_universe_map(&[1; 300]).len(), MAX_UNIVERSE_MAP_ENTRIES);
+        assert!(encode_dmx_frames(&[256], &dmx).is_empty(), "only unaddressable universes: nothing (not even the map) is written");
+        // The map written before the frames holds only universe 1 (as the TS connector).
+        let mut map = Vec::new();
+        push_universe_map(&mut map, &[1]);
+        assert_eq!(UniverseMapState::default().prefix(&[256, 1, 257]), Some(map));
     }
 
     #[test]

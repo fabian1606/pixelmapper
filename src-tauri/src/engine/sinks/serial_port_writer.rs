@@ -290,7 +290,7 @@ mod tests {
         w.put(job(vec![1, 2], 4));
         eventually("frame 4", || port.writes.lock().unwrap().len() == 3);
         let writes = port.writes.lock().unwrap().clone();
-        let map = |u: &[u32]| {
+        let map = |u: &[u8]| {
             let mut v = Vec::new();
             super::super::esp_protocol::push_universe_map(&mut v, u);
             v

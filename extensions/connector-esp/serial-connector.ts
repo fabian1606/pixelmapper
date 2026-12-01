@@ -7,7 +7,7 @@
 import { computed, ref, shallowRef } from 'vue';
 import { getPlatform, type SerialEspDmxSinkSpec } from '@pixelmapper/extension-api';
 import { SerialPortConnector } from './serial-base';
-import { dmxFrame, otaBegin, otaChunk, otaEnd, universeMap, versionRequest } from './protocol';
+import { dmxFrame, espUniverseMap, isEspUniverse, MAX_ESP_UNIVERSE, otaBegin, otaChunk, otaEnd, universeMap, versionRequest } from './protocol';
 import {
   fetchLatestRelease, isNewer, pickFirmware, readBundledFirmware, type FirmwareCandidate,
 } from './firmware-source';
@@ -57,16 +57,31 @@ export class EspSerialConnector extends SerialPortConnector {
     if (v) this.firmwareVersion.value = v[1]!.trim();
   }
 
-  /** One rendered universe per mapped output. */
+  /**
+   * One rendered universe per mapped output. Universes above 255 do not fit
+   * the firmware's universe byte: they are left out of the map and their
+   * frames are skipped (logged once) instead of wrapping onto another
+   * universe — the same rule as the native sink (`esp_protocol.rs`).
+   */
   override sendFrame(dmxBuffer: Uint8Array, universe?: number): void {
     if (this.status.value !== 'connected' || this.isFlashing.value || !universe) return;
+    if (!isEspUniverse(universe)) {
+      if (!this.reportedUniverses.has(universe)) {
+        this.reportedUniverses.add(universe);
+        this.pushLog(`[serial] universe ${universe} not sent: the ESP serial protocol carries universes 1–${MAX_ESP_UNIVERSE}`);
+      }
+      return;
+    }
     const key = this.outputMapping.value.join(',');
     if (key !== this.sentUniverseMap) {
-      this.send(universeMap(this.getActiveUniverses()));
+      this.send(universeMap(espUniverseMap(this.getActiveUniverses())));
       this.sentUniverseMap = key;
     }
     this.send(dmxFrame(universe, dmxBuffer));
   }
+
+  /** Universes above the protocol limit already logged. */
+  private readonly reportedUniverses = new Set<number>();
 
   /**
    * Output sink (ADR 0005 D2): universe map + one DMX frame per mapped
