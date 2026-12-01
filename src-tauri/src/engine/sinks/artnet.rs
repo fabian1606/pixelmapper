@@ -123,6 +123,9 @@ pub struct Route {
     pub universe: u32,
 }
 
+/// Route ids available in frame sets (1–65535; 0 is never used).
+pub const MAX_ROUTES: usize = u16::MAX as usize;
+
 /// Words of the route id bitset (one bit per u16 id).
 const ID_WORDS: usize = (u16::MAX as usize + 1) / 64;
 
@@ -198,16 +201,28 @@ impl RouteTable {
             keep
         });
         let mut routes = Vec::with_capacity(wanted.len());
+        // Targets that found no free id (all 65,535 in use), reported once.
+        let mut unrouted = 0usize;
         for (key, universe) in wanted {
             let route = match self.ids.get(&key) {
                 Some(id) => *id,
-                None => {
-                    let id = self.allocate();
-                    self.ids.insert(key.clone(), id);
-                    id
-                }
+                None => match self.allocate() {
+                    Some(id) => {
+                        self.ids.insert(key.clone(), id);
+                        id
+                    }
+                    None => {
+                        unrouted += 1;
+                        continue;
+                    }
+                },
             };
             routes.push(Route { route, key, universe });
+        }
+        if unrouted > 0 {
+            // Every connector shares the id space: each one hears about it.
+            let message = format!("{unrouted} Art-Net targets skipped: all {MAX_ROUTES} route ids are in use");
+            problems.extend(specs.iter().map(|(connector, _)| (connector.clone(), message.clone())));
         }
         routes.sort_by_key(|r| r.route);
         let changed = routes.iter().map(|r| (r.route, &r.key)).ne(self.routes.iter().map(|r| (r.route, &r.key)));
@@ -281,14 +296,18 @@ impl RouteTable {
     }
 
     /// Next unused id (1–65535, wrapping), as before: the first free id after
-    /// the last one handed out (O(1) per id with the bitset).
-    fn allocate(&mut self) -> u16 {
+    /// the last one handed out (O(1) per id with the bitset); `None` when all
+    /// [`MAX_ROUTES`] ids are in use.
+    fn allocate(&mut self) -> Option<u16> {
+        if self.ids.len() >= MAX_ROUTES {
+            return None;
+        }
         loop {
             self.next = if self.next == u16::MAX { 1 } else { self.next + 1 };
             let (word, bit) = (usize::from(self.next) / 64, self.next % 64);
             if self.used[word] & (1u64 << bit) == 0 {
                 self.used[word] |= 1u64 << bit;
-                return self.next;
+                return Some(self.next);
             }
         }
     }
@@ -299,8 +318,10 @@ impl RouteTable {
 /// What the session task has to send next.
 #[derive(Debug, Default)]
 struct SlotState {
-    /// Current route table (`routes` JSON array).
-    routes: String,
+    /// Current route table (`routes` JSON array); `None` until the engine
+    /// thread put the first one, so a session that starts before the specs
+    /// arrive never sends a table (and never an empty `"routes":`).
+    routes: Option<String>,
     /// The table must be (re)sent before the next frame set.
     routes_dirty: bool,
     /// Latest frame set not yet sent.
@@ -380,15 +401,17 @@ impl FrameSlot {
     /// Engine thread: a new route table.
     pub fn put_routes(&self, routes: String) {
         let mut s = self.lock();
-        s.routes = routes;
+        s.routes = Some(routes);
         s.routes_dirty = true;
         drop(s);
         self.notify.notify_one();
     }
 
-    /// Session task: the table must be re-sent (new session).
+    /// Session task: the table must be re-sent (new session). Without a
+    /// table yet there is nothing to send: the first `put_routes` sends it.
     pub fn mark_routes_dirty(&self) {
-        self.lock().routes_dirty = true;
+        let mut s = self.lock();
+        s.routes_dirty = s.routes.is_some();
     }
 
     /// Ends the session task.
@@ -402,7 +425,7 @@ impl FrameSlot {
         let mut s = self.lock();
         let routes = if s.routes_dirty {
             s.routes_dirty = false;
-            Some(s.routes.clone())
+            s.routes.clone()
         } else {
             None
         };
@@ -725,6 +748,49 @@ mod tests {
 
         drop(out);
         assert!(slot.is_closed(), "the session task closes the bridge session");
+    }
+
+    #[test]
+    fn a_session_before_the_first_table_sends_no_routes() {
+        // The session task marks the table dirty when it starts, which can be
+        // before `set_specs` put a table: nothing may be sent then (an empty
+        // string made `"routes":` without a value, refused by the bridge).
+        let slot = FrameSlot::default();
+        slot.mark_routes_dirty();
+        assert_eq!(slot.take().routes, None);
+        // The first table goes out once, and again after a new session.
+        let mut t = RouteTable::default();
+        t.rebuild(&[("c".into(), spec(&[(1, "N", 1)], false))]);
+        slot.put_routes(t.routes_json());
+        let sent = slot.take().routes.expect("first table");
+        let json: serde_json::Value = serde_json::from_str(&format!(r#"{{"type":"dmxRoutes","id":2,"routes":{sent}}}"#)).unwrap();
+        assert_eq!(json["routes"], serde_json::json!([{"route": 1, "nodeId": "N", "portAddress": 1}]));
+        assert_eq!(slot.take().routes, None);
+        slot.mark_routes_dirty();
+        assert_eq!(slot.take().routes, Some(sent));
+    }
+
+    #[test]
+    fn exhausted_route_ids_are_a_problem_not_a_hang() {
+        // 65,535 distinct targets use every id; more targets are reported
+        // (non-fatal) and skipped instead of looping forever.
+        let targets = |n: u32| -> ArtNetSinkSpec {
+            let routes: Vec<(u32, String, u32)> = (0..n).map(|i| (1, format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255), 0)).collect();
+            let refs: Vec<(u32, &str, u32)> = routes.iter().map(|(u, t, p)| (*u, t.as_str(), *p)).collect();
+            spec(&refs, false)
+        };
+        let mut t = RouteTable::default();
+        let (_, problems) = t.rebuild(&[("a".into(), targets(MAX_ROUTES as u32)), ("b".into(), spec(&[], false))]);
+        assert!(problems.is_empty());
+        assert_eq!(t.routes().len(), MAX_ROUTES);
+        let (_, problems) = t.rebuild(&[("a".into(), targets(MAX_ROUTES as u32 + 3)), ("b".into(), spec(&[], false))]);
+        assert_eq!(t.routes().len(), MAX_ROUTES, "the first 65,535 targets keep their ids");
+        assert_eq!(problems.len(), 2, "every connector is told");
+        assert!(problems.iter().all(|(_, m)| m.starts_with("3 Art-Net targets skipped")), "{problems:?}");
+        // Freed ids are handed out again.
+        let (_, problems) = t.rebuild(&[("a".into(), targets(10))]);
+        assert!(problems.is_empty());
+        assert_eq!(t.routes().len(), 10);
     }
 
     #[test]

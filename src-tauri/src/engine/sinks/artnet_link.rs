@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use pmnet_bridge::backend::NetBackend;
 use pmnet_bridge::bridge::{Bridge, ClientInfo, Outgoing, OutgoingRx};
-use pmnet_bridge::protocol::frame::{decode_frame_set, FrameError, FrameSet};
+use bytes::Bytes;
 use serde_json::Value;
 
 use super::artnet::FrameSlot;
@@ -44,11 +44,6 @@ pub const BRIDGE_PROTOCOL: &str = "1.0.0";
 /// Frame sets the task watches for release by the bridge; older ones are
 /// left to the bridge (freed there, not recycled).
 pub const RETIRED_FRAMES: usize = 4;
-
-/// Fixes an inferred value to the bridge's byte buffer type (`bytes::Bytes`,
-/// which this crate does not depend on directly): `decode_frame_set` takes
-/// `&Bytes`, so passing it here pins `T`. No code runs.
-fn bridge_bytes<T>(_value: &T, _anchor: fn(&T) -> Result<FrameSet, FrameError>) {}
 
 /// Starts bridge sessions for Art-Net outputs (injectable for tests).
 pub trait ArtNetLink: Send + Sync {
@@ -129,8 +124,7 @@ async fn run<B: NetBackend>(bridge: Bridge<B>, slot: Arc<FrameSlot>, emit: Emit)
             }
             if let (true, Some(frame)) = (open, work.frame) {
                 // Vec → Bytes takes the allocation over without copying.
-                let shared = frame.into();
-                bridge_bytes(&shared, decode_frame_set);
+                let shared = Bytes::from(frame);
                 if retired.len() == RETIRED_FRAMES {
                     retired.pop_front();
                 }
