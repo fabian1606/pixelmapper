@@ -182,3 +182,39 @@ Rendering here is cheap (static values); the e2e has no effects or modifier plug
 | 1M | 63 / 120 | 7.34 / 5.32 / 50.33 / 50.33 | 40.31 / 35.46 / 74.09 / 74.09 | 61.34 / 57.76 / 94.73 / 94.73 |
 
 **Honest ceiling for a 16 ms worker tick:** chasers alone fit up to 1M (p50 5 ms; the 1M p99 is GC / load); with one modifier plugin on every channel the web engine holds 16 ms up to about **250k channels** (8 ms mean with one scalar plugin, 14 ms with a scalar + an rgb plugin), and is over budget from ~500k. Effects are not in this table (no TS effect builder in the bench); natively they add 2–6 ms per effect at 1M single-threaded (`effect-segment` 6.6 ms `--serial`), so a web show with effects and plugins should stay at or below ~250k channels. Beyond that the desktop app (native, multi-threaded, layout jobs) is the target.
+
+## Parallel plugin frames (native)
+
+`perf/million-channels` after `188d619` (one modifier instance's chunks on the render pool, samples written straight into plugin memory) and the per-store wasm budget counter (see [engine.md](engine.md) → *Native plugin runtime*). Output unchanged: golden frames and parity green without regenerating, `tests/threads.rs` (built-ins, probe, abort / budget overrun / exact budget mid-frame, pool sizes 1–6 == serial), and `render_bench_digest` at 100k and 1M identical before / after, including new `plugins-*` rows (every built-in and the probe alone, and all seven stacked under the realistic effects, through wasmtime).
+
+New cases: `realistic-plugins-2` = `chasers-own` + the two realistic effects + waveform (scalar, every channel) + color-adjust (rgb, every head) through `WasmtimeRuntime` (golden default params); `realistic-plugins-4` adds sequencer (scalar) and corner-wave (rgb). `--time s` raises the per-case measuring time (`--frames 600 --time 120` = 600 frames).
+
+**The machine was loaded by other agents throughout** (load average in brackets; 8 cores). Rows of one line ran back to back; compare p50.
+
+Single built-in plugins, `chasers-shared` + one instance (rayon default pool, 8 threads), ms mean / p50 / p99 / max, three alternating runs each (before = `00530ba` + the bench edits of `188d619`, serial plugin calls; after = parallel frames, before the budget counter):
+
+| plugin | 250k before (p50 of 3 runs) | 250k after | 1M before | 1M after |
+|---|---|---|---|---|
+| waveform | 9.73 / 9.06 / 7.86 | 3.83 / 5.00 / 2.47 | 31.79 / 30.11 / 23.42 | 15.52 / 11.35 / 9.89 |
+| noise | 22.22 / 17.87 / 19.88 | 5.92 / 7.61 / 4.28 | 75.97 / 69.66 / 60.57 | 25.59 / 26.52 / 15.34 |
+| sequencer | 11.24 / 10.00 / 7.91 | 4.04 / 7.39 / 2.66 | 35.12 / 38.98 / 27.34 | 11.99 / 14.46 / 9.90 |
+| mirror-runner | 6.18 / 6.14 / 4.56 | 2.86 / 2.72 / 1.75 | 24.66 / 26.62 / 17.80 | 11.55 / 10.15 / 7.87 |
+| color-adjust | 8.52 / 7.10 / 4.60 | 3.15 / 3.62 / 2.15 | 21.04 / 28.04 / 22.34 | 13.75 / 10.09 / 8.62 |
+| corner-wave | 10.71 / 10.13 / 8.71 | 5.25 / 6.31 / 3.41 | 39.21 / 45.81 / 32.70 | 16.83 / 20.89 / 13.39 |
+
+(load 19–28 during these runs.) Realistic stack with real plugins at 1M, 600 frames, mean / p50 / p99 / max:
+
+| build (load) | realistic-plugins-2 | realistic-plugins-4 |
+|---|---|---|
+| before, run 1 (19) | 54.02 / 46.94 / 146.94 / 241.89 | 122.45 / 104.91 / 420.61 / 924.18 |
+| before, run 2 (14) | 73.88 / 56.28 / 254.76 / 535.82 | 135.27 / 117.31 / 323.39 / 498.87 |
+| before, run 3 (9) | 47.74 / 44.48 / 90.23 / 277.02 | 137.13 / 119.93 / 365.23 / 968.76 |
+| parallel frames (13) | 17.24 / 15.11 / 46.06 / 61.63 | 46.77 / 35.46 / 180.79 / 425.89 |
+| parallel frames (13) | 21.80 / 20.70 / 43.04 / 151.62 | 46.04 / 43.38 / 98.86 / 154.68 |
+| + budget counter (5) | 14.59 / 13.92 / 29.78 / 47.18 | 27.78 / 25.98 / 52.19 / 148.83 |
+| + budget counter (16) | 22.63 / 19.37 / 75.55 / 203.58 | 43.73 / 37.93 / 154.48 / 219.18 |
+| + budget counter, `RAYON_NUM_THREADS=3` (host default on an M3) (17) | 28.19 / 25.46 / 69.61 / 152.38 | 59.08 / 51.78 / 154.36 / 536.64 |
+
+Threshold `parallel_min_samples` = 8,192: at 10k scalar samples the parallel frame was already faster than the serial one (waveform p50 0.30–0.47 vs 0.41–0.52 ms; noisy at load 20), below it the call is too short to be worth the pool round trip.
+
+**Where a frame goes now** (`sample` profile of `realistic-plugins-2`, 1M, 8 threads, load ~19; share of the engine thread's frame): plugin frames 54 % (inside: plugin code, then `FrameSamples::write`, the 80-byte sample write into plugin memory, the largest single engine cost), effects 24 % (`CachedFrame::factor`, sparkle), modifier blend 12 %, chasers + output 9 %. The engine thread does almost no serial work any more: everything above runs on the pool and the thread waits. Not reached: **a p99 under 16 ms at 1M with real plugins**. Mean / p50 fit at low load with two plugins (14.6 / 13.9 ms); p99 (30 ms at load 5, 75 ms at load 16) is the pool waiting for workers that other processes preempted, which the engine cannot fix; four plugins on every pixel need ~26 ms even at low load. With three render threads (the host's default) the plugin work is ~1.5× longer.
