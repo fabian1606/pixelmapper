@@ -218,3 +218,31 @@ Single built-in plugins, `chasers-shared` + one instance (rayon default pool, 8 
 Threshold `parallel_min_samples` = 8,192: at 10k scalar samples the parallel frame was already faster than the serial one (waveform p50 0.30–0.47 vs 0.41–0.52 ms; noisy at load 20), below it the call is too short to be worth the pool round trip.
 
 **Where a frame goes now** (`sample` profile of `realistic-plugins-2`, 1M, 8 threads, load ~19; share of the engine thread's frame): plugin frames 54 % (inside: plugin code, then `FrameSamples::write`, the 80-byte sample write into plugin memory, the largest single engine cost), effects 24 % (`CachedFrame::factor`, sparkle), modifier blend 12 %, chasers + output 9 %. The engine thread does almost no serial work any more: everything above runs on the pool and the thread waits. Not reached: **a p99 under 16 ms at 1M with real plugins**. Mean / p50 fit at low load with two plugins (14.6 / 13.9 ms); p99 (30 ms at load 5, 75 ms at load 16) is the pool waiting for workers that other processes preempted, which the engine cannot fix; four plugins on every pixel need ~26 ms even at low load. With three render threads (the host's default) the plugin work is ~1.5× longer.
+
+## Heavy show limit (4 plugins at 1M)
+
+`perf/million-channels` after `87c2ef2` (inline budget counter + Cranelift inlining in the native runtime) and `fda9707` (compact rgb slots, block-copied samples, no zeroing of fully written outputs, parallel buffer clears). Output unchanged: Rust goldens, parity, `tests/threads.rs`, scale tests and `render_bench_digest` at 100k / 1M (multi- and single-thread) identical to before without regenerating anything.
+
+New bench options: `--threads n` (render pool set up like the desktop host: n workers + calling thread at user-interactive QoS), `--paced` (frames on a 16 ms grid), `--stages` (median wall time per stage, `EffectEngine::stage_times`); `PM_PLUGIN_DIR` swaps the built-in plugin copies (toolchain experiments). A/B: before = `4bfa17f` + the bench edits, built separately, binaries alternated round by round. **The machine was loaded throughout** (load average 9–14 from the owner's programs and other agents; it peaked at 150 in between, those runs were discarded); medians of the rounds, ms mean / p50 / p99 / max:
+
+| case (1M) | pool | before | after |
+|---|---|---|---|
+| realistic-plugins-4 | 3 | 44.42 / 39.96 / 89.03 / 90.35 | 32.67 / 31.81 / 52.26 / 53.78 |
+| realistic-plugins-4 | 8 | 29.46 / 27.08 / 57.6 / 88.6 | 24.77 / 23.19 / 52.9 / 65.8 |
+| realistic-plugins-2 | 3 | 19.44 / 19.00 / 31.46 / 49.58 | 18.81 / 18.47 / 33.89 / 76.64 |
+| realistic-plugins-2 | 8 | 15.79 / 14.34 / 36.2 / 98.3 | 14.02 / 13.09 / 36.1 / 61.4 |
+| effects-heavy-3 | 8 | 12.02 / 12.31 / 27.45 / 33.38 | 11.29 / 11.05 / 21.55 / 33.04 |
+| plugin waveform / noise / sequencer / mirror-runner / color-adjust / corner-wave (p50) | 8 | 6.5 / 12.6 / 8.4 / 5.8 / 5.8 / 7.8 | 5.6 / 10.4 / 7.4 / 7.2 / 5.5 / 7.1 (noisy ±1 ms) |
+| mod-scalar-1 / -4 (native stand-in, serial plugin) | 8 | 6.3 / 22.7 (p50) | 6.6 / 22.9 (p50) |
+
+Serial cycle counts (`/usr/bin/time -l`, `--serial`, (120 − 20 frames) / 100, robust against load): realistic-plugins-4 345M → 310M cycles per frame with the inline counter (instructions −14 %), → 285M with Cranelift inlining as well (waveform alone 66M → 55M). Epoch checks cost ~10–15 % of plugin cycles before inlining; with inlining the remaining cost is near zero.
+
+**What did not help / was rejected:**
+- *Static sample fields resident in plugin memory / delta writes:* not sound (a plugin may write anywhere in its memory; wasmtime has no write protection for a part of a linear memory) and impossible at scale anyway (1M samples = 80 MB, the memory cap is 16 MiB).
+- *Concurrent independent instances:* no CPU saved; each instance's chunks already fill the pool. *Blend fused into the chunk jobs:* the instance's output must not be blended when a later chunk fails, which needs a snapshot of the working buffer per instance and frame (the bytes the fusion saves); not done.
+- *Dropping epoch interruption:* the budget bounds loop iterations and calls, not wall time (straight-line code per unit is unbounded), so the 1 s runaway guard would be lost; kept.
+- *AssemblyScript flags:* `--converge` and `--noAssert` change nothing measurable. `--runtime minimal` / `stub` (no shadow stack) cut realistic-plugins-4 by ~21 % instructions and ~20 % cycles with bit-identical output (digests), but change memory semantics for plugins that allocate while rendering (no collection inside a call; `minimal` needs the host to call `__collect` after calls in both runtimes) and all plugin hashes / goldens / parity fixtures. Not done; the largest remaining exact lever if that semantics change is accepted.
+
+**Pool size** (`native_show_e2e`, 1M show with waveform + color-adjust on every pixel, edit stream, Art-Net sink over loopback, 30 s runs alternated, load 9–16): 3 workers (old default) frames 1,632–2,049, interval p50 18.2–23.4 ms, p99 35–50 ms, 238–451 overruns; 8 workers 1,740–2,297 frames, p50 16.0 ms in 3 of 4 runs (19.7 in one), p99 28–70 ms, 49–363 overruns; 4 and 6 workers in between. ArtDmx: 0 lost in every run, 36–40 per universe per second in all configurations (the Tokio sink tasks were not starved). The desktop default is now one worker per core (8 on an M3).
+
+**Limit (plain statement):** four real plugins over all 1M channels (2.67M plugin samples per frame) do **not** hold 16 ms on this M3: 23–25 ms mean with all 8 cores, 32 ms with 3. Frame cost at 1M is about 3.7 ms (chasers + two effects) + 7.5 ms per 1M plugin samples (8 workers, mixed scalar / rgb built-ins). What holds 16 ms mean / p50 on this hardware: about **1.5M plugin samples per frame** — e.g. one scalar plugin on every channel plus one rgb plugin on every pixel at 1M (realistic-plugins-2: 13–14 ms), or four plugins on every pixel up to ~500k channels. p99 under 16 ms is not reached under the owner's background load for any plugin stack at 1M (p99 28–50 ms: workers preempted by other processes).

@@ -82,21 +82,19 @@ pub fn raise_thread_priority(period: std::time::Duration, computation: std::time
 
 // ── Render thread pool ───────────────────────────────
 
-/// Render worker threads: the performance cores minus one (the engine
-/// thread, the Tokio sink tasks and the UI keep a performance core; the
-/// efficiency cores are left to them and to the background pool). Render
-/// loops are memory-bound, so more workers buy little and cost jitter.
-/// `PM_ENGINE_THREADS` overrides it (measurements).
+/// Render worker threads: one per core (performance and efficiency cores).
+/// Measured with the 1M native show (`native_show_e2e`, waveform +
+/// color-adjust on every pixel, architecture/performance-baseline.md):
+/// 8 workers on an M3 gave p50 frame intervals of 16.0 ms and 49–104
+/// overruns per 30 s against 18–23 ms and 238–451 with 3 (performance
+/// cores − 1, the former default), with no ArtDmx lost and the same sink
+/// rate; plugin frames are compute-bound, so the efficiency cores add real
+/// throughput. `PM_ENGINE_THREADS` overrides it (measurements).
 pub fn render_threads() -> usize {
     if let Some(n) = std::env::var("PM_ENGINE_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0) {
         return n;
     }
-    let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    #[cfg(target_os = "macos")]
-    let performance = mac::sysctl_u32("hw.perflevel0.physicalcpu").map(|n| n as usize).unwrap_or(all / 2);
-    #[cfg(not(target_os = "macos"))]
-    let performance = all / 2;
-    performance.saturating_sub(1).max(2).min(all)
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(2)
 }
 
 /// Sizes the engine's render pool and sets up its threads (once per
@@ -161,7 +159,6 @@ mod mac {
 
     unsafe extern "C" {
         fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-        fn sysctlbyname(name: *const std::ffi::c_char, oldp: *mut std::ffi::c_void, oldlenp: *mut usize, newp: *mut std::ffi::c_void, newlen: usize) -> i32;
         fn mach_thread_self() -> u32;
         fn mach_task_self() -> u32;
         fn mach_port_deallocate(task: u32, name: u32) -> i32;
@@ -173,16 +170,6 @@ mod mac {
     pub fn set_qos_utility() {
         // SAFETY: plain libSystem call on the current thread with valid constants.
         unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
-    }
-
-    /// A u32 sysctl value by name (e.g. `hw.perflevel0.physicalcpu`).
-    pub fn sysctl_u32(name: &str) -> Option<u32> {
-        let name = std::ffi::CString::new(name).ok()?;
-        let mut value: u32 = 0;
-        let mut len = std::mem::size_of::<u32>();
-        // SAFETY: valid NUL-terminated name and an out buffer of `len` bytes.
-        let rc = unsafe { sysctlbyname(name.as_ptr(), &mut value as *mut u32 as *mut std::ffi::c_void, &mut len, std::ptr::null_mut(), 0) };
-        (rc == 0 && len == std::mem::size_of::<u32>()).then_some(value)
     }
 
     /// User-interactive QoS for the current thread.
