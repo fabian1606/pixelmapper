@@ -5,6 +5,7 @@ import type { LoadProjectResult, RemoteResult } from '~/utils/sync/remote-api-ty
 import { LoadBodyReader } from '~/utils/sync/snapshot-doc/load-stream';
 import { SLICE_MS, yieldTask } from '~/utils/sync/snapshot-doc/yield-task';
 import { docFromSnapshot, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import { expandCompactDoc } from '~/utils/sync/wire/snapshot-codec';
 
 /**
  * `load-project` read as a stream (first open of a cloud project).
@@ -90,6 +91,8 @@ async function loadStreamed(raw: RawFunctions, projectId: string): Promise<Remot
   let body: ReturnType<LoadBodyReader['finish']>;
   try {
     body = await readBody(res.body);
+    // A compact snapshot (`wire/snapshot-codec.ts`) carries its scene compressed.
+    if (body.doc) body = { ...body, doc: await expandCompactDoc(body.doc) };
   }
   catch (err) {
     return { ok: false, error: { kind: 'invalid-response', status: 200, message: 'unexpected response from load-project', retryable: false, cause: err } };
@@ -109,5 +112,12 @@ export async function loadProjectDoc(client: RemoteClient, projectId: string): P
   const res = await loadProject(client, projectId);
   if (!res.ok) return res;
   const { snapshot, ...fields } = res.data;
-  return { ok: true, data: { doc: snapshot ? docFromSnapshot(snapshot) : null, ...fields } };
+  let doc: SnapshotDoc | null = null;
+  try {
+    doc = snapshot ? await expandCompactDoc(docFromSnapshot(snapshot)) : null;
+  }
+  catch (err) {
+    return { ok: false, error: { kind: 'invalid-response', status: 200, message: 'unexpected response from load-project', retryable: false, cause: err } };
+  }
+  return { ok: true, data: { doc, ...fields } };
 }

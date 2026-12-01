@@ -82,6 +82,11 @@ export interface SyncState {
   conflicts: { items: SyncConflictItem[]; state: ProjectSnapshot } | null;
   /** Error of the last remote call, null after a success. */
   lastError: RemoteError | null;
+  /**
+   * A server snapshot (autosave or `before offline sync`) the server cannot
+   * take (`too-large`): shown as the sync error until a snapshot is saved.
+   */
+  snapshotError?: RemoteError | null;
   lastSyncedAt: number | null;
 }
 

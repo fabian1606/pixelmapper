@@ -1,6 +1,7 @@
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import { invokeRemote, type RemoteClient } from '~/utils/sync/remote-api-invoke';
-import { SERVER_SNAPSHOT_MAX_BYTES, snapshotRequestJson } from '~/utils/sync/snapshot-doc/server-body';
+import { SERVER_SNAPSHOT_MAX_BYTES } from '~/utils/sync/snapshot-doc/server-body';
+import { snapshotWireBody } from '~/utils/sync/wire/snapshot-codec';
 import { decodeChangePayload } from '~/utils/sync/wire/change-codec';
 import type {
   CreateProjectInput,
@@ -91,12 +92,13 @@ function tooLarge(bytes: number): { ok: false; error: RemoteError } {
 }
 
 /** Creates (or idempotently returns) a project, optionally with an initial snapshot. */
-export function createProject(client: RemoteClient, input: CreateProjectInput): Promise<RemoteResult<CreateProjectResult>> {
+export async function createProject(client: RemoteClient, input: CreateProjectInput): Promise<RemoteResult<CreateProjectResult>> {
   const { snapshot, ...fields } = input;
   let body: Record<string, unknown> | { json: string } = fields;
   if (snapshot) {
-    const built = snapshotRequestJson(fields, snapshot);
-    if (built.json === null) return Promise.resolve(tooLarge(built.bytes));
+    // Plain JSON when it fits, else compact (`wire/snapshot-codec.ts`).
+    const built = await snapshotWireBody(fields, snapshot);
+    if (built.json === null) return tooLarge(built.bytes);
     body = { json: built.json };
   }
   return invokeRemote(client, 'create-project', body, (data) => {
@@ -138,11 +140,12 @@ export function listProjectsForSync(client: RemoteClient): Promise<RemoteResult<
 // ── Snapshots ────────────────────────────────────────────────────────────────
 
 /** Stores a snapshot at `sequenceNumber`, optionally labelled (D5). */
-export function saveSnapshot(client: RemoteClient, input: SaveSnapshotInput): Promise<RemoteResult<SnapshotMeta>> {
+export async function saveSnapshot(client: RemoteClient, input: SaveSnapshotInput): Promise<RemoteResult<SnapshotMeta>> {
   const { snapshot, ...fields } = input;
-  // The snapshot JSON is built from the doc's fragments, never as an object graph.
-  const built = snapshotRequestJson(fields, snapshot);
-  if (built.json === null) return Promise.resolve(tooLarge(built.bytes));
+  // Built from the doc's fragments, never as an object graph: plain JSON
+  // when it fits the server limit, else compact (`wire/snapshot-codec.ts`).
+  const built = await snapshotWireBody(fields, snapshot);
+  if (built.json === null) return tooLarge(built.bytes);
   return invokeRemote(client, 'save-snapshot', { json: built.json }, data => parseSnapshotMeta(data));
 }
 

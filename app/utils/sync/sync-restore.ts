@@ -4,6 +4,7 @@ import { restoreSnapshot } from '~/utils/sync/remote-api-restore';
 import { runLocalRestore } from '~/utils/sync/remote-restore';
 import { packSnapshot, SyncPosition } from '~/utils/sync/sync-position';
 import { docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import { expandCompactDoc } from '~/utils/sync/wire/snapshot-codec';
 
 /**
  * "Restore state before sync" (ADR 0004 D5, D17): restore the `before
@@ -46,7 +47,8 @@ async function restoreAndReload(input: RestoreInput): Promise<boolean> {
     // (the marker included) is replayed again. Pending rows made after the sync stay in the outbox and
     // are replayed on top (outbox order 0 = none reflected).
     const position = SyncPosition.at(sequenceNumber);
-    const doc = docFromSnapshot(snapshot);
+    // A compact snapshot (`wire/snapshot-codec.ts`) carries its scene compressed.
+    const doc = await expandCompactDoc(docFromSnapshot(snapshot));
     await store.putBaseSnapshot(projectId, packSnapshot(doc, position), sequenceNumber);
     await store.putWorkingSnapshot(projectId, packSnapshot(doc, position, 0));
     await input.reload();

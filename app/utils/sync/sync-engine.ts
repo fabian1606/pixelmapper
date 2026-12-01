@@ -6,6 +6,7 @@ import { reportSyncConflicts } from '~/utils/sync/sync-conflicts';
 import type { BaseState, SyncDeps, SyncState } from '~/utils/sync/sync-context';
 import { pullStep } from '~/utils/sync/sync-cycle';
 import type { SyncPosition } from '~/utils/sync/sync-position';
+import type { RemoteError } from '~/utils/sync/remote-api';
 import { checkpointBase, pushOutbox, touchLastSynced } from '~/utils/sync/sync-push';
 import { describeStatus } from '~/utils/sync/sync-status';
 import { guardSyncDeps } from '~/utils/sync/sync-guard';
@@ -141,6 +142,16 @@ export class SyncEngine {
     const restore = this.deps.restoreBeforeSync;
     if (!restore || !this.canSync()) return Promise.resolve(false);
     return restore(snapshotId);
+  }
+
+  /**
+   * Outcome of a server snapshot autosave: a `too-large` error is shown as
+   * the sync error (existing status path) until a later save succeeds (null).
+   */
+  reportSnapshotSave(error: RemoteError | null): void {
+    const before = this.state.snapshotError ?? null;
+    this.state.snapshotError = error;
+    if (before !== error) void this.refreshStatus();
   }
 
   /** Live position (written with the working snapshot). */
@@ -292,7 +303,7 @@ export class SyncEngine {
       online: isOnline.value,
       running: this.cycleRunning,
       pending,
-      error: this.state.lastError,
+      error: this.state.lastError ?? this.state.snapshotError ?? null,
       lastSyncedAt: this.state.lastSyncedAt,
     }));
   }

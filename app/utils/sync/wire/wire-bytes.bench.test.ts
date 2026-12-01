@@ -2,7 +2,12 @@
 import { describe, it } from 'vitest';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { buildScaleProject, type ScaleShape } from '~/utils/engine/scale-project';
-import { serializeNode } from '~/utils/engine/serialize';
+import { serializeNode, serializeProject } from '~/utils/engine/serialize';
+import { docJsonParts, docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import { makeFragment } from '~/utils/sync/snapshot-doc/fixture-fragment';
+import { canonicalStringify } from '~/utils/sync/snapshot-doc/canonical-json';
+import { clearSceneSegmentCache } from './scene-segments';
+import { expandCompactDoc, snapshotWireBody } from './snapshot-codec';
 import { jsonRoundTrip } from '~/utils/json-clone';
 import { newUuid } from '~/utils/ids';
 import { decodeChangePayload, encodeChangePayload } from './change-codec';
@@ -68,7 +73,7 @@ function size(n: number | null): string {
 describe.skipIf(!ENABLED)('wire bytes per action', () => {
   for (const channels of SIZES) {
     for (const shape of SHAPES) {
-      it(`${shape}, ${channels} channels`, () => {
+      it(`${shape}, ${channels} channels`, async () => {
         const fixtures = buildScaleProject(shape, channels);
         // Real projects use UUID fixture ids (worst case for compression).
         for (const f of fixtures) (f as { id: string | number }).id = newUuid();
@@ -106,6 +111,34 @@ describe.skipIf(!ENABLED)('wire bytes per action', () => {
         measure('delete 1 fixture', 'DeleteNodes', { nodeIds: [fixtures[0]!.id] });
         measure('delete 10k px', 'DeleteNodes', { nodeIds: take(10_000).map(f => f.id) });
         measure('preset recall', 'SetActivePreset', { presetId: newUuid() });
+        // ── Snapshot (autosave / safety / upload; load-project carries the same) ──
+        for (const variant of ['per-pixel values', 'uniform values'] as const) {
+          if (variant === 'uniform values') for (const f of fixtures) f.channels.forEach((ch, i) => { ch.chaserConfig.stepValues = [i % 3 === 0 ? 200 : 40]; });
+          clearSceneSegmentCache();
+          const doc = docFromSnapshot(serializeProject(fixtures, [], {}, []));
+          let rawChars = 0;
+          for (const p of docJsonParts(doc)) rawChars += p.length;
+          const fields = { projectId: newUuid(), sequenceNumber: 1 };
+          const t0 = performance.now();
+          const body = await snapshotWireBody(fields, doc);
+          const tFirst = performance.now() - t0;
+          // One pixel edited: the next save recompresses one segment.
+          const first = doc.nodes[Math.floor(doc.nodes.length / 2)]!;
+          const edited = first.kind === 'fixture' ? makeFragment(first.id, canonicalStringify({ ...JSON.parse(first.json), name: 'edited' })) : first;
+          const doc2 = { head: doc.head, nodes: doc.nodes.map(n => (n === first ? edited : n)) };
+          const t1 = performance.now();
+          await snapshotWireBody(fields, doc2);
+          const tNext = performance.now() - t1;
+          let tExpand = 0;
+          if (body.compact && body.json) {
+            const t2 = performance.now();
+            const parsed = JSON.parse(body.json) as { snapshot: Record<string, unknown> };
+            const { snapshot } = parsed;
+            await expandCompactDoc({ head: snapshot as never, nodes: [] });
+            tExpand = performance.now() - t2;
+          }
+          rows.push(`| ${shape} ${channels} | snapshot, ${variant} | ${size(rawChars + 80)}${rawChars > 40 * 1024 * 1024 ? ' (not sent: over 40 MiB)' : ''} | ${size(body.json ? body.json.length : null)}${body.compact ? ' compact' : ' plain'} | ${tFirst.toFixed(0)} first, ${tNext.toFixed(0)} next / ${tExpand.toFixed(0)} ms |`);
+        }
         console.log(['| project | action | before | after | encode / decode |', '|---|---|---|---|---|', ...rows].join('\n'));
       }, 600_000);
     }

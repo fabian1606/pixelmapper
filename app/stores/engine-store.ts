@@ -1866,14 +1866,17 @@ export const useEngineStore = defineStore('engine', () => {
         snapshot,
         sequenceNumber: lastSeenSequenceNumber.value,
       });
-      // Above the server's snapshot size the project lives in the change log
-      // only (see server-body.ts): nothing to retry, counts as done.
+      // Too large even compact (wire/snapshot-codec.ts): the change log stays
+      // authoritative, retrying the same content is pointless (counts as done),
+      // and the sync status shows the error until a later save succeeds.
       if (!res.ok && res.error.kind === 'too-large') {
-        console.warn('[engine] server snapshot skipped:', res.error.message);
+        console.warn('[engine] server snapshot not saved:', res.error.message);
+        current.engine?.reportSnapshotSave(res.error);
         snapshotDedupe.saved(hash);
         return;
       }
       if (!res.ok) throw res.error.kind === 'network' ? new TypeError(res.error.message) : new Error(res.error.message);
+      current.engine?.reportSnapshotSave(null);
       snapshotDedupe.saved(hash);
     }
 

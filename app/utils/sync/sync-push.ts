@@ -30,11 +30,14 @@ export async function saveSafetySnapshot(deps: SyncDeps, state: SyncState): Prom
     label: BEFORE_SYNC_LABEL,
   });
   if (!res.ok && res.error.kind === 'too-large') {
-    // The server cannot store snapshots of this project (`server-body.ts`):
-    // push without the safety net; the conflict toast offers no restore.
-    console.warn('[sync] "before offline sync" snapshot skipped:', res.error.message);
+    // Even compact, the snapshot exceeds the server limit (`wire/snapshot-codec.ts`):
+    // the changes are still pushed (holding them back would risk more), without
+    // the safety net (the conflict toast offers no restore); the sync status
+    // shows the error until a server snapshot is saved again.
+    console.warn('[sync] "before offline sync" snapshot not saved:', res.error.message);
     state.safety = null;
     state.safetySnapshotId = null;
+    state.snapshotError = res.error;
     return true;
   }
   if (!res.ok) {
@@ -44,6 +47,7 @@ export async function saveSafetySnapshot(deps: SyncDeps, state: SyncState): Prom
   }
   state.safety = null;
   state.safetySnapshotId = res.data.id;
+  state.snapshotError = null;
   return true;
 }
 
