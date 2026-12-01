@@ -104,7 +104,7 @@ The host's `OutputRouter` (see [engine.md](engine.md#output-sinks-adr-0005-d2-d5
 
 ### Art-Net devices (`extensions/connector-artnet`, plan M5–M7)
 
-All Art-Net 4 / RDM packets, timers and procedures live in the Rust bridge (crate `pmnet-bridge` in `pixelmapper-hardware`, protocol code in `pixelmapper-net`). The extension sends intents and receives state as the messages of the [bridge protocol](artnet-bridge-ws-protocol.md) and never builds packets. The bridge logic exists once (ADR 0003 D5) and reaches the app over two transports:
+All Art-Net 4 / RDM packets, timers and procedures live in the Rust bridge (crate `pmnet-bridge` in `pixelmapper-hardware`, protocol code in `pixelmapper-net`). The extension sends intents and receives state as the messages of the [bridge protocol](artnet-bridge-ws-protocol.md) and never builds packets. The bridge's limits at ~2,000 universes (≈ 88k ArtDmx/s), the measured loopback numbers and the proposed bridge changes are in [artnet-bridge-scale-notes.md](artnet-bridge-scale-notes.md). The bridge logic exists once (ADR 0003 D5) and reaches the app over two transports:
 
 | Platform | Bridge | Transport |
 |---|---|---|
