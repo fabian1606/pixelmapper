@@ -1,5 +1,7 @@
 // Content hash + save dedupe for server autosaves (migration 013, client side).
 import { describe, expect, it } from 'vitest';
+import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { docFromSnapshot, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import {
   canonicalJson,
   createSnapshotSaveDedupe,
@@ -79,34 +81,40 @@ describe('snapshotContentHash', () => {
   });
 });
 
+/** `snapshot(...)` as a doc (what the save path hashes). */
+function doc(over: Record<string, unknown> = {}, expanded = true): SnapshotDoc {
+  return docFromSnapshot(snapshot(over, expanded) as unknown as ProjectSnapshot);
+}
+
 describe('createSnapshotSaveDedupe', () => {
   it('never skips before the first save, then skips unchanged content only', async () => {
     const dedupe = createSnapshotSaveDedupe();
-    const first = await dedupe.check(snapshot());
+    const first = await dedupe.check(doc());
     expect(first.unchanged).toBe(false);
     dedupe.saved(first.hash);
-    expect((await dedupe.check(snapshot({ clockEpoch: 2 }, false))).unchanged).toBe(true);
-    const changed = await dedupe.check(snapshot({ globalBpm: 90 }));
+    expect((await dedupe.check(doc({ clockEpoch: 2 }, false))).unchanged).toBe(true);
+    const changed = await dedupe.check(doc({ globalBpm: 90 }));
     expect(changed.unchanged).toBe(false);
   });
 
   it('a failed save (no saved() call) does not suppress the retry', async () => {
     const dedupe = createSnapshotSaveDedupe();
-    dedupe.saved((await dedupe.check(snapshot())).hash);
-    const next = await dedupe.check(snapshot({ globalBpm: 90 }));
+    dedupe.saved((await dedupe.check(doc())).hash);
+    const next = await dedupe.check(doc({ globalBpm: 90 }));
     // save failed → saved() not called
-    expect((await dedupe.check(snapshot({ globalBpm: 90 }))).unchanged).toBe(false);
+    expect((await dedupe.check(doc({ globalBpm: 90 }))).unchanged).toBe(false);
     dedupe.saved(next.hash);
-    expect((await dedupe.check(snapshot({ globalBpm: 90 }))).unchanged).toBe(true);
+    expect((await dedupe.check(doc({ globalBpm: 90 }))).unchanged).toBe(true);
   });
 
   it('never skips when hashing fails', async () => {
     const dedupe = createSnapshotSaveDedupe();
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
-    const r = await dedupe.check(cyclic);
+    const broken = { head: cyclic, nodes: [] } as unknown as SnapshotDoc;
+    const r = await dedupe.check(broken);
     expect(r).toEqual({ hash: '', unchanged: false });
     dedupe.saved(r.hash);
-    expect((await dedupe.check(cyclic)).unchanged).toBe(false);
+    expect((await dedupe.check(broken)).unchanged).toBe(false);
   });
 });

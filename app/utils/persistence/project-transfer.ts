@@ -8,19 +8,19 @@
  * bundles go to the loader cache (installable offline after the warning),
  * then a new project is created from the snapshot.
  */
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { docFromSnapshot, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { ContentPluginPackage } from '@pixelmapper/plugin-toolchain/types';
 import { getPackage, isBuiltin, resolve } from '~/utils/plugins/plugin-store';
 import { importPluginFile } from '~/utils/plugins/import-plugin';
 import { cacheBundle, getBundle } from '~/utils/extensions/loader';
 import type { CachedBundle } from '~/utils/extensions/extension-cache';
-import { buildProjectArchive, readProjectArchive, referencedPluginHashes } from './project-archive';
+import { buildProjectArchive, readProjectArchive, referencedPluginHashesOfDoc } from './project-archive';
 
 /** Collects plugins and bundles and builds the archive bytes. */
-export async function exportProject(name: string, snapshot: ProjectSnapshot): Promise<{ bytes: Uint8Array; missingPlugins: string[]; bundledExtensions: string[] }> {
+export async function exportProject(name: string, snapshot: SnapshotDoc): Promise<{ bytes: Uint8Array; missingPlugins: string[]; bundledExtensions: string[] }> {
   const plugins: ContentPluginPackage[] = [];
   const missingPlugins: string[] = [];
-  for (const hash of referencedPluginHashes(snapshot)) {
+  for (const hash of referencedPluginHashesOfDoc(snapshot)) {
     if (isBuiltin(hash)) continue;
     await resolve(hash);
     const pkg = getPackage(hash);
@@ -28,7 +28,7 @@ export async function exportProject(name: string, snapshot: ProjectSnapshot): Pr
     else missingPlugins.push(hash);
   }
   const bundles: CachedBundle[] = [];
-  for (const r of snapshot.requires ?? []) {
+  for (const r of snapshot.head.requires ?? []) {
     const b = await getBundle(r.id, r.version).catch(() => null);
     if (b) bundles.push(b);
   }
@@ -48,7 +48,7 @@ export function downloadBytes(bytes: Uint8Array, fileName: string): void {
 /** Result of reading an archive into this client. */
 export interface ImportedArchive {
   name: string;
-  snapshot: ProjectSnapshot;
+  snapshot: SnapshotDoc;
   /** Plugins that could not be verified (hash → reason). */
   pluginErrors: Record<string, string>;
   /** Extension bundles now in the local cache (`id@version`). */
@@ -66,7 +66,7 @@ export async function importArchive(bytes: Uint8Array): Promise<ImportedArchive>
   for (const b of contents.bundles) await cacheBundle(b);
   return {
     name: contents.project.name,
-    snapshot: contents.project.snapshot,
+    snapshot: docFromSnapshot(contents.project.snapshot),
     pluginErrors,
     cachedExtensions: contents.bundles.map(b => b.key),
   };

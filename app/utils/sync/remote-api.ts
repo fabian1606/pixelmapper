@@ -1,5 +1,6 @@
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import { invokeRemote, type RemoteClient } from '~/utils/sync/remote-api-invoke';
+import { SERVER_SNAPSHOT_MAX_BYTES, snapshotRequestJson } from '~/utils/sync/snapshot-doc/server-body';
 import type {
   CreateProjectInput,
   CreateProjectResult,
@@ -9,6 +10,7 @@ import type {
   PushAck,
   PushChangeInput,
   RemoteChange,
+  RemoteError,
   RemoteProject,
   RemoteProjectHead,
   RemoteResult,
@@ -73,9 +75,30 @@ export function pushChanges(
 
 // ── Projects ─────────────────────────────────────────────────────────────────
 
+/** Error result of a snapshot the server cannot take (see `server-body.ts`). */
+function tooLarge(bytes: number): { ok: false; error: RemoteError } {
+  const mb = (n: number) => `${(n / 1024 / 1024).toFixed(0)} MB`;
+  return {
+    ok: false,
+    error: {
+      kind: 'too-large',
+      status: null,
+      message: `Project snapshot too large for the server (${mb(bytes)}, limit ${mb(SERVER_SNAPSHOT_MAX_BYTES)})`,
+      retryable: false,
+    },
+  };
+}
+
 /** Creates (or idempotently returns) a project, optionally with an initial snapshot. */
 export function createProject(client: RemoteClient, input: CreateProjectInput): Promise<RemoteResult<CreateProjectResult>> {
-  return invokeRemote(client, 'create-project', { ...input }, (data) => {
+  const { snapshot, ...fields } = input;
+  let body: Record<string, unknown> | { json: string } = fields;
+  if (snapshot) {
+    const built = snapshotRequestJson(fields, snapshot);
+    if (built.json === null) return Promise.resolve(tooLarge(built.bytes));
+    body = { json: built.json };
+  }
+  return invokeRemote(client, 'create-project', body, (data) => {
     const d = asRecord(data);
     const project = parseProject(d);
     if (!d || !project) return null;
@@ -115,7 +138,11 @@ export function listProjectsForSync(client: RemoteClient): Promise<RemoteResult<
 
 /** Stores a snapshot at `sequenceNumber`, optionally labelled (D5). */
 export function saveSnapshot(client: RemoteClient, input: SaveSnapshotInput): Promise<RemoteResult<SnapshotMeta>> {
-  return invokeRemote(client, 'save-snapshot', { ...input }, data => parseSnapshotMeta(data));
+  const { snapshot, ...fields } = input;
+  // The snapshot JSON is built from the doc's fragments, never as an object graph.
+  const built = snapshotRequestJson(fields, snapshot);
+  if (built.json === null) return Promise.resolve(tooLarge(built.bytes));
+  return invokeRemote(client, 'save-snapshot', { json: built.json }, data => parseSnapshotMeta(data));
 }
 
 /** Latest snapshot plus the change tail after it. */

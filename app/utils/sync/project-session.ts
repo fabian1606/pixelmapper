@@ -33,6 +33,10 @@ export interface SessionInput {
   hasQueuedEntries(): boolean;
   /** Remote changes changed / replaced the live state (UI refresh). */
   onLiveChanged(): void;
+  /** Slice of stale-fragment rebuilding before a working write (see the writer). */
+  prewarm?(deadline: number): boolean;
+  /** Re-verification of fragments before a working write (see the writer). */
+  scrub?(deadline: number): void;
   /** A rebase replaced the live state (clear undo/redo). */
   onRebased?(): void;
   /** A server sequence number is reflected (`lastSeenSequenceNumber`). */
@@ -86,6 +90,8 @@ export function startProjectSession(input: SessionInput): ProjectSession {
     projectId,
     store,
     capture: () => input.port.capture(),
+    prewarm: input.prewarm,
+    scrub: input.scrub,
     position: () => (origin === 'cloud' ? engine?.livePosition() ?? opened.position : null),
     outboxOrder: () => Math.max(opened.outboxOrder, lastAppendedOutboxOrder(projectId)),
     outbox: origin === 'cloud' ? outbox : null,

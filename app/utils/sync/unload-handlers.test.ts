@@ -19,7 +19,7 @@ function opts(flush: () => Promise<void>): Opts {
     functionsUrl: '',
     queued: () => [],
     isDirty: () => false,
-    buildSnapshot: () => { throw new Error('unused'); },
+    snapshotJson: () => { throw new Error('unused'); },
     lastSequence: () => 0,
     beforeLeave: () => {},
   };

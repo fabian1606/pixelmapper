@@ -8,7 +8,7 @@ import type { RemoteProjectHead } from '~/utils/sync/remote-api';
 import { packSnapshot, SyncPosition } from '~/utils/sync/sync-position';
 import { makeState, mod } from '~/utils/sync/merge/adapters/test-state';
 import { SyncEngine } from '~/utils/sync/sync-engine';
-import { appendRow, cloudMeta, FakePort, makeDeps, readBase, readWorking, seedBase } from '~/utils/sync/sync-test-kit';
+import { appendRow, cloudMeta, FakePort, makeDeps, readBase, readWorking, seedBase, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /** Headless mirror and logout flush of closed projects (ADR 0004 D13, D15, D16). */
@@ -37,7 +37,7 @@ function head(id: string, latestSequence: number, latestSnapshotSequence: number
 async function closedWithPending(id: string, metaOver = {}): Promise<void> {
   await store.putProject(cloudMeta(id, metaOver));
   await seedBase(store, id, makeState(), SyncPosition.at(0));
-  await store.putWorkingSnapshot(id, packSnapshot(makeState({ globalBpm: 77 }), SyncPosition.at(0), 1));
+  await store.putWorkingSnapshot(id, packSnapshot(docOf(makeState({ globalBpm: 77 })), SyncPosition.at(0), 1));
   await appendRow(store, id, `${id}-row`, 'engine.bpm', { bpm: 77 }, 'live-op');
 }
 
@@ -85,7 +85,7 @@ describe('mirrorProject of the open project', () => {
     await seedBase(store, 'open', makeState(), SyncPosition.at(0));
     const port = new FakePort(makeState());
     const engine = new SyncEngine(makeDeps(server, store, port, 'open'), {
-      base: { snapshot: makeState(), position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: false,
+      base: { snapshot: docOf(makeState()), position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: false,
     });
     setOpenSyncEngine(engine);
     server.insert('open', 'engine.bpm', { bpm: 101 });

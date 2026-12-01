@@ -111,7 +111,7 @@ describe('finishSignOut', () => {
     // The open project's writer would flush a working snapshot on close.
     d.teardown = vi.fn(async () => {
       order.push('teardown');
-      await store.putWorkingSnapshot('mine', { version: 1 } as never);
+      await store.putWorkingSnapshot('mine', { doc: { head: { version: 1 }, nodes: [] } } as never);
     });
     const clearAll = store.clearAll.bind(store);
     store.clearAll = vi.fn(async () => { order.push('clear'); await clearAll(); });

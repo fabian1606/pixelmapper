@@ -1,4 +1,4 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
  * Port between the sync engine and the live project state (ADR 0004 §3.2).
@@ -20,10 +20,16 @@ export interface ReplayableChange {
 }
 
 export interface ProjectStatePort {
-  /** Plain (JSON-safe, non-aliased) snapshot of the live state. */
-  capture(): ProjectSnapshot;
-  /** Replace the live state with `snapshot` (may throw `IncompatibleProjectError`). */
-  apply(snapshot: ProjectSnapshot): void;
+  /**
+   * Immutable doc of the live state. Cheap: unchanged fixtures share their
+   * fragments with earlier captures (never mutate a doc).
+   */
+  capture(): SnapshotDoc;
+  /**
+   * Replace the live state with `doc` (may throw `IncompatibleProjectError`).
+   * Live fixtures whose serialization equals the doc's may be kept.
+   */
+  apply(doc: SnapshotDoc): void;
   /**
    * Apply one change to the live state without persisting or broadcasting
    * it. Returns false when no handler exists for the type.

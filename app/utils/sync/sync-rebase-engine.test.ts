@@ -10,7 +10,7 @@ import { restoreBeforeSync } from '~/utils/sync/sync-restore';
 import { createMotionSegment } from '~/utils/effects/defaults';
 import type { Effect } from '~/utils/effects/types';
 import { eff, makeState, mod, stateWithEffects } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, FakePort, makeDeps, readBase, seedBase, setEffect, setModifiers } from '~/utils/sync/sync-test-kit';
+import { appendRow, FakePort, makeDeps, readBase, seedBase, setEffect, setModifiers, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /** Rebase of offline changes onto concurrent server changes (ADR 0004 §3.2 step 4, D4, D5). */
@@ -47,7 +47,7 @@ async function offlineClient(base: ProjectSnapshot, local: { id: string; type: s
   port.replay({ type: local.type, payload: local.payload });
   port.replayed = [];
   const deps = makeDeps(server, store, port, PID, extraDeps);
-  engine = new SyncEngine(deps, { base: { snapshot: base, position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: true });
+  engine = new SyncEngine(deps, { base: { snapshot: docOf(base), position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: true });
   return { port, deps, engine };
 }
 

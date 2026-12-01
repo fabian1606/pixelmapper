@@ -26,10 +26,11 @@ import {
   type EffectsHost,
 } from '~/components/engine/commands/set-effect-command';
 import {
-  serializeProject,
   deserializeProject,
   IncompatibleProjectError,
+  type ProjectParts,
   type ProjectSnapshot,
+  type RestoredProject,
 } from '~/utils/engine/serialize';
 import { commandFromPayload, type ReplayContext } from '~/components/engine/commands/serializable-command';
 import { useLiveModeStore } from '~/stores/live-mode-store';
@@ -86,6 +87,10 @@ import { trace } from '~/utils/perf';
 import { getProjectStore } from '~/utils/persistence/project-store';
 import { saveSnapshot as saveServerSnapshot, type RemoteClient } from '~/utils/sync/remote-api';
 import { createSnapshotSaveDedupe } from '~/utils/sync/snapshot-content-hash';
+import { LiveDoc } from '~/utils/sync/snapshot-doc/live-doc';
+import { serialTouchedFixtures } from '~/utils/sync/snapshot-doc/serial-touched';
+import { KEEPALIVE_MAX_BYTES, snapshotRequestJson } from '~/utils/sync/snapshot-doc/server-body';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { ProjectStatePort } from '~/utils/sync/project-state-port';
 import { createEngineStatePort } from '~/utils/sync/engine-state-port';
 import { readLocalProject } from '~/utils/sync/open-project';
@@ -495,7 +500,7 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function noteCommandRequirements(commandType: string, payload: object) {
     const ids = requirementsOfCommand(commandType, payload, requiresSources,
-      id => flatFixtures.value.find(f => f.id === id)?.kind?.id);
+      id => getFixtureById(id)?.kind?.id);
     if (ids.length === 0) return;
     const next = addRequirements(requires.value, ids, requiresSources);
     if (next.length === requires.value.length) return;
@@ -611,12 +616,22 @@ export const useEngineStore = defineStore('engine', () => {
    * sync always sends full packets, so the engine never gets a 0-byte
    * payload.
    */
+  // ── Save path: per-fixture fragments (utils/sync/snapshot-doc) ──────────
+  // Every hint the engine sync receives (and the model writes it makes
+  // itself) also marks the fixtures' cached serialization stale, so saving
+  // re-serializes only what changed (`LiveDoc`).
+  const liveDoc = new LiveDoc({
+    parts: () => projectParts(),
+    fixtures: () => flatFixtures.value,
+  });
+
   const sync = new EngineSync({
     fixtures: () => flatFixtures.value,
     cycleEffects: () => effects.value,
     gradientEffects: () => engineEffects(),
     globalBases: () => globalBases.value,
     withId: key => currentIndex().withId(key),
+    onModelWrite: fixtures => liveDoc.note(fixtures),
   });
   let modifiersPacket: Uint8Array = new Uint8Array(0);
   /** Effects packet (0x17), framed; empty list until the first rebuild. */
@@ -717,7 +732,7 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function saveSnapshotNow() { return triggerSaveSnapshotInternal(); }
   /** Builds the current project snapshot (export); null before a project is loaded. */
-  let snapshotBuilder: (() => import('~/utils/engine/serialize').ProjectSnapshot) | null = null;
+  let snapshotBuilder: (() => SnapshotDoc) | null = null;
   function currentSnapshot() { return snapshotBuilder?.() ?? null; }
 
   // ── Time-triggered snapshot persistence ───────────────────────────────────
@@ -1094,6 +1109,8 @@ export const useEngineStore = defineStore('engine', () => {
     let historyNoted = false;
     onHistoryApplied((_origin, command) => {
       historyNoted = true;
+      // Save path: the fixtures whose serialization the command may have changed.
+      liveDoc.note(serialTouchedFixtures(command));
       const touched = touchedFixturesOf(command);
       // Value readers follow a history step synchronously when it may have
       // changed values (unknown commands, or touched fixtures whose chasers
@@ -1365,6 +1382,7 @@ export const useEngineStore = defineStore('engine', () => {
     // moves fixtures leaves them alone, as the former deep reactivity did).
     if (!list || sync.valuesChanged(list)) channelValuesTick.value++;
     sync.hint(list);
+    liveDoc.note(list);
     if (!initialized) return;
     throttledFlush();
   }
@@ -1384,7 +1402,10 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function markChannelsDirty(fixtures?: Iterable<Fixture>): void {
     channelValuesTick.value++;
-    sync.hint(fixtures, false);
+    // One-shot iterables are read once, for both consumers.
+    const list = fixtures && !Array.isArray(fixtures) && !(fixtures instanceof Set) ? [...fixtures] : fixtures;
+    sync.hint(list, false);
+    liveDoc.note(list);
     if (!initialized) return;
     // A changed fixture list needs the full sync (layout first).
     if (sync.listChanged()) {
@@ -1429,7 +1450,20 @@ export const useEngineStore = defineStore('engine', () => {
   }
 
   function applyProjectSnapshot(snapshot: ProjectSnapshot) {
-    const restored = deserializeProject(snapshot);
+    applyRestored(deserializeProject(snapshot), snapshot.liveControllers ?? []);
+  }
+
+  /**
+   * Replace the live project with a `SnapshotDoc` (open, rebase): fixtures
+   * are parsed from their fragments (which seed the save path's cache);
+   * live fixtures whose serialization equals the doc's are kept.
+   */
+  function applyProjectDoc(doc: SnapshotDoc) {
+    applyRestored(liveDoc.deserialize(doc, true), doc.head.liveControllers ?? []);
+  }
+
+  /** Installs a deserialized project (shared by `applyProjectSnapshot` / `applyProjectDoc`). */
+  function applyRestored(restored: RestoredProject, liveControllers: NonNullable<ProjectSnapshot['liveControllers']>) {
     const { sceneNodes: nodes, savedPresets: presets, globalBases: bases, modifiers: legacyModifiers, effects: restoredEffects, livePages, selectedPresetId: restoredPresetId, globalBpm: restoredBpm, clockEpoch: restoredEpoch, activeSectionMembers: restoredSectionMembers, savedPositions: restoredPositions } = restored;
     sceneNodes.value = nodes;
     savedPresets.value = presets;
@@ -1461,7 +1495,7 @@ export const useEngineStore = defineStore('engine', () => {
     liveStore.activeSectionMembers = new Map(
       Object.entries(restoredSectionMembers).map(([k, v]) => [k, new Set(v)]),
     );
-    liveStore.loadLiveControllers(snapshot.liveControllers ?? []);
+    liveStore.loadLiveControllers(liveControllers);
     liveStore.loadPositions(restoredPositions);
     requires.value = restored.requires;
     projectExtension.extensionData = restored.extensionData;
@@ -1487,39 +1521,45 @@ export const useEngineStore = defineStore('engine', () => {
   /** Origin of the open project (`local` = never uploaded, D3). */
   const projectOrigin = ref<'local' | 'cloud' | null>(null);
 
-  /** Serialize the live project (export, snapshots, working copy). */
-  function buildSnapshot(): ProjectSnapshot {
+  /** The live project state to serialize (export, snapshots, working copy). */
+  function projectParts(): ProjectParts {
     // Extensions no longer used leave `requires` with this snapshot, so the
     // change log after it contains none of their commands (ADR §5.8).
     const removed = recomputeRequires();
     if (removed.length > 0) console.info('[engine] extensions no longer required:', removed.join(', '));
     const liveStore = useLiveModeStore();
-    return serializeProject(
-      sceneNodes.value,
-      savedPresets.value,
-      globalBases.value,
-      modifiers.value,
-      liveStore.pages,
-      liveStore.liveControllers,
-      selectedPresetId.value,
-      baseBpm.value,
-      clockEpoch.value,
-      Object.fromEntries(
+    return {
+      sceneNodes: sceneNodes.value,
+      savedPresets: savedPresets.value,
+      globalBases: globalBases.value,
+      modifiers: modifiers.value,
+      livePages: liveStore.pages,
+      liveControllers: liveStore.liveControllers,
+      selectedPresetId: selectedPresetId.value,
+      globalBpm: baseBpm.value,
+      clockEpoch: clockEpoch.value,
+      activeSectionMembers: Object.fromEntries(
         [...liveStore.activeSectionMembers.entries()].map(([k, v]) => [k, [...v]]),
       ),
-      liveStore.savedPositions,
-      requires.value,
-      projectExtension.extensionData,
-      effects.value,
-    );
+      savedPositions: liveStore.savedPositions,
+      requires: requires.value,
+      extensionData: projectExtension.extensionData,
+      effects: effects.value,
+    };
+  }
+
+  /** Doc of the live project (fragments of unchanged fixtures are reused). */
+  function buildSnapshot(): SnapshotDoc {
+    return liveDoc.capture();
   }
 
   /** Live-state port for the sync layer (lazy: needs the store instance). */
   let statePort: ProjectStatePort | null = null;
   function getStatePort(): ProjectStatePort {
     statePort ??= createEngineStatePort({
-      buildSnapshot,
-      applySnapshot: applyProjectSnapshot,
+      captureDoc: buildSnapshot,
+      applyDoc: applyProjectDoc,
+      noteChanged: fixtures => liveDoc.note(fixtures),
       replayContext: getReplayContext,
       engineStore: useEngineStore(),
     });
@@ -1745,6 +1785,9 @@ export const useEngineStore = defineStore('engine', () => {
         session?.writer.schedule();
       },
       onRebased: clearHistory,
+      // Working writes rebuild stale fragments in slices, then capture.
+      prewarm: deadline => liveDoc.prewarm(deadline),
+      scrub: (deadline) => { liveDoc.scrub(deadline); },
       onSequence: (seq) => { if (seq > lastSeenSequenceNumber.value) lastSeenSequenceNumber.value = seq; },
       discardSession: () => closeSession(true),
       reload: () => loadProject(projectId),
@@ -1807,6 +1850,13 @@ export const useEngineStore = defineStore('engine', () => {
         snapshot,
         sequenceNumber: lastSeenSequenceNumber.value,
       });
+      // Above the server's snapshot size the project lives in the change log
+      // only (see server-body.ts): nothing to retry, counts as done.
+      if (!res.ok && res.error.kind === 'too-large') {
+        console.warn('[engine] server snapshot skipped:', res.error.message);
+        snapshotDedupe.saved(hash);
+        return;
+      }
       if (!res.ok) throw res.error.kind === 'network' ? new TypeError(res.error.message) : new Error(res.error.message);
       snapshotDedupe.saved(hash);
     }
@@ -1845,7 +1895,8 @@ export const useEngineStore = defineStore('engine', () => {
       functionsUrl: `${supabaseUrl}/functions/v1`,
       queued: getPersistQueueSnapshot,
       isDirty: () => engineDirty,
-      buildSnapshot,
+      // Keepalive bodies are capped at 64 KB: larger snapshots are not sent.
+      snapshotJson: (fields) => snapshotRequestJson(fields, buildSnapshot(), KEEPALIVE_MAX_BYTES - 1024).json,
       lastSequence: () => lastSeenSequenceNumber.value,
       beforeLeave: () => {
         if (idleTimer != null) { clearTimeout(idleTimer); idleTimer = null; }
@@ -1933,6 +1984,7 @@ export const useEngineStore = defineStore('engine', () => {
     projectOrigin,
     scheduleWorkingSnapshot: () => session?.writer.schedule(),
     applyProjectSnapshot,
+    applyProjectDoc,
     getReplayContext,
     commitPendingPersistence,
     saveSnapshotNow,

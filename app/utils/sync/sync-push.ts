@@ -1,6 +1,6 @@
 import { saveSnapshot } from '~/utils/sync/remote-api';
 import { packSnapshot } from '~/utils/sync/sync-position';
-import { plain, type SyncDeps, type SyncState } from '~/utils/sync/sync-context';
+import type { SyncDeps, SyncState } from '~/utils/sync/sync-context';
 import { pushRows } from '~/utils/sync/sync-transport';
 import { isRejection, pushIsolated, rejectionError } from '~/utils/sync/sync-reject';
 import type { OutboxEntry } from '~/utils/persistence/project-store';
@@ -29,6 +29,14 @@ export async function saveSafetySnapshot(deps: SyncDeps, state: SyncState): Prom
     sequenceNumber: safety.seq,
     label: BEFORE_SYNC_LABEL,
   });
+  if (!res.ok && res.error.kind === 'too-large') {
+    // The server cannot store snapshots of this project (`server-body.ts`):
+    // push without the safety net; the conflict toast offers no restore.
+    console.warn('[sync] "before offline sync" snapshot skipped:', res.error.message);
+    state.safety = null;
+    state.safetySnapshotId = null;
+    return true;
+  }
   if (!res.ok) {
     state.lastError = res.error;
     console.warn('[sync] saving the "before offline sync" snapshot failed:', res.error.message);
@@ -101,7 +109,8 @@ export async function checkpointBase(deps: SyncDeps, state: SyncState): Promise<
   if (await deps.store.countPending(deps.projectId) > 0) return false;
   // Re-check synchronously, then capture before the next await.
   if (deps.hasQueuedEntries() || deps.outbox.unconfirmed().length > 0) return false;
-  const snapshot = plain(deps.port.capture());
+  // Immutable doc: unchanged fixtures share their fragments with the live cache.
+  const snapshot = deps.port.capture();
   const position = state.live.clone();
   // A row written between the count and the capture invalidates the checkpoint
   // (it cannot have been acked meanwhile: the caller holds the engine lock).

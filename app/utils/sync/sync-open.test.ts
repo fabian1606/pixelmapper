@@ -5,7 +5,7 @@ import { openFromLocal, openFromServer, type OpenFlowHost } from '~/utils/sync/o
 import { readLocalProject } from '~/utils/sync/open-project';
 import { packSnapshot, SyncPosition } from '~/utils/sync/sync-position';
 import { makeState, mod } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, cloudMeta, FakePort, readBase, readWorking } from '~/utils/sync/sync-test-kit';
+import { appendRow, cloudMeta, FakePort, readBase, readWorking, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /** Local-first open and first-open download (ADR 0004 D1, §3.1). */
@@ -33,12 +33,12 @@ describe('openFromLocal', () => {
     const base = makeState({ modifiers: [mod('A')], globalBpm: 90 });
     const position = new SyncPosition({ floor: 3, cursor: 5, seen: [{ id: 'srv-5', seq: 5 }] });
     await store.putProject(cloudMeta(PID, { serverCursor: 3 }));
-    await store.putBaseSnapshot(PID, packSnapshot(base, SyncPosition.at(3)), 3);
+    await store.putBaseSnapshot(PID, packSnapshot(docOf(base), SyncPosition.at(3)), 3);
     const r1 = await appendRow(store, PID, 'r1', 'engine.bpm', { bpm: 100 }, 'live-op');
     const r2 = await appendRow(store, PID, 'r2', 'engine.bpm', { bpm: 110 }, 'live-op');
     const r3 = await appendRow(store, PID, 'r3', 'engine.bpm', { bpm: 120 }, 'live-op');
     // The working snapshot reflects r1 and r2 (outboxOrder = r2.order).
-    await store.putWorkingSnapshot(PID, packSnapshot({ ...base, globalBpm: 110 }, position, r2.order));
+    await store.putWorkingSnapshot(PID, packSnapshot(docOf({ ...base, globalBpm: 110 }), position, r2.order));
 
     const local = await readLocalProject(store, PID);
     const res = await openFromLocal(host, local, await store.getProject(PID));
@@ -54,7 +54,7 @@ describe('openFromLocal', () => {
     expect(res.project.backlog).toBe(true);
     expect(res.project.position.toData()).toEqual(position.toData());
     // The base for rebasing is the stored base, not the working copy.
-    expect(res.project.base?.snapshot.globalBpm).toBe(90);
+    expect(res.project.base?.snapshot.head.globalBpm).toBe(90);
     expect(res.project.base?.position.cursor).toBe(3);
   });
 });

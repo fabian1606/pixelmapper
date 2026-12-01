@@ -1,4 +1,5 @@
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { LocalProjectMeta, OutboxEntry, ProjectStore } from '~/utils/persistence/project-store';
 import { loadProject as loadRemoteProject, type RemoteChange, type RemoteClient, type RemoteError, type RemoteResult } from '~/utils/sync/remote-api';
 import type { BaseState } from '~/utils/sync/sync-context';
@@ -17,7 +18,7 @@ import { pullAll } from '~/utils/sync/sync-transport';
 export interface LocalOpenData {
   meta: LocalProjectMeta | null;
   /** Snapshot to apply (working, else base). */
-  snapshot: ProjectSnapshot;
+  snapshot: SnapshotDoc;
   /** Server changes the snapshot reflects. */
   position: SyncPosition;
   /** Outbox rows the snapshot does not reflect yet (replay after apply). */

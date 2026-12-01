@@ -1,8 +1,10 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { Fixture } from '~/utils/engine/core/fixture';
 import { commandFromPayload, type ReplayContext } from '~/components/engine/commands/serializable-command';
 import { getLiveOpConfig, type LiveContext } from '~/stores/live-bus-store';
 import type { ProjectStatePort, ReplayableChange } from '~/utils/sync/project-state-port';
 import { handleRestoreMarker } from '~/utils/sync/remote-restore';
+import { serialTouchedFixtures } from '~/utils/sync/snapshot-doc/serial-touched';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
  * `ProjectStatePort` over the engine store (ADR 0004 §3.2): the same snapshot
@@ -11,10 +13,15 @@ import { handleRestoreMarker } from '~/utils/sync/remote-restore';
 
 /** What the engine store provides to build the port. */
 export interface EngineStatePortHost {
-  /** Serialize the live project (`buildSnapshot`). */
-  buildSnapshot(): ProjectSnapshot;
-  /** Replace the live project (`applyProjectSnapshot`). */
-  applySnapshot(snapshot: ProjectSnapshot): void;
+  /** Doc of the live project (`LiveDoc.capture`). */
+  captureDoc(): SnapshotDoc;
+  /** Replace the live project (`applyProjectDoc`). */
+  applyDoc(doc: SnapshotDoc): void;
+  /**
+   * Fixtures a replayed command may have changed (null = unknown). Live-ops
+   * hint the store themselves (`triggerCanvasSync` / `markChannelsDirty`).
+   */
+  noteChanged(fixtures: readonly Fixture[] | null): void;
   /** Context for command factories. */
   replayContext(): ReplayContext;
   /** The engine store (live-op handlers mutate it). */
@@ -46,13 +53,24 @@ export function createReplayLiveContext(engineStore: LiveContext['engineStore'])
 /**
  * Replay one change: restore markers first (they schedule a reload from the
  * server instead of changing the state), then the history command registry,
- * then live-ops.
+ * then live-ops. `noteChanged` receives what a replayed command changed.
  */
-export function replayChange(change: ReplayableChange, ctx: ReplayContext, liveCtx: LiveContext): boolean {
+export function replayChange(
+  change: ReplayableChange,
+  ctx: ReplayContext,
+  liveCtx: LiveContext,
+  noteChanged?: (fixtures: readonly Fixture[] | null) => void,
+): boolean {
   if (handleRestoreMarker(change.type)) return true;
   const cmd = commandFromPayload(change.type, change.payload as object, ctx);
   if (cmd) {
-    cmd.execute();
+    try {
+      cmd.execute();
+    }
+    finally {
+      // Also after a failed execute: it may have changed part of the state.
+      noteChanged?.(serialTouchedFixtures(cmd));
+    }
     return true;
   }
   const liveOp = getLiveOpConfig(change.type);
@@ -61,12 +79,12 @@ export function replayChange(change: ReplayableChange, ctx: ReplayContext, liveC
   return true;
 }
 
-/** Build the port. `capture` returns a JSON copy (never aliases live objects). */
+/** Build the port. `capture` returns an immutable doc (never aliases live objects). */
 export function createEngineStatePort(host: EngineStatePortHost): ProjectStatePort {
   const liveCtx = createReplayLiveContext(host.engineStore);
   return {
-    capture: () => JSON.parse(JSON.stringify(host.buildSnapshot())) as ProjectSnapshot,
-    apply: snapshot => host.applySnapshot(snapshot),
-    replay: change => replayChange(change, host.replayContext(), liveCtx),
+    capture: () => host.captureDoc(),
+    apply: doc => host.applyDoc(doc),
+    replay: change => replayChange(change, host.replayContext(), liveCtx, f => host.noteChanged(f)),
   };
 }

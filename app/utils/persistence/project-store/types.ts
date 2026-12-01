@@ -1,4 +1,5 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import type { SyncPositionData } from '~/utils/sync/sync-position';
 
 /**
  * Contract of the local project store (ADR 0004 §3.1, D1, D12).
@@ -59,6 +60,23 @@ export interface OutboxEntry {
 /** Input for `appendOutbox`; the store assigns `order`. */
 export type NewOutboxEntry = Omit<OutboxEntry, 'order'>;
 
+// ── Snapshots ────────────────────────────────────────────────────────────────
+
+/** Sync bookkeeping stored next to a snapshot. */
+export type StoredSyncMeta = SyncPositionData & {
+  /** Highest outbox `order` reflected (working snapshot only). */
+  outboxOrder?: number;
+};
+
+/**
+ * A stored base / working snapshot: the project as `SnapshotDoc` (immutable,
+ * fragments shared with the live capture) plus its sync position.
+ */
+export interface StoredSnapshot {
+  doc: SnapshotDoc;
+  pmSync?: StoredSyncMeta;
+}
+
 // ── Store ────────────────────────────────────────────────────────────────────
 
 export interface ProjectStore {
@@ -71,12 +89,15 @@ export interface ProjectStore {
   deleteProject(id: string): Promise<void>;
 
   /** State at `meta.serverCursor` (no pending changes). */
-  getBaseSnapshot(id: string): Promise<ProjectSnapshot | null>;
-  putBaseSnapshot(id: string, snapshot: ProjectSnapshot, serverCursor: number): Promise<void>;
+  getBaseSnapshot(id: string): Promise<StoredSnapshot | null>;
+  putBaseSnapshot(id: string, snapshot: StoredSnapshot, serverCursor: number): Promise<void>;
 
-  /** Base + pending changes; cache for instant open. */
-  getWorkingSnapshot(id: string): Promise<ProjectSnapshot | null>;
-  putWorkingSnapshot(id: string, snapshot: ProjectSnapshot): Promise<void>;
+  /**
+   * Base + pending changes; cache for instant open. Implementations store
+   * only what changed since their last write (fragment chunks).
+   */
+  getWorkingSnapshot(id: string): Promise<StoredSnapshot | null>;
+  putWorkingSnapshot(id: string, snapshot: StoredSnapshot): Promise<void>;
 
   /** Durable append (resolves after the transaction commits). */
   appendOutbox(entry: NewOutboxEntry): Promise<OutboxEntry>;

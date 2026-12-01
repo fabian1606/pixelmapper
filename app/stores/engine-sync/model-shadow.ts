@@ -38,12 +38,15 @@ const matchesRecord = importedMatchesRecord;
  * channels. Writing 0 over all-zero steps is a no-op, so the common case
  * (base 0, steps present) returns at once.
  */
-export function bakeBase(cfg: Channel['chaserConfig'], base: number | undefined): void {
-  if (base === undefined || cfg.isPlaying) return;
+export function bakeBase(cfg: Channel['chaserConfig'], base: number | undefined): boolean {
+  if (base === undefined || cfg.isPlaying) return false;
   const v = cfg.stepValues;
-  if (base === 0 && v.length > 0 && v[0] === 0 && v.length === 1) return;
-  for (let i = 0; i < v.length; i++) if (v[i] !== 0) return;
+  if (base === 0 && v.length > 0 && v[0] === 0 && v.length === 1) return false;
+  for (let i = 0; i < v.length; i++) if (v[i] !== 0) return false;
+  // Returns whether the model changed (the save path re-serializes the fixture).
+  const changed = v[0] !== base;
   v[0] = base;
+  return changed;
 }
 
 // ── Constants ───────────────────────────────────
@@ -113,6 +116,8 @@ export class ModelShadow {
   /** Bumped whenever the list structure changes. */
   listVersion = 0;
   private recs = new Map<Fixture, FixtureRec>();
+  /** Called with a fixture whose chaser values `bakeBase` changed (save path hint). */
+  onBake: ((f: Fixture) => void) | null = null;
   /** Shadows in flat list order (`byIndex[rec.index] === rec`). */
   private byIndex: FixtureRec[] = [];
   private generation = 0;
@@ -287,12 +292,13 @@ export class ModelShadow {
     const rec = this.recs.get(f);
     if (!rec) return 0;
     let out = RECORD_SAME;
+    let baked = false;
     const chs = rec.channels;
     const recAt = this.recAt, recLen = this.recLen;
     for (let c = 0; c < rec.count; c++) {
       const ch = chs[c]!;
       const cfg = ch.chaserConfig;
-      if (bases !== undefined) bakeBase(cfg, bases[ch.type]);
+      if (bases !== undefined && bakeBase(cfg, bases[ch.type])) baked = true;
       const s = rec.slot + c;
       const at = recAt[s]!;
       // Hot path: the record still holds exactly this config.
@@ -311,6 +317,7 @@ export class ModelShadow {
         out |= d;
       }
     }
+    if (baked) this.onBake?.(f);
     return out;
   }
 

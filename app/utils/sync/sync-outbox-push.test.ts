@@ -10,7 +10,7 @@ import { reportNetworkSuccess } from '~/utils/sync/connectivity';
 import { SyncEngine } from '~/utils/sync/sync-engine';
 import { SyncPosition } from '~/utils/sync/sync-position';
 import { makeState } from '~/utils/sync/merge/adapters/test-state';
-import { FakePort, makeDeps } from '~/utils/sync/sync-test-kit';
+import { FakePort, makeDeps, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /** Outbox ordering and acknowledgements of `pushForQueue` (ADR 0004 D8, D9). */
@@ -36,7 +36,7 @@ beforeEach(() => {
   const deps = makeDeps(server, store, port, PID, {
     outbox: { flush: flushOutboxWrites, unconfirmed: () => getUnconfirmedOutboxRows(PID) },
   });
-  const base = { snapshot: makeState(), position: SyncPosition.at(0) };
+  const base = { snapshot: docOf(makeState()), position: SyncPosition.at(0) };
   engine = new SyncEngine(deps, { base, live: SyncPosition.at(0), backlog: false });
 });
 

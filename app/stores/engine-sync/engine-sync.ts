@@ -66,6 +66,12 @@ export interface SyncDeps {
   globalBases(): Readonly<Record<string, number>>;
   /** Every fixture of the current list whose `String(id)` is `key` (store index). */
   withId(key: string): readonly Fixture[];
+  /**
+   * Fixtures whose model the sync itself rewrote (global bases baked into
+   * unprogrammed channels, effect cycles, step gradients): the save path
+   * re-serializes them.
+   */
+  onModelWrite?(fixtures: readonly Fixture[]): void;
 }
 
 /** Result of one sync. */
@@ -125,7 +131,10 @@ export class EngineSync {
   private gradientMembers: Fixture[] = [];
   private gradientMemberSet = new Set<Fixture>();
 
-  constructor(private readonly deps: SyncDeps) {}
+  constructor(private readonly deps: SyncDeps) {
+    // Base values baked into the model are model writes (save path hint).
+    if (deps.onModelWrite) this.shadow.onBake = f => deps.onModelWrite!([f]);
+  }
 
   // ── Hints ─────────────────────────────────────
 
@@ -295,6 +304,8 @@ export class EngineSync {
         if (this.shadow.get(f) && this.shadow.diffChasers(f, this.deps.globalBases()) !== 0) changed.add(f);
       }
     });
+    // Model writes of this sync's effect stages (cycles, gradients; bases: `onBake`).
+    if (this.deps.onModelWrite && touched.size > 0) this.deps.onModelWrite([...touched]);
     for (const f of changed) {
       if (!overlap && this.shadow.sharesSlot(f)) overlap = true;
     }

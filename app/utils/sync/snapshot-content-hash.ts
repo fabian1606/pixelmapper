@@ -1,4 +1,6 @@
 import { isPlainObject } from '~/utils/sync/merge/values';
+import { canonicalStringify } from '~/utils/sync/snapshot-doc/canonical-json';
+import type { DocNode, SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
  * Content hash of a serialized project (`ProjectSnapshot` JSON), used to
@@ -17,6 +19,15 @@ import { isPlainObject } from '~/utils/sync/merge/values';
  * The JS hash is only compared with other JS hashes (the last snapshot this
  * session saved); its bytes are NOT meant to match the server's
  * `content_hash` (jsonb text formatting differs from JSON.stringify).
+ *
+ * Save path (1M channels): `docContentHash` hashes a `SnapshotDoc` as a hash
+ * tree instead of one canonical string of the whole project (hundreds of MB,
+ * near V8's string length limit): SHA-256 over the canonical head (without
+ * `clockEpoch`) and the scene tree, in which every fixture contributes the
+ * 128-bit hash of its canonical fragment and every group its canonical
+ * fields without `expanded`. Same normalized content ⇒ same hash; different
+ * content ⇒ different hash (up to hash collisions). Its values differ from
+ * `snapshotContentHash`'s; the two are never compared with each other.
  */
 
 /** Removes `expanded` from the groups of a sceneNodes array (recursive, copy). */
@@ -38,32 +49,47 @@ export function normalizeSnapshotContent(snapshot: unknown): unknown {
   return 'sceneNodes' in rest ? { ...rest, sceneNodes: stripGroupUi(rest.sceneNodes) } : rest;
 }
 
-/** Recursively sorts object keys of plain JSON (output of JSON.parse). */
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (value === null || typeof value !== 'object') return value;
-  const obj = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(obj).sort()) out[key] = sortKeys(obj[key]);
-  return out;
-}
-
 /** Canonical JSON text: JSON.stringify semantics, keys sorted at every level. */
 export function canonicalJson(value: unknown): string {
-  const text = JSON.stringify(value);
-  // `undefined` / functions at the top level stringify to undefined.
-  if (text === undefined) return 'null';
-  return JSON.stringify(sortKeys(JSON.parse(text)));
+  return canonicalStringify(value);
 }
 
-/** Lower-case hex SHA-256 of the normalized, canonical snapshot. */
+/** Lower-case hex SHA-256 of a text. */
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Lower-case hex SHA-256 of the normalized, canonical snapshot (plain objects; small inputs). */
 export async function snapshotContentHash(snapshot: unknown): Promise<string> {
   // JSON round trip first: plain data (no proxies, toJSON applied), as sent.
   const text = JSON.stringify(snapshot);
   const plain: unknown = text === undefined ? null : JSON.parse(text);
-  const bytes = new TextEncoder().encode(canonicalJson(normalizeSnapshotContent(plain)));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(canonicalJson(normalizeSnapshotContent(plain)));
+}
+
+// ── Hash tree of a SnapshotDoc ───────────────────────────────────────────────
+
+/** Token text of a doc's scene tree (see the file header). */
+function treeTokens(nodes: readonly DocNode[]): string {
+  let out = '';
+  for (const node of nodes) {
+    if (node.kind !== 'group') {
+      out += `F${node.hash}`;
+      continue;
+    }
+    // Group fields without `expanded` (UI state), children as nested tokens.
+    const fields: Record<string, unknown> = { _type: 'group', id: node.id, name: node.name };
+    if (node.links !== undefined) fields.links = node.links;
+    out += `G${canonicalStringify(fields)}(${treeTokens(node.children)})`;
+  }
+  return out;
+}
+
+/** Content hash of a doc (hash tree; see the file header). */
+export async function docContentHash(doc: SnapshotDoc): Promise<string> {
+  const { clockEpoch: _clockEpoch, ...head } = doc.head;
+  return sha256Hex(`${canonicalStringify(head)}\n${treeTokens(doc.nodes)}`);
 }
 
 /**
@@ -72,8 +98,8 @@ export async function snapshotContentHash(snapshot: unknown): Promise<string> {
  * project switch starts without a remembered hash and always saves once.
  */
 export interface SnapshotSaveDedupe {
-  /** Hash of `snapshot` and whether it equals the last saved one. */
-  check(snapshot: unknown): Promise<{ hash: string; unchanged: boolean }>;
+  /** Hash of `doc` and whether it equals the last saved one. */
+  check(doc: SnapshotDoc): Promise<{ hash: string; unchanged: boolean }>;
   /** Records a successful save of content with `hash`. */
   saved(hash: string): void;
 }
@@ -82,9 +108,9 @@ export interface SnapshotSaveDedupe {
 export function createSnapshotSaveDedupe(): SnapshotSaveDedupe {
   let lastSaved: string | null = null;
   return {
-    async check(snapshot) {
+    async check(doc) {
       try {
-        const hash = await snapshotContentHash(snapshot);
+        const hash = await docContentHash(doc);
         return { hash, unchanged: hash === lastSaved };
       }
       catch (err) {

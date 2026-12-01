@@ -1,4 +1,5 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { StoredSnapshot } from '~/utils/persistence/project-store/types';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
  * Sync position: which server changes a snapshot reflects (ADR 0004 §3.1/§3.2).
@@ -37,13 +38,7 @@ export interface SyncPositionData {
 }
 
 /** Snapshot as stored in the `ProjectStore`, with sync bookkeeping attached. */
-export type StoredSyncSnapshot = ProjectSnapshot & {
-  /** Sync position of the snapshot (missing in snapshots of older builds). */
-  pmSync?: SyncPositionData & {
-    /** Highest outbox `order` reflected (working snapshot only). */
-    outboxOrder?: number;
-  };
-};
+export type StoredSyncSnapshot = StoredSnapshot;
 
 // ── Position ─────────────────────────────────────────────────────────────────
 
@@ -121,23 +116,22 @@ export class SyncPosition {
 
 // ── Packing ──────────────────────────────────────────────────────────────────
 
-/** Attach the sync position (and outbox order) to a snapshot for storage. */
-export function packSnapshot(snapshot: ProjectSnapshot, position: SyncPosition | null, outboxOrder?: number): StoredSyncSnapshot {
-  const out: StoredSyncSnapshot = { ...snapshot };
-  if (position) out.pmSync = { ...position.toData(), ...(outboxOrder != null ? { outboxOrder } : {}) };
-  else if (outboxOrder != null) out.pmSync = { floor: 0, cursor: 0, seen: [], outboxOrder };
-  return out;
+/** Attach the sync position (and outbox order) to a snapshot doc for storage. */
+export function packSnapshot(doc: SnapshotDoc, position: SyncPosition | null, outboxOrder?: number): StoredSyncSnapshot {
+  if (position) return { doc, pmSync: { ...position.toData(), ...(outboxOrder != null ? { outboxOrder } : {}) } };
+  if (outboxOrder != null) return { doc, pmSync: { floor: 0, cursor: 0, seen: [], outboxOrder } };
+  return { doc };
 }
 
-/** Split a stored snapshot into plain snapshot + position (fallback: `cursor`). */
+/** Split a stored snapshot into doc + position (fallback: `cursor`). */
 export function unpackSnapshot(stored: StoredSyncSnapshot, fallbackCursor: number): {
-  snapshot: ProjectSnapshot;
+  snapshot: SnapshotDoc;
   position: SyncPosition;
   outboxOrder: number;
 } {
-  const { pmSync, ...snapshot } = stored;
+  const { pmSync, doc } = stored;
   return {
-    snapshot: snapshot as ProjectSnapshot,
+    snapshot: doc,
     position: pmSync ? new SyncPosition(pmSync) : SyncPosition.at(fallbackCursor),
     outboxOrder: pmSync?.outboxOrder ?? 0,
   };

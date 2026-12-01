@@ -10,7 +10,7 @@ import { InMemoryProjectStore } from './in-memory-project-store';
  * reload, which is logged as a warning).
  */
 
-export type { LocalProjectMeta, NewOutboxEntry, OutboxEntry, ProjectStore } from './types';
+export type { LocalProjectMeta, NewOutboxEntry, OutboxEntry, ProjectStore, StoredSnapshot, StoredSyncMeta } from './types';
 export { IndexedDbProjectStore } from './indexeddb-project-store';
 export type { IndexedDbProjectStoreOptions } from './indexeddb-project-store';
 export { InMemoryProjectStore, createInMemoryProjectStoreState } from './in-memory-project-store';

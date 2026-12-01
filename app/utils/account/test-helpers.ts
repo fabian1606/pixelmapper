@@ -1,4 +1,6 @@
 import { vi } from 'vitest';
+import type { StoredSnapshot } from '~/utils/persistence/project-store';
+import { docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import type { LocalProjectMeta } from '~/utils/persistence/project-store';
 import type { RemoteClient } from '~/utils/sync/remote-api';
@@ -19,8 +21,9 @@ export type InvokeHandler = (name: string, body: Record<string, unknown>) => Inv
 
 /** Mock `RemoteClient` whose invoke is routed through `handler`. */
 export function mockClient(handler: InvokeHandler) {
-  const invoke = vi.fn(async (name: string, options?: { body?: Record<string, unknown> }) =>
-    handler(name, options?.body ?? {}));
+  // Snapshot requests carry prebuilt JSON text: handlers see the parsed body.
+  const invoke = vi.fn(async (name: string, options?: { body?: Record<string, unknown> | string }) =>
+    handler(name, typeof options?.body === 'string' ? JSON.parse(options.body) : options?.body ?? {}));
   const client: RemoteClient = { functions: { invoke } };
   return { client, invoke };
 }
@@ -41,6 +44,11 @@ export function fetchError() {
 }
 
 // ── Data ─────────────────────────────────────────────────────────────────────
+
+/** `snapshot(tag)` as stored by a `ProjectStore` (doc form). */
+export function storedSnapshot(tag = 'a'): StoredSnapshot {
+  return { doc: docFromSnapshot(snapshot(tag)) };
+}
 
 /** Minimal valid snapshot; `tag` makes snapshots distinguishable. */
 export function snapshot(tag = 'a'): ProjectSnapshot {

@@ -12,7 +12,7 @@
 /** Default database name of the local project store. */
 export const PROJECT_DB_NAME = 'pixelmapper-projects';
 /** Current schema version. Bump together with a step in `upgradeSchema`. */
-export const PROJECT_DB_VERSION = 1;
+export const PROJECT_DB_VERSION = 2;
 
 /** `LocalProjectMeta` records, keyPath `id`. */
 export const META_STORE = 'meta';
@@ -24,6 +24,8 @@ export const WORKING_STORE = 'working-snapshots';
 export const OUTBOX_STORE = 'outbox';
 /** `{ name, value }` records, keyPath `name` (persisted counters). */
 export const COUNTER_STORE = 'counters';
+/** Fragment chunks of base / working snapshots, key `[projectId, key]` (version 2). */
+export const CHUNK_STORE = 'snapshot-chunks';
 
 /** Outbox index on `[projectId, order]` (per-project ordered reads). */
 export const OUTBOX_BY_PROJECT_ORDER = 'byProjectOrder';
@@ -36,7 +38,7 @@ export const OUTBOX_BY_ORDER = 'byOrder';
 export const OUTBOX_ORDER_COUNTER = 'outboxOrder';
 
 /** All object stores, e.g. for `clearAll` transactions. */
-export const ALL_STORES = [META_STORE, BASE_STORE, WORKING_STORE, OUTBOX_STORE, COUNTER_STORE];
+export const ALL_STORES = [META_STORE, BASE_STORE, WORKING_STORE, OUTBOX_STORE, COUNTER_STORE, CHUNK_STORE];
 
 /** Creates / migrates object stores. Runs inside the versionchange transaction. */
 function upgradeSchema(db: IDBDatabase, oldVersion: number): void {
@@ -49,6 +51,17 @@ function upgradeSchema(db: IDBDatabase, oldVersion: number): void {
     outbox.createIndex(OUTBOX_BY_PROJECT_ORDER, ['projectId', 'order']);
     outbox.createIndex(OUTBOX_BY_PROJECT_DEDUP, ['projectId', 'dedupKey']);
     outbox.createIndex(OUTBOX_BY_ORDER, 'order');
+  }
+  if (oldVersion < 2) {
+    // Snapshots became manifests + fragment chunks (no migration: version-1
+    // snapshot records are dropped; cloud projects download again).
+    if (oldVersion >= 1) {
+      db.deleteObjectStore(BASE_STORE);
+      db.deleteObjectStore(WORKING_STORE);
+      db.createObjectStore(BASE_STORE, { keyPath: 'projectId' });
+      db.createObjectStore(WORKING_STORE, { keyPath: 'projectId' });
+    }
+    db.createObjectStore(CHUNK_STORE, { keyPath: ['projectId', 'key'] });
   }
 }
 

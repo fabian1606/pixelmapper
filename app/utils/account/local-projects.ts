@@ -1,5 +1,4 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
-import type { LocalProjectMeta, ProjectStore } from '~/utils/persistence/project-store';
+import type { LocalProjectMeta, ProjectStore, StoredSnapshot } from '~/utils/persistence/project-store';
 import { newUuid } from '~/utils/ids';
 
 /**
@@ -13,7 +12,7 @@ export interface NewLocalProject {
   name: string;
   description?: string;
   /** Initial state (import); without one the project opens empty. */
-  snapshot?: ProjectSnapshot | null;
+  snapshot?: StoredSnapshot | null;
 }
 
 /** Meta of a fresh local-only project with a client UUID (D11). */

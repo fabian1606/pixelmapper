@@ -1,12 +1,13 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
-import type { LocalProjectMeta, NewOutboxEntry, OutboxEntry, ProjectStore } from './types';
+import type { LocalProjectMeta, NewOutboxEntry, OutboxEntry, ProjectStore, StoredSnapshot } from './types';
 
 /**
  * In-memory implementation of `ProjectStore`.
  *
  * Used by tests and as the fallback when IndexedDB is unavailable (e.g.
  * Safari private mode, SSR). Values are structured-cloned on the way in and
- * out so callers observe the same copy semantics as with IndexedDB.
+ * out so callers observe the same copy semantics as with IndexedDB; snapshot
+ * docs are immutable, so only their head and sync data are copied (the
+ * fragments are shared, as the live capture shares them).
  *
  * Passing the same `InMemoryProjectStoreState` to several instances emulates
  * "reopening" a persistent store (shared data + order counter).
@@ -15,8 +16,8 @@ import type { LocalProjectMeta, NewOutboxEntry, OutboxEntry, ProjectStore } from
 /** Backing data of an in-memory store. */
 export interface InMemoryProjectStoreState {
   meta: Map<string, LocalProjectMeta>;
-  base: Map<string, ProjectSnapshot>;
-  working: Map<string, ProjectSnapshot>;
+  base: Map<string, StoredSnapshot>;
+  working: Map<string, StoredSnapshot>;
   outbox: Map<string, OutboxEntry>;
   /** Last assigned outbox order. */
   orderCounter: number;
@@ -30,6 +31,14 @@ export function createInMemoryProjectStoreState(): InMemoryProjectStoreState {
 /** Deep copy mirroring IndexedDB's structured clone. */
 function clone<T>(value: T): T {
   return structuredClone(value);
+}
+
+/** Copy of a stored snapshot (head and sync data copied, fragments shared). */
+function cloneStored(stored: StoredSnapshot): StoredSnapshot {
+  return {
+    doc: { head: clone(stored.doc.head), nodes: stored.doc.nodes },
+    ...(stored.pmSync ? { pmSync: clone(stored.pmSync) } : {}),
+  };
 }
 
 export class InMemoryProjectStore implements ProjectStore {
@@ -61,26 +70,26 @@ export class InMemoryProjectStore implements ProjectStore {
 
   // ── Snapshots ──────────────────────────────────────────────────────────────
 
-  async getBaseSnapshot(id: string): Promise<ProjectSnapshot | null> {
+  async getBaseSnapshot(id: string): Promise<StoredSnapshot | null> {
     const snapshot = this.state.base.get(id);
-    return snapshot ? clone(snapshot) : null;
+    return snapshot ? cloneStored(snapshot) : null;
   }
 
-  async putBaseSnapshot(id: string, snapshot: ProjectSnapshot, serverCursor: number): Promise<void> {
+  async putBaseSnapshot(id: string, snapshot: StoredSnapshot, serverCursor: number): Promise<void> {
     // Clone first: if cloning throws, neither snapshot nor cursor change.
-    const copy = clone(snapshot);
+    const copy = cloneStored(snapshot);
     this.state.base.set(id, copy);
     const meta = this.state.meta.get(id);
     if (meta) this.state.meta.set(id, { ...meta, serverCursor });
   }
 
-  async getWorkingSnapshot(id: string): Promise<ProjectSnapshot | null> {
+  async getWorkingSnapshot(id: string): Promise<StoredSnapshot | null> {
     const snapshot = this.state.working.get(id);
-    return snapshot ? clone(snapshot) : null;
+    return snapshot ? cloneStored(snapshot) : null;
   }
 
-  async putWorkingSnapshot(id: string, snapshot: ProjectSnapshot): Promise<void> {
-    this.state.working.set(id, clone(snapshot));
+  async putWorkingSnapshot(id: string, snapshot: StoredSnapshot): Promise<void> {
+    this.state.working.set(id, cloneStored(snapshot));
   }
 
   // ── Outbox ─────────────────────────────────────────────────────────────────

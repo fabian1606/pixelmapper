@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { ref } from 'vue';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { snapshotFromDoc, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /**
@@ -103,8 +104,9 @@ async function projectSnapshot(): Promise<ProjectSnapshot> {
   return serializeProject([a, b], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [], [], null, 128);
 }
 
-/** Fixture ids of a stored/serialized snapshot (flattened). */
-function fixtureIds(snap: { sceneNodes?: unknown[] } | null | undefined): Array<string | number> {
+/** Fixture ids of a stored/serialized snapshot (flattened; stored docs are materialized). */
+function fixtureIds(input: { sceneNodes?: unknown[] } | { doc: SnapshotDoc } | null | undefined): Array<string | number> {
+  const snap = input && 'doc' in input ? snapshotFromDoc(input.doc) : input;
   const out: Array<string | number> = [];
   const walk = (nodes: unknown[]) => {
     for (const n of nodes as Array<{ _type?: string; id: string | number; children?: unknown[] }>) {
@@ -124,8 +126,9 @@ async function seedLocalCopy(ps: ProjectStoreModule, origin: 'local' | 'cloud'):
     id: PID, name: 'Race', origin, ownerUserId: origin === 'cloud' ? USER : null,
     serverCursor: 0, createdAt: 1, updatedAt: 1, lastSyncedAt: null,
   });
-  await store.putBaseSnapshot(PID, snap, 0);
-  await store.putWorkingSnapshot(PID, snap);
+  const { docFromSnapshot } = await import('~/utils/sync/snapshot-doc/snapshot-doc');
+  await store.putBaseSnapshot(PID, { doc: docFromSnapshot(snap) }, 0);
+  await store.putWorkingSnapshot(PID, { doc: docFromSnapshot(snap) });
   if (origin === 'cloud') server.addSnapshot(PID, snap, 0);
   return snap;
 }

@@ -89,7 +89,8 @@ export class FakeSyncServer {
 
   /** Supabase-like client; `invoke` is a spy. */
   readonly client: RemoteClient & { functions: { invoke: ReturnType<typeof vi.fn> } } = {
-    functions: { invoke: vi.fn((name: string, opts?: { body?: Record<string, unknown> }) => this.invoke(name, opts?.body ?? {})) },
+    // Snapshot requests arrive as prebuilt JSON text (`JsonText` bodies), like on the wire.
+    functions: { invoke: vi.fn((name: string, opts?: { body?: Record<string, unknown> | string }) => this.invoke(name, typeof opts?.body === 'string' ? JSON.parse(opts.body) : opts?.body ?? {})) },
   };
 
   // ── Test setup ─────────────────────────────────────────────────────────────

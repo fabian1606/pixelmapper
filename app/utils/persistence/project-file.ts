@@ -2,7 +2,7 @@
  * File → Export / File → Open: `.pmproject` archives through the platform's
  * file dialogs (`AppShell`), on top of `project-transfer.ts`.
  */
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { AppShell } from '~/platform/app-shell';
 import { notify } from '~/composables/use-notifications';
 import { exportProject, importArchive } from './project-transfer';
@@ -19,7 +19,7 @@ type SupabaseClient = Pick<ReturnType<typeof useSupabaseClient>, 'functions'>;
 const UNSAFE_FILE_CHARS = /[\\/:*?"<>|]+/g;
 
 /** Builds the archive and lets the user save it. Errors become notifications. */
-export async function exportProjectFile(shell: AppShell, snapshot: ProjectSnapshot, name: string): Promise<void> {
+export async function exportProjectFile(shell: AppShell, snapshot: SnapshotDoc, name: string): Promise<void> {
   try {
     const { bytes, missingPlugins } = await exportProject(name, snapshot);
     const fileName = `${name.replace(UNSAFE_FILE_CHARS, '-').trim() || 'project'}.pmproject`;
@@ -47,7 +47,7 @@ export async function importProjectBytes(supabase: SupabaseClient, bytes: Uint8A
   const name = imported.name || fileName?.replace(/\.pmproject$/, '') || 'Imported project';
 
   if (getAccountPolicy().importTarget === 'local') {
-    const meta = await createLocalProject(await getProjectStore(), { name, snapshot: imported.snapshot });
+    const meta = await createLocalProject(await getProjectStore(), { name, snapshot: { doc: imported.snapshot } });
     return meta.id;
   }
   const res = await createProject(supabase as RemoteClient, { id: newUuid(), name, snapshot: imported.snapshot, snapshotLabel: 'Imported' });
