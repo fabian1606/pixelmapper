@@ -35,10 +35,13 @@ pub struct FixtureInfo {
     pub direct: u32,
     /// Number of indices at `direct`.
     pub direct_len: u32,
+    /// Largest stretch of the fixture matrix (0 for kind fixtures, whose
+    /// geometry is in world px); `Scene::max_stretch` is the maximum.
+    pub stretch: f32,
 }
 
 /// Entry of the draw-bounds tree.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoundsNode {
     pub index: u32,
     pub env: AABB<[f32; 2]>,
@@ -72,6 +75,9 @@ pub struct Scene {
     pub color_dirty: Option<(usize, usize)>,
     /// Instance buffers were reallocated: upload everything.
     pub realloc: bool,
+    /// Every draw bound in `info` is finite (incremental layout updates
+    /// need it; otherwise `finish_layout` runs over everything).
+    pub layout_finite: bool,
 }
 
 /// Widening actually applied for `min_half` (0 when the matrix stays as is).
@@ -103,36 +109,43 @@ impl Scene {
             let info = fixture_info(f, world, start, scene.inst.len() - start, &mut scene.direct);
             scene.info.push(info);
         }
-        scene.finish_layout(fixtures);
+        scene.finish_layout();
         scene
     }
 
     /// Updates the fixtures at `changed` (same draw order, replaced in
     /// place) without touching the others. False when a changed fixture now
     /// needs a different number of instances (the caller rebuilds instead).
+    /// Costs O(changed · log n): bounds tree, overall bounds and matrix
+    /// stretch are updated incrementally (see `update_layout`).
     pub fn update(&mut self, fixtures: &[FixtureCanvasData], changed: &[usize], world: (f32, f32)) -> bool {
         if changed.iter().any(|&i| instances::instance_count(&fixtures[i]) as u32 != self.info[i].inst_len) {
             return false;
         }
+        // Previous draw bounds and stretch of every changed fixture.
+        let mut old = Vec::with_capacity(changed.len());
         for &i in changed {
             let f = &fixtures[i];
+            old.push((i, self.info[i].aabb, self.info[i].stretch));
             let (start, len) = (self.info[i].inst_start as usize, self.info[i].inst_len as usize);
             instances::write_fixture(&mut self.inst, start, f, world, MIN_HALF_EXTENT);
             // Plain-RGB indices are appended (the old ones stay unused) unless
             // they fit into the fixture's old slot.
-            let (old, old_len) = (self.info[i].direct, self.info[i].direct_len);
+            let (old_direct, old_len) = (self.info[i].direct, self.info[i].direct_len);
             let mut info = fixture_info(f, world, start, len, &mut self.direct);
-            if old != u32::MAX && info.direct != u32::MAX && info.direct_len <= old_len {
+            if old_direct != u32::MAX && info.direct != u32::MAX && info.direct_len <= old_len {
                 let at = info.direct as usize;
-                self.direct.copy_within(at.., old as usize);
+                self.direct.copy_within(at.., old_direct as usize);
                 self.direct.truncate(at);
-                info.direct = old;
+                info.direct = old_direct;
             }
             self.info[i] = info;
             grow(&mut self.geom_dirty, start, start + len);
             grow(&mut self.color_dirty, start, start + len);
         }
-        self.finish_layout(fixtures);
+        if !self.update_layout(&old) {
+            self.finish_layout();
+        }
         true
     }
 
@@ -149,22 +162,71 @@ impl Scene {
     }
 
     /// Bounds tree, overall bounds and matrix stretch from `info`.
-    fn finish_layout(&mut self, fixtures: &[FixtureCanvasData]) {
-        self.bounds = None;
-        self.max_stretch = 1.0;
+    fn finish_layout(&mut self) {
         let mut nodes = Vec::with_capacity(self.info.len());
-        for (i, (f, info)) in fixtures.iter().zip(&self.info).enumerate() {
+        for (i, info) in self.info.iter().enumerate() {
             let b = info.aabb;
-            if !f.is_kind() {
-                self.max_stretch = self.max_stretch.max(affine::max_scale(&f.matrix(MIN_HALF_EXTENT)));
-            }
-            self.bounds = Some(match self.bounds {
-                None => b,
-                Some(u) => [u[0].min(b[0]), u[1].min(b[1]), u[2].max(b[2]), u[3].max(b[3])],
-            });
             nodes.push(BoundsNode { index: i as u32, env: AABB::from_corners([b[0], b[1]], [b[2], b[3]]) });
         }
         self.tree = RTree::bulk_load(nodes);
+        self.bounds = self.union_of_bounds();
+        self.max_stretch = self.info.iter().fold(1.0, |m: f32, info| m.max(info.stretch));
+        self.layout_finite = self.info.iter().all(|info| finite(&info.aabb));
+    }
+
+    /// Union of all draw bounds (None without fixtures).
+    fn union_of_bounds(&self) -> Option<[f32; 4]> {
+        self.info.iter().fold(None, |acc, info| {
+            let b = info.aabb;
+            Some(match acc {
+                None => b,
+                Some(u) => [u[0].min(b[0]), u[1].min(b[1]), u[2].max(b[2]), u[3].max(b[3])],
+            })
+        })
+    }
+
+    /// Incremental `finish_layout` after the fixtures in `old` (index,
+    /// previous draw bounds, previous stretch) got new `info`. Gives the
+    /// same tree answers, bounds and stretch as a full pass. Only when a
+    /// changed fixture defined an edge of the overall bounds (or the
+    /// maximum stretch) and no longer does, that value is recomputed over
+    /// all fixtures (a plain loop, no tree). False (nothing reliable done)
+    /// when a bound is not finite or an old tree entry is missing: the
+    /// caller runs `finish_layout`.
+    fn update_layout(&mut self, old: &[(usize, [f32; 4], f32)]) -> bool {
+        if !self.layout_finite || old.iter().any(|&(i, ..)| !finite(&self.info[i].aabb)) { return false; }
+        let Some(bounds) = self.bounds else { return false };
+        let env = |b: [f32; 4]| AABB::from_corners([b[0], b[1]], [b[2], b[3]]);
+        // Tree: remove all old entries first (an index may repeat), then insert the new ones.
+        for &(i, b, _) in old {
+            if self.tree.remove(&BoundsNode { index: i as u32, env: env(b) }).is_none() { return false; }
+        }
+        for &(i, ..) in old {
+            self.tree.insert(BoundsNode { index: i as u32, env: env(self.info[i].aabb) });
+        }
+        // Overall bounds: grow by the new boxes; an edge an old box sat on
+        // may move inwards unless a new box still reaches it → recompute.
+        let mut grown = bounds;
+        for &(i, ..) in old {
+            let b = self.info[i].aabb;
+            grown = [grown[0].min(b[0]), grown[1].min(b[1]), grown[2].max(b[2]), grown[3].max(b[3])];
+        }
+        let edge_left = (0..4).any(|k| {
+            let on_edge = |v: f32| if k < 2 { v <= bounds[k] } else { v >= bounds[k] };
+            old.iter().any(|&(_, b, _)| on_edge(b[k])) && !old.iter().any(|&(i, ..)| on_edge(self.info[i].aabb[k]))
+        });
+        self.bounds = if edge_left { self.union_of_bounds() } else { Some(grown) };
+        // Matrix stretch: same rule (the 1.0 floor never moves).
+        let max = self.max_stretch;
+        let lost = max > 1.0
+            && old.iter().any(|&(_, _, s)| s >= max)
+            && !old.iter().any(|&(i, ..)| self.info[i].stretch >= max);
+        self.max_stretch = if lost {
+            self.info.iter().fold(1.0, |m: f32, info| m.max(info.stretch))
+        } else {
+            old.iter().fold(max, |m, &(i, ..)| m.max(self.info[i].stretch))
+        };
+        true
     }
 
     /// Rewrites the ring colours after a selection / role change.
@@ -195,6 +257,16 @@ impl Scene {
     }
 }
 
+/// True when all four coordinates of a box are finite.
+fn finite(b: &[f32; 4]) -> bool {
+    b.iter().all(|v| v.is_finite())
+}
+
+/// Largest stretch of a fixture's matrix (0 for kind fixtures).
+fn matrix_stretch(f: &FixtureCanvasData) -> f32 {
+    if f.is_kind() { 0.0 } else { affine::max_scale(&f.matrix(MIN_HALF_EXTENT)) }
+}
+
 /// Derived data of one fixture whose `len` instances start at `start`.
 fn fixture_info(f: &FixtureCanvasData, world: (f32, f32), start: usize, len: usize, direct: &mut Vec<u32>) -> FixtureInfo {
     let (hw, hh) = f.half_size();
@@ -212,6 +284,7 @@ fn fixture_info(f: &FixtureCanvasData, world: (f32, f32), start: usize, len: usi
         body_segs: body_segs.unwrap_or(0) as u32,
         direct: push_direct(direct, f),
         direct_len: 0,
+        stretch: matrix_stretch(f),
     }
     .with_direct_len(direct)
 }

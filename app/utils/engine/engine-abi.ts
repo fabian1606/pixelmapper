@@ -34,7 +34,7 @@ export const REQUIRED_ENGINE_METHODS = [
 
 /** `WasmCanvas` methods the worker (and the hit-test mirror in FixtureCanvas.vue) calls. */
 export const REQUIRED_CANVAS_METHODS = [
-  'init_gl', 'sync_scene', 'prepare_frame', 'dmx_input', 'render_prepared',
+  'init_gl', 'sync_scene', 'patch_scene', 'prepare_frame', 'dmx_input', 'render_prepared',
   'set_camera', 'set_viewport', 'set_world',
   'set_marquee', 'set_selected', 'set_remote_selections', 'set_effect_focus',
   'set_face', 'hit_test_stack',

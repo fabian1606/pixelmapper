@@ -14,3 +14,7 @@ pub mod style;
 pub mod svg_render;
 pub mod types;
 pub mod wasm_bindings;
+
+// Equivalence and scaling tests of the incremental scene paths.
+#[cfg(test)]
+mod patch_tests;

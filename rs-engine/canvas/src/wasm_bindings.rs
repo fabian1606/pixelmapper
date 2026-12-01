@@ -115,6 +115,11 @@ pub struct WasmCanvas {
     /// Record keys of the last scene payload in payload order.
     #[wasm_bindgen(skip)]
     pub payload_keys: Vec<u32>,
+    /// Record key → index in `fixtures` (draw order). Rebuilt whenever
+    /// `fixtures` is replaced or reordered (`load_fixtures`); in-place
+    /// updates keep every index.
+    #[wasm_bindgen(skip)]
+    pub key_index: HashMap<u32, usize>,
     /// DMX input buffer the host fills in place (`dmx_input`).
     #[wasm_bindgen(skip)]
     pub dmx_in: Vec<u8>,
@@ -145,6 +150,7 @@ impl WasmCanvas {
             prepared: None,
             records: HashMap::new(),
             payload_keys: Vec::new(),
+            key_index: HashMap::new(),
             dmx_in: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             gpu: None,
@@ -215,6 +221,18 @@ impl WasmCanvas {
     pub fn sync_scene(&mut self, payload: &[u8]) -> Result<(), JsValue> {
         self.apply_scene(payload).map_err(|e| JsValue::from_str(&e))
     }
+
+    /// Applies only the changed records of a scene: same layout as
+    /// `sync_scene` ('PMC1', count, {key, version, length, record}*), but
+    /// every key must be in the current scene (same fixture set, same
+    /// payload order). Leaves the canvas exactly as a `sync_scene` with the
+    /// complete payload (all other records unchanged) would. Errors (scene
+    /// unchanged) on a malformed payload, an unknown or repeated key, or a
+    /// scene not loaded through `sync_scene`.
+    #[wasm_bindgen]
+    pub fn patch_scene(&mut self, payload: &[u8]) -> Result<(), JsValue> {
+        self.apply_patch(payload).map_err(|e| JsValue::from_str(&e))
+    }
 }
 
 // ── Pure (non-wasm) helpers, also used by native unit tests ────────────────
@@ -236,8 +254,17 @@ impl WasmCanvas {
         }
         let keys: Vec<u32> = parts.iter().map(|p| p.key).collect();
         self.records = parts.iter().map(|p| (p.key, p.version)).collect();
-        if self.try_update_in_place(&keys, &mut decoded) {
-            return Ok(());
+        // Drag fast path: same fixtures in the same payload order.
+        if keys == self.payload_keys && self.fixtures.len() == keys.len() {
+            let targets: Option<Vec<usize>> = keys.iter().zip(&decoded)
+                .filter_map(|(key, fresh)| fresh.as_ref().map(|f| (key, f)))
+                .map(|(key, f)| self.key_index.get(key).copied().filter(|&i| self.fits_in_place(i, f)))
+                .collect();
+            if let Some(targets) = targets {
+                let changes = targets.into_iter().zip(decoded.into_iter().flatten()).collect();
+                self.update_in_place(changes);
+                return Ok(());
+            }
         }
         let mut old: HashMap<u32, FixtureCanvasData> = self.fixtures.drain(..).map(|f| (f.key, f)).collect();
         let mut list = Vec::with_capacity(parts.len());
@@ -261,39 +288,96 @@ impl WasmCanvas {
         Ok(())
     }
 
-    /// Drag fast path: same fixtures in the same payload order and every
-    /// changed fixture keeps its depth → the draw order is unchanged, so the
-    /// changed fixtures are replaced in place and only their derived data is
-    /// rebuilt. Returns false (nothing changed) when that does not apply.
-    fn try_update_in_place(&mut self, keys: &[u32], decoded: &mut [Option<FixtureCanvasData>]) -> bool {
-        if keys != self.payload_keys.as_slice() || self.fixtures.len() != keys.len() { return false; }
-        let index: HashMap<u32, usize> = self.fixtures.iter().enumerate().map(|(i, f)| (f.key, i)).collect();
-        let mut changed = Vec::new();
-        for (key, fresh) in keys.iter().zip(decoded.iter()) {
-            let Some(f) = fresh else { continue };
-            let Some(&i) = index.get(key) else { return false };
-            let old = &self.fixtures[i];
-            if f.depth != old.depth || f.id != old.id || f.svg != old.svg { return false; }
+    /// Applies a payload of changed records only (see `patch_scene`).
+    /// Costs O(changed · log n) when the in-place path applies; otherwise
+    /// (depth / id / svg changed) the fixture list is rebuilt like
+    /// `apply_scene` does.
+    pub fn apply_patch(&mut self, payload: &[u8]) -> Result<(), String> {
+        let parts = crate::scene_codec::split(payload)?;
+        // A patch needs the key → fixture bijection of a `sync_scene` scene.
+        if self.key_index.len() != self.payload_keys.len() || self.fixtures.len() != self.payload_keys.len() {
+            return Err("patch_scene needs a scene loaded by sync_scene with unique keys".into());
+        }
+        // Validate and decode everything first, so an error keeps the current scene.
+        let mut seen = std::collections::HashSet::with_capacity(parts.len());
+        let mut changes: Vec<(usize, FixtureCanvasData)> = Vec::with_capacity(parts.len());
+        for p in &parts {
+            let Some(&i) = self.key_index.get(&p.key) else {
+                return Err(format!("patch_scene: unknown key {}", p.key));
+            };
+            if !seen.insert(p.key) { return Err(format!("patch_scene: key {} repeated", p.key)); }
+            // Same version = same content: reused, exactly like `apply_scene`.
+            if self.records.get(&p.key) == Some(&p.version) { continue; }
+            let mut f = crate::scene_codec::decode_record(p.bytes)?;
+            f.key = p.key;
+            changes.push((i, f));
+        }
+        for p in &parts { self.records.insert(p.key, p.version); }
+        if changes.iter().all(|(i, f)| self.fits_in_place(*i, f)) {
+            self.update_in_place(changes);
+            return Ok(());
+        }
+        // Full rebuild from the current fixtures (payload order) with the changed ones replaced.
+        let mut slots: Vec<Option<FixtureCanvasData>> = self.fixtures.drain(..).map(Some).collect();
+        for (i, f) in changes { slots[i] = Some(f); }
+        let list: Vec<FixtureCanvasData> = self.payload_keys.iter()
+            .filter_map(|k| slots[self.key_index[k]].take())
+            .collect();
+        self.load_fixtures(list);
+        Ok(())
+    }
+
+    /// True when fixture `i` can be replaced by `f` in place: same depth,
+    /// id and SVG keep the draw order and the SVG cache valid.
+    fn fits_in_place(&self, i: usize, f: &FixtureCanvasData) -> bool {
+        let old = &self.fixtures[i];
+        f.depth == old.depth && f.id == old.id && f.svg == old.svg
+    }
+
+    /// Replaces fixtures in place (`(draw index, new fixture)`, each
+    /// fitting per `fits_in_place`) and updates only their derived data:
+    /// spatial index entries, the occlusion flags that can change, their
+    /// instances and the scene layout. O(changed · log n) plus the
+    /// fixtures near the changed ones.
+    fn update_in_place(&mut self, changes: Vec<(usize, FixtureCanvasData)>) {
+        if changes.is_empty() { return; }
+        let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
+        let mut changed = Vec::with_capacity(changes.len());
+        let mut previous = Vec::with_capacity(changes.len());
+        for (i, mut f) in changes {
+            f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
+            f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
+            previous.push((i, std::mem::replace(&mut self.fixtures[i], f)));
             changed.push(i);
         }
-        if changed.is_empty() { return true; }
-        let mut previous = Vec::with_capacity(changed.len());
-        for (key, fresh) in keys.iter().zip(decoded.iter_mut()) {
-            if let Some(mut f) = fresh.take() {
-                let i = index[key];
-                f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
-                f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
-                previous.push((i, std::mem::replace(&mut self.fixtures[i], f)));
+        let occlusion_changed = match self.spatial_index.replace(&previous, &self.fixtures, ww, wh) {
+            Some(envelopes) => {
+                // A flag can only change for the changed fixtures and for
+                // fixtures whose center lies in an old or new envelope of a
+                // changed one (hits_at only sees nodes whose envelope holds
+                // the center; depths and all other nodes are unchanged).
+                let mut recheck = changed.clone();
+                for env in &envelopes {
+                    recheck.extend(self.spatial_index.centers_in(env));
+                }
+                recheck.sort_unstable();
+                recheck.dedup();
+                self.update_occlusion_of(&recheck)
             }
-        }
-        self.spatial_index.rebuild(&self.fixtures, self.render_state.world_w, self.render_state.world_h);
-        let occlusion_changed = self.update_occlusion();
+            None => {
+                // Tree could not be updated (non-finite coordinates): full pass.
+                self.spatial_index.rebuild(&self.fixtures, ww, wh);
+                self.update_occlusion()
+            }
+        };
         if self.scene_stale {
             // Nothing built yet (no frame since the last rebuild): stays stale.
         } else if self.scene.update(&self.fixtures, &changed, self.render_state.world()) {
             // Occlusion of other fixtures may have changed too (ring / body dimming).
+            let mut sorted = changed.clone();
+            sorted.sort_unstable();
             for &i in &occlusion_changed {
-                if !changed.contains(&i) { self.scene.rewrite(i, &self.fixtures[i], self.render_state.world()); }
+                if sorted.binary_search(&i).is_err() { self.scene.rewrite(i, &self.fixtures[i], self.render_state.world()); }
             }
         } else {
             // Instance layout changed (e.g. another beam count): rebuild everything.
@@ -301,7 +385,6 @@ impl WasmCanvas {
         }
         self.prepared = None;
         drop(previous);
-        true
     }
 
     /// Writes the frame's colours and draws it (WebGL only).
@@ -345,6 +428,7 @@ impl WasmCanvas {
         self.svg_cache = new_cache;
 
         self.fixtures = fixtures;
+        self.key_index = self.fixtures.iter().enumerate().map(|(i, f)| (f.key, i)).collect();
         // Reapply remote selection colors (lost during deserialization since field is #[serde(skip)])
         for f in &mut self.fixtures {
             f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
@@ -369,29 +453,40 @@ impl WasmCanvas {
     }
 
     /// Builds the derived per-layout data if it is stale.
-    fn ensure_scene(&mut self) {
+    pub(crate) fn ensure_scene(&mut self) {
         if !self.scene_stale { return; }
         self.scene = crate::scene::Scene::build(&self.fixtures, self.render_state.world());
         self.scene_stale = false;
     }
 
-    /// Marks fixtures whose center lies on a nearer fixture's body (simple
-    /// occlusion heuristic; only the body is dimmed when drawing). Returns
-    /// the indices whose flag changed.
-    fn update_occlusion(&mut self) -> Vec<usize> {
+    /// True when the center of fixture `i` lies on a nearer fixture's body
+    /// (simple occlusion heuristic; only the body is dimmed when drawing).
+    fn occluded_at(&self, i: usize) -> bool {
         let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
-        let flags: Vec<bool> = (0..self.fixtures.len()).map(|i| {
-            let f = &self.fixtures[i];
-            let (cx, cy) = (f.world_x * ww, f.world_y * wh);
-            self.spatial_index.hits_at(cx, cy).into_iter().any(|n| {
-                if n.index == i || n.depth >= f.depth - crate::spatial::DEPTH_EPS { return false; }
-                let other = &self.fixtures[n.index];
-                // Kind fixtures: their AABB is loose (bent strips), test the body.
-                !other.is_kind() || kind_hit(other, cx, cy, 0.0)
-            })
-        }).collect();
+        let f = &self.fixtures[i];
+        let (cx, cy) = (f.world_x * ww, f.world_y * wh);
+        self.spatial_index.hits_at(cx, cy).into_iter().any(|n| {
+            if n.index == i || n.depth >= f.depth - crate::spatial::DEPTH_EPS { return false; }
+            let other = &self.fixtures[n.index];
+            // Kind fixtures: their AABB is loose (bent strips), test the body.
+            !other.is_kind() || kind_hit(other, cx, cy, 0.0)
+        })
+    }
+
+    /// Recomputes the occlusion flag of every fixture. Returns the indices
+    /// whose flag changed.
+    fn update_occlusion(&mut self) -> Vec<usize> {
+        let all: Vec<usize> = (0..self.fixtures.len()).collect();
+        self.update_occlusion_of(&all)
+    }
+
+    /// Recomputes the occlusion flags of the fixtures at `indices`
+    /// (ascending, unique). Returns those whose flag changed.
+    fn update_occlusion_of(&mut self, indices: &[usize]) -> Vec<usize> {
+        let flags: Vec<bool> = indices.iter().map(|&i| self.occluded_at(i)).collect();
         let mut changed = Vec::new();
-        for (i, (f, occluded)) in self.fixtures.iter_mut().zip(flags).enumerate() {
+        for (&i, occluded) in indices.iter().zip(flags) {
+            let f = &mut self.fixtures[i];
             if f.occluded != occluded { changed.push(i); }
             f.occluded = occluded;
         }
@@ -411,7 +506,15 @@ impl WasmCanvas {
                 let f = &self.fixtures[n.index];
                 !f.is_kind() || kind_hit(f, wx, wy, hit_dist)
             })
-            .map(|n| n.id.clone())
+            .map(|n| self.fixtures[n.index].id.clone())
+            .collect()
+    }
+
+    /// Ids of the fixtures whose transformed bounds intersect the world
+    /// rectangle, in draw order (see `marquee_select`).
+    pub fn marquee_ids(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> Vec<String> {
+        self.spatial_index.marquee_select(start_x, start_y, end_x, end_y).into_iter()
+            .map(|i| self.fixtures[i].id.clone())
             .collect()
     }
 
@@ -665,9 +768,8 @@ impl WasmCanvas {
 
     #[wasm_bindgen]
     pub fn marquee_select(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> js_sys::Array {
-        let ids = self.spatial_index.marquee_select(start_x, start_y, end_x, end_y);
         let arr = js_sys::Array::new();
-        for id in ids {
+        for id in self.marquee_ids(start_x, start_y, end_x, end_y) {
             arr.push(&JsValue::from_str(&id));
         }
         arr
