@@ -33,26 +33,56 @@ mkdirSync(join(dir, 'done'), { recursive: true });
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
 // playwright-core from the canvas-visual harness cache (not a repo dependency).
-const { chromium } = await import(join(homedir(), '.cache/pixelmapper-canvas-visual/1.65.1/node_modules/playwright-core/index.mjs'));
+const pw = await import(join(homedir(), '.cache/pixelmapper-canvas-visual/1.65.1/node_modules/playwright-core/index.mjs'));
 const GPU = process.env.PW_MODE === 'gpu';
-const browser = await chromium.launch({
-  headless: true,
-  channel: GPU ? 'chromium' : undefined,
-  args: [
-    ...(GPU ? ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle']),
-    '--js-flags=--max-old-space-size=8192',
-  ],
-});
+// PW_BROWSER=webkit drives Playwright's WebKit (the engine of the desktop app's
+// WKWebView; install with `playwright-core install webkit`). No CDP there, so
+// the `profile` scenario is Chromium-only.
+const WEBKIT = process.env.PW_BROWSER === 'webkit';
+const browser = WEBKIT
+  ? await pw.webkit.launch({ headless: true })
+  : await pw.chromium.launch({
+      headless: true,
+      channel: GPU ? 'chromium' : undefined,
+      args: [
+        ...(GPU ? ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle']),
+        '--js-flags=--max-old-space-size=8192',
+      ],
+    });
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
+
+// WebKit drops `Secure` cookies on http://127.0.0.1 (the web build's SSR auth
+// cookies, see nuxt.config.ts `useSsrCookies`): strip the flag in the harness
+// so the stub sign-in survives navigation.
+if (WEBKIT) {
+  await context.addInitScript(() => {
+    const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie')!;
+    Object.defineProperty(document, 'cookie', {
+      get() { return desc.get!.call(document); },
+      set(v: string) { desc.set!.call(document, v.replace(/;\s*secure/ig, '')); },
+      configurable: true,
+    });
+  });
+}
 
 // Long-task + rAF probes, installed before any page script runs.
 await context.addInitScript(() => {
-  const w = window as unknown as { __lt: { t: number; d: number }[]; __raf: number[] };
+  const w = window as unknown as { __lt: { t: number; d: number }[]; __raf: number[]; __ltApprox?: boolean };
   w.__lt = [];
-  try {
+  if (PerformanceObserver.supportedEntryTypes?.includes('longtask')) {
     new PerformanceObserver(l => { for (const e of l.getEntries()) w.__lt.push({ t: e.startTime, d: e.duration }); }).observe({ type: 'longtask', buffered: true });
   }
-  catch { /* no longtask support */ }
+  else {
+    // No longtask entries (WebKit ignores the type): approximate them by the
+    // lateness of a 10 ms timer; a gap above 50 ms counts as a task of the gap's length.
+    w.__ltApprox = true;
+    let last = performance.now();
+    setInterval(() => {
+      const now = performance.now();
+      if (now - last > 50) w.__lt.push({ t: last, d: now - last });
+      last = now;
+    }, 10);
+  }
   w.__raf = [];
   const loop = (t: number) => {
     w.__raf.push(t);

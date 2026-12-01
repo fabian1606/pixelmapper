@@ -156,7 +156,12 @@ Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     const p = url.pathname;
-    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    // Preflight: echo the requested headers. `*` does not cover `Authorization`
+    // (Fetch spec); WebKit enforces that, Chromium-only runs never noticed.
+    if (req.method === 'OPTIONS') {
+      const asked = req.headers.get('access-control-request-headers');
+      return new Response(null, { status: 204, headers: { ...CORS, ...(asked ? { 'Access-Control-Allow-Headers': asked } : {}) } });
+    }
     // Seeds a project whose server snapshot is a JSON file on disk (raw text, spliced into load-project).
     if (p === '/__seed') {
       const id = url.searchParams.get('id')!;
