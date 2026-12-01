@@ -144,8 +144,6 @@ pub struct RenderTarget {
     /// v1.3: height above the floor (normalized like x/y).
     #[serde(rename = "worldZ", default)]
     pub world_z: f32,
-    #[serde(rename = "chaserConfig")]
-    pub chaser_config: Option<ChaserConfig>,
     /// 0 = fine byte of another channel, 1–3 = coarse channel resolution.
     pub resolution: u8,
     /// Absolute DMX indices of fine/ultra-fine bytes (0xFFFF = none).

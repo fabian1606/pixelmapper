@@ -167,6 +167,33 @@ impl Texture {
             Anchor::Space => area_weight(self.area, x, y),
         }
     }
+
+    /// The texture with its frame strength `k` and its noise params decoded
+    /// once (the effects stage calls `value` per head).
+    pub fn prepare(&self, k: f32) -> PreparedTexture<'_> {
+        PreparedTexture { tex: self, k, noise: Noise::from_params(&self.params) }
+    }
+}
+
+/// A texture active in the current frame (see `Texture::prepare`).
+#[derive(Debug, Clone, Copy)]
+pub struct PreparedTexture<'a> {
+    pub tex: &'a Texture,
+    /// Strength at the frame's texture progress.
+    pub k: f32,
+    noise: Noise,
+}
+
+impl PreparedTexture<'_> {
+    /// Same as `Texture::value` (noise params decoded ahead).
+    #[inline]
+    pub fn value(&self, seed: u32, x: f32, y: f32, beat_time: f32, time_ms: f32, time_mode: bool) -> f32 {
+        match self.tex.kind {
+            TextureKind::Noise => self.noise.value(seed, self.tex.key, x, y, beat_time),
+            TextureKind::Sparkle => sparkle(&self.tex.params, seed, beat_time),
+            TextureKind::Strobe => strobe(&self.tex.params, seed, beat_time, time_ms, time_mode),
+        }
+    }
 }
 
 /// Weight 0–1 of a point for an area `(cx, cy, w, h)`: 1 inside, smooth to

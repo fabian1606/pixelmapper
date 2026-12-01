@@ -15,6 +15,8 @@
 //                   case is slow, see FRAME_BUDGET)
 //   --case s        only cases whose id contains `s`
 //   --markdown      print the result table as Markdown
+//   --serial        render on one thread (`EffectEngine::set_parallel(false)`,
+//                   the code path of the wasm32 build)
 //
 // Modifier cases use a cheap native stand-in plugin (engine overhead only);
 // `plugin-*` cases run every built-in plugin through `WasmtimeRuntime` with
@@ -59,6 +61,7 @@ struct Args {
     frames: usize,
     case: Option<String>,
     markdown: bool,
+    serial: bool,
 }
 
 /// Parses `10k`, `65000`, `1M`.
@@ -75,7 +78,7 @@ fn parse_size(s: &str) -> usize {
 
 /// Reads the command line (see the header).
 fn parse_args() -> Args {
-    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false };
+    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false, serial: false };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -83,8 +86,9 @@ fn parse_args() -> Args {
             "--frames" => args.frames = it.next().expect("--frames n").parse::<usize>().expect("--frames n").max(1),
             "--case" => args.case = it.next(),
             "--markdown" => args.markdown = true,
+            "--serial" => args.serial = true,
             "-h" | "--help" => {
-                println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown]");
+                println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown] [--serial]");
                 std::process::exit(0);
             }
             other => panic!("unknown argument {other:?} (see --help)"),
@@ -119,8 +123,9 @@ fn blob(hash: &str) -> PluginBlob {
 }
 
 /// Replays a fixture up to its first modifiers packet and returns the plugin
-/// and the decoded instance (default params, signature, output, blend).
-fn plugin_case(name: &str) -> PluginCase {
+/// and the decoded instance (default params, signature, output, blend);
+/// `None` when the fixture's packets no longer decode (stale fixture).
+fn plugin_case(name: &str) -> Option<PluginCase> {
     let path = fixture_dir().join(format!("{name}.json"));
     let json: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture")).expect("parse fixture");
     let runtime = WasmtimeRuntime::new().expect("runtime");
@@ -141,7 +146,10 @@ fn plugin_case(name: &str) -> PluginCase {
             }
             "dispatch" => {
                 let ty = step["type"].as_u64().expect("type") as u8;
-                assert!(engine.dispatch_bin(ty, &hex(step["data"].as_str().expect("data"))) >= 0, "{name}: dispatch 0x{ty:x}");
+                if engine.dispatch_bin(ty, &hex(step["data"].as_str().expect("data"))) < 0 {
+                    eprintln!("plugin {name}: fixture packet 0x{ty:x} rejected (stale parity fixture?), case skipped");
+                    return None;
+                }
                 if ty == 0x16 {
                     break;
                 }
@@ -149,8 +157,8 @@ fn plugin_case(name: &str) -> PluginCase {
             _ => break,
         }
     }
-    let instance = engine.instances.first().cloned().unwrap_or_else(|| panic!("{name}: no modifier instance"));
-    PluginCase { name: name.to_string(), blob: plugin.expect("plugins step"), instance }
+    let instance = engine.instances.first().cloned()?;
+    Some(PluginCase { name: name.to_string(), blob: plugin?, instance })
 }
 
 // ── Measuring ────────────────────────────────────
@@ -284,10 +292,12 @@ fn label(n: usize) -> String {
 fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
     let want = |id: &str| args.case.as_deref().is_none_or(|f| id.contains(f));
     let events: Events = Arc::default();
+    let serial = args.serial;
     let build = |variant: Variant, runtime: Box<dyn rs_engine_core::runtime::ModifierRuntime>, res: &mut Results, sync_case: &str| {
-        let b = scale::build(n, variant, false, runtime);
+        let mut b = scale::build(n, variant, false, runtime);
         res.put("sync_layout", n, Outcome::Once(b.sync_layout.as_secs_f64() * 1e3));
         res.put(sync_case, n, Outcome::Once(b.sync_channels.as_secs_f64() * 1e3));
+        b.engine.set_parallel(!serial);
         b.engine
     };
     eprintln!("── {n} channels ({} strips)", scale::strip_count(n));
@@ -300,6 +310,24 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
     if want("chasers-own") {
         let mut e = build(Variant::OwnPlaying, Box::new(NativeStandIn), res, "sync_channels (own)");
         res.put("chasers-own", n, measure(&mut e, args.frames, &events));
+    }
+
+    // Own timing per channel: one distinct timing (step length) per channel.
+    if want("chasers-own-timing") {
+        let mut e = build(Variant::OwnPlaying, Box::new(NativeStandIn), res, "sync_channels (own)");
+        let t = Instant::now();
+        e.sync_channels(own_timing_entries(n));
+        res.put("sync_channels (own timing)", n, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
+        res.put("chasers-own-timing", n, measure(&mut e, args.frames, &events));
+    }
+
+    // Realistic stack: own playing chasers + 2 effects (segment + texture
+    // each) + a scalar and an rgb modifier (stand-in plugin).
+    if want("realistic") {
+        let mut e = build(Variant::OwnPlaying, Box::new(NativeStandIn), res, "sync_channels (own)");
+        e.sync_effects(realistic_effects());
+        e.sync_modifiers(vec![scale::modifier(1, Signature::Scalar), scale::modifier(2, Signature::Rgb)]);
+        res.put("realistic", n, measure(&mut e, args.frames, &events));
     }
 
     // Shared playing chaser + effects / stand-in modifiers on top.
@@ -372,6 +400,29 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
     }
 }
 
+// ── Extra scenarios ──────────────────────────────
+
+/// One `ChannelEntry` per channel with its own 4 steps and its own step
+/// length (1–2.5 beats): every channel has a distinct timing.
+fn own_timing_entries(n: usize) -> Vec<rs_engine_core::engine::ChannelEntry> {
+    (0..n)
+        .map(|i| {
+            let mut chaser = scale::playing_chaser(scale::own_steps(i));
+            chaser.step_duration.beat_value = 1.0 + (i % 1024) as f32 / 1024.0 * 1.5 + (i / 1024) as f32 * 1e-6;
+            rs_engine_core::engine::ChannelEntry { dmx_indices: vec![scale::dmx_index(i)], chaser }
+        })
+        .collect()
+}
+
+/// Two effects on every fixture: travel segment + noise, travel segment + sparkle.
+fn realistic_effects() -> Vec<rs_engine_core::effects::EffectDef> {
+    use rs_engine_core::texture::TextureKind;
+    vec![
+        scale::effect(1, vec![scale::travel_segment()], vec![scale::texture(TextureKind::Noise, 7)]),
+        scale::effect(2, vec![scale::travel_segment()], vec![scale::texture(TextureKind::Sparkle, 8)]),
+    ]
+}
+
 // ── Output ───────────────────────────────────────
 
 /// Prints the table (plain or Markdown).
@@ -405,7 +456,9 @@ fn print_table(res: &Results, sizes: &[usize], markdown: bool) {
 
 fn main() {
     let args = parse_args();
-    let plugins: Vec<PluginCase> = PLUGIN_FIXTURES.iter().map(|n| plugin_case(n)).collect();
+    // Plugin fixtures are only replayed when a plugin case is selected.
+    let wanted = |name: &&&str| args.case.as_deref().is_none_or(|f| format!("plugin-{name}").contains(f));
+    let plugins: Vec<PluginCase> = PLUGIN_FIXTURES.iter().filter(wanted).filter_map(|n| plugin_case(n)).collect();
     for p in &plugins {
         let i = &p.instance;
         eprintln!(

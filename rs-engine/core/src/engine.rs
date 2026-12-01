@@ -13,19 +13,42 @@
 //   7. output layers: fader overrides, then the highlight blink
 //      (output_layers.rs, ADR 0005 D1) — `dmx_buffer` is the final output.
 // Modifiers themselves live in content plugins; the core only orchestrates.
+// Data layout and threading (million-channels work): chaser configs live in
+// a compact store (chasers.rs: one evaluation per distinct timing per
+// frame), static per-target data in `LayoutIndex` (layout.rs), effect
+// plans in `EffectsCache` (effects.rs) and per-instance samples in
+// `SampleCache` (modifiers.rs). Per-target / per-sample loops run in chunks
+// on the native thread pool (par.rs) when `parallel` is set; the wasm32
+// build runs them on one thread. Results are bit-identical either way.
 // Effects and instances compute on the projection of the heads onto their
 // view face (view faces plan, Phase 5): `views` caches the projected
 // positions and a room per face in use; `top` uses the world x/y directly.
 
+use std::collections::HashMap;
+
+// Render internals (declared here so lib.rs stays untouched; files in src/).
+#[path = "chasers.rs"]
+pub mod chasers;
+#[path = "layout.rs"]
+pub mod layout;
+#[path = "modifiers.rs"]
+mod modifiers;
+#[path = "par.rs"]
+pub mod par;
+
 use crate::beat_clock::BeatClock;
+use chasers::Chasers;
 use crate::speed_layer::SpeedLayer;
 use crate::distribution::Distribution;
-use crate::effects::{render_effects, EffectDef, EffectsFrame};
+use crate::effects::{render_effects, EffectDef, EffectsCache, EffectsFrame};
+use layout::{build_heads, LayoutIndex};
+use modifiers::{read_pair, read_rgb, LayoutRefs, SampleCache};
 use crate::output_layers::OutputLayers;
+use par::Scatter;
 use crate::phase::{phase_speed, speed_phase};
 use crate::room::Room;
-use crate::runtime::{ctx, sample, FrameCtx, ModifierRuntime, NullRuntime, PluginRef, Sample};
-use crate::signatures::{from_dmx16, remap_range, rgb_read, rgb_write, to_dmx16, ColorSystem, Signature};
+use crate::runtime::{ctx, FrameCtx, ModifierRuntime, NullRuntime, PluginRef};
+use crate::signatures::{remap_range, ColorSystem, Signature};
 use crate::timing::{chaser_step_position, length_in_unit};
 use crate::types::{BlendMode, ChaserConfig, OutputMode, RenderTarget, SpeedConfig, SpeedMode};
 use crate::view::{face_bit, ViewCache, ViewFace, VIEW_FACE_COUNT};
@@ -92,23 +115,13 @@ pub fn channel_type_name(id: u8) -> &'static str {
     }
 }
 
-/// Channel type ids used by signature mapping.
+/// Channel type ids used by signature readback.
 mod ct {
-    pub const RED: u8 = 0;
-    pub const GREEN: u8 = 1;
-    pub const BLUE: u8 = 2;
-    pub const WHITE: u8 = 3;
-    pub const AMBER: u8 = 6;
-    pub const CYAN: u8 = 8;
-    pub const MAGENTA: u8 = 9;
-    pub const YELLOW: u8 = 10;
     pub const DIMMER: u8 = 13;
-    pub const PAN: u8 = 14;
-    pub const TILT: u8 = 15;
 }
 
 /// FNV-1a of a channel type name (per-channel-type seed, as before).
-fn channel_seed(type_id: u8) -> u32 {
+pub(crate) fn channel_seed(type_id: u8) -> u32 {
     let mut h: u32 = 0x811c9dc5;
     for b in channel_type_name(type_id).as_bytes() {
         h = (h ^ (*b as u32)).wrapping_mul(0x01000193);
@@ -153,50 +166,6 @@ pub struct Head {
     /// (coarse, optional fine) DMX indices.
     pub pan: Option<(usize, Option<usize>)>,
     pub tilt: Option<(usize, Option<usize>)>,
-}
-
-/// Groups coarse channels into heads and detects color systems.
-fn build_heads(targets: &[RenderTarget]) -> Vec<Head> {
-    use std::collections::BTreeMap;
-    let mut by_head: BTreeMap<(usize, usize), Vec<&RenderTarget>> = BTreeMap::new();
-    let mut head_counts: BTreeMap<usize, usize> = BTreeMap::new();
-    for t in targets.iter().filter(|t| t.resolution > 0) {
-        by_head.entry((t.group_index, t.head_index)).or_default().push(t);
-        let c = head_counts.entry(t.group_index).or_insert(0);
-        *c = (*c).max(t.head_index + 1);
-    }
-    let fine = |t: &RenderTarget| if t.fine_offsets[0] != 0xFFFF && t.resolution > 1 { Some(t.fine_offsets[0]) } else { None };
-    by_head
-        .into_iter()
-        .map(|((group, head), chs)| {
-            let find = |id: u8| chs.iter().find(|t| t.channel_type_id == id).copied();
-            let color = match (find(ct::RED), find(ct::GREEN), find(ct::BLUE)) {
-                (Some(r), Some(g), Some(b)) => Some(if let Some(w) = find(ct::WHITE) {
-                    HeadColor { system: ColorSystem::Rgbw, dmx: [r.dmx_index, g.dmx_index, b.dmx_index, w.dmx_index] }
-                } else if let Some(a) = find(ct::AMBER) {
-                    HeadColor { system: ColorSystem::Rgba, dmx: [r.dmx_index, g.dmx_index, b.dmx_index, a.dmx_index] }
-                } else {
-                    HeadColor { system: ColorSystem::Rgb, dmx: [r.dmx_index, g.dmx_index, b.dmx_index, 0] }
-                }),
-                _ => match (find(ct::CYAN), find(ct::MAGENTA), find(ct::YELLOW)) {
-                    (Some(c), Some(m), Some(y)) => Some(HeadColor { system: ColorSystem::Cmy, dmx: [c.dmx_index, m.dmx_index, y.dmx_index, 0] }),
-                    _ => None,
-                },
-            };
-            let first = chs[0];
-            Head {
-                group,
-                head,
-                head_count: *head_counts.get(&group).unwrap_or(&1),
-                x: first.world_x,
-                y: first.world_y,
-                z: first.world_z,
-                color,
-                pan: find(ct::PAN).map(|t| (t.dmx_index, fine(t))),
-                tilt: find(ct::TILT).map(|t| (t.dmx_index, fine(t))),
-            }
-        })
-        .collect()
 }
 
 // ── Modifier instances ───────────────────────────
@@ -274,17 +243,6 @@ pub fn blend(mode: BlendMode, output: OutputMode, prev: f32, base: f32, out: f32
     if v.is_finite() { v.clamp(0.0, 1.0) } else { prev }
 }
 
-// ── Sample references ────────────────────────────
-
-/// What a collected sample refers to.
-#[derive(Debug, Clone, Copy)]
-enum SampleRef {
-    /// Scalar: target index.
-    Channel(usize),
-    /// rgb / panTilt: head index.
-    Head(usize),
-}
-
 // ── Engine ───────────────────────────────────────
 
 pub struct EffectEngine {
@@ -313,18 +271,27 @@ pub struct EffectEngine {
     /// built for the faces in use before a frame renders).
     pub views: ViewCache,
     runtime: Box<dyn ModifierRuntime>,
-    // Scratch buffers reused every frame.
-    refs: Vec<SampleRef>,
-    samples: Vec<Sample>,
+    /// Chaser configs of the targets (compact store, chasers.rs).
+    chasers: Chasers,
+    /// Static per-target tables of the layout (layout.rs).
+    layout: LayoutIndex,
+    /// Bumped on every layout sync (invalidates plans and sample caches).
+    layout_rev: u64,
+    /// Effect plans and scratch of the effects stage.
+    effects_cache: EffectsCache,
+    /// Samples with their static fields per modifier instance key.
+    sample_caches: HashMap<u32, SampleCache>,
+    /// Runtime outputs (scratch reused every frame).
     out: Vec<f32>,
-    group_rank: Vec<i32>,
-    /// Head index per target (scalar samples' head count lookup).
+    /// Head count of each target's fixture (scalar samples).
     target_head: Vec<usize>,
-    /// Random-grouping permutations by rank count (per instance render).
-    perms: std::collections::HashMap<usize, Vec<u32>>,
     /// Intensity factors (dmx index, 0..1) from master / group dimmers,
     /// applied after the modifiers. Channels not listed stay at full.
     intensity: Vec<(usize, f32)>,
+    /// Every intensity slot is listed once (the stage may run in parallel).
+    intensity_unique: bool,
+    /// Run per-target loops on the thread pool (native builds; see par.rs).
+    parallel: bool,
     /// Fader overrides + highlight written onto `dmx_buffer` after the remap
     /// (packets 0x19 / 0x1A; ADR 0005 D1).
     pub output: OutputLayers,
@@ -363,16 +330,30 @@ impl EffectEngine {
             meters_per_unit: 0.0,
             views: ViewCache::default(),
             runtime,
-            refs: Vec::new(),
-            samples: Vec::new(),
+            chasers: Chasers::default(),
+            layout: LayoutIndex::default(),
+            layout_rev: 0,
+            effects_cache: EffectsCache::default(),
+            sample_caches: HashMap::new(),
             out: Vec::new(),
-            group_rank: Vec::new(),
             target_head: Vec::new(),
-            perms: std::collections::HashMap::new(),
             intensity: Vec::new(),
+            intensity_unique: true,
+            parallel: par::available(),
             output: OutputLayers::default(),
             wall_ms: 0.0,
         }
+    }
+
+    /// Runs the per-target loops on the native thread pool (default on
+    /// native builds; no effect on wasm32). The output is identical either way.
+    pub fn set_parallel(&mut self, parallel: bool) {
+        self.parallel = parallel && par::available();
+    }
+
+    /// True when render loops run on the thread pool.
+    pub fn parallel(&self) -> bool {
+        self.parallel
     }
 
     /// Base tempo change at `at_ms` (ms since the clock epoch).
@@ -444,13 +425,20 @@ impl EffectEngine {
 
     // ── Sync ─────────────────────────────────────
 
-    /// Rebuilds targets and heads from the layout (preserves chaser configs).
+    /// Rebuilds targets and heads from the layout (preserves chaser configs:
+    /// a new target gets the config of the last old target on its DMX slot).
     pub fn sync_layout(&mut self, entries: Vec<LayoutEntry>) {
-        let old: std::collections::HashMap<usize, ChaserConfig> = self
-            .targets
-            .drain(..)
-            .filter_map(|t| t.chaser_config.map(|c| (t.dmx_index, c)))
-            .collect();
+        // Chaser slot of the last old target with a config per DMX slot.
+        let mut old = vec![(chasers::NONE, 0u32); self.dmx_buffer.len()];
+        for (i, t) in self.targets.iter().enumerate() {
+            let slot = self.chasers.slot(i);
+            if slot.0 != chasers::NONE {
+                if let Some(o) = old.get_mut(t.dmx_index) {
+                    *o = slot;
+                }
+            }
+        }
+        self.targets.clear();
         let mut max_dmx = 0;
         self.fixture_hashes.clear();
         for fixture in &entries {
@@ -468,7 +456,6 @@ impl EffectEngine {
                     world_x: ch.world_x,
                     world_y: ch.world_y,
                     world_z: ch.world_z,
-                    chaser_config: old.get(&ch.dmx_index).cloned(),
                     resolution: ch.resolution,
                     fine_offsets: ch.fine_offsets,
                     range_min: ch.range_min,
@@ -476,6 +463,11 @@ impl EffectEngine {
                 });
             }
         }
+        drop(entries);
+        let (timing, values): (Vec<u32>, Vec<u32>) =
+            self.targets.iter().map(|t| old.get(t.dmx_index).copied().unwrap_or((chasers::NONE, 0))).unzip();
+        drop(old);
+        self.chasers.set_slots(timing, values);
         self.heads = build_heads(&self.targets);
         self.room = Room::from_points(self.targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit);
         // Projections depend on the positions: rebuilt on the next frame.
@@ -492,6 +484,11 @@ impl EffectEngine {
             self.base_buffer.resize(size, 0.0);
             self.render_buffer.resize(size, 0.0);
         }
+        self.layout = LayoutIndex::build(&self.targets, size);
+        // Effect plans and modifier samples refer to targets and heads.
+        self.layout_rev += 1;
+        self.sample_caches.clear();
+        self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
     }
 
     /// Replaces the intensity factors (master / group dimmers). They scale
@@ -499,6 +496,7 @@ impl EffectEngine {
     /// underneath and every output (DMX, preview) shows the dimmed level.
     pub fn set_intensity(&mut self, entries: Vec<(usize, f32)>) {
         self.intensity = entries.into_iter().map(|(i, f)| (i, f.clamp(0.0, 1.0))).collect();
+        self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
     }
 
     /// Sets the host wall clock (ms since the Unix epoch) used by the next
@@ -508,19 +506,22 @@ impl EffectEngine {
         self.wall_ms = wall_ms;
     }
 
-    /// Updates chaser configs of channels.
+    /// Updates chaser configs of channels (a DMX slot shared by several
+    /// targets updates the last of them, as before).
     pub fn sync_channels(&mut self, entries: Vec<ChannelEntry>) {
-        let mut index: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-        for (i, t) in self.targets.iter().enumerate() {
-            index.insert(t.dmx_index, i);
-        }
         for entry in entries {
-            for dmx in &entry.dmx_indices {
-                if let Some(&i) = index.get(dmx) {
-                    self.targets[i].chaser_config = Some(entry.chaser.clone());
+            // One arena range per entry, added on its first known slot.
+            let mut slot = None;
+            for &dmx in &entry.dmx_indices {
+                let Some(&i) = self.layout.dmx_target.get(dmx) else { continue };
+                if i == layout::NONE {
+                    continue;
                 }
+                let s = *slot.get_or_insert_with(|| self.chasers.add(&entry.chaser));
+                self.chasers.assign(i as usize, s);
             }
         }
+        self.chasers.maybe_compact();
     }
 
     /// Replaces the modifier list. Prepares new or changed instances and
@@ -545,6 +546,9 @@ impl EffectEngine {
             }
         }
         self.instances = prepared;
+        // Samples of removed instances are no longer needed.
+        let keys: std::collections::HashSet<u32> = self.instances.iter().map(|i| i.key).collect();
+        self.sample_caches.retain(|k, _| keys.contains(k));
     }
 
     /// Replaces the effect list (packet 0x17).
@@ -585,37 +589,6 @@ impl EffectEngine {
         step(pos.prev) + (step(pos.index) - step(pos.prev)) * factor
     }
 
-    /// Normalized value of a (coarse, fine) pair in `buf`.
-    fn read_pair(buf: &[f32], coarse: usize, fine: Option<usize>) -> f32 {
-        match fine {
-            Some(f) if f < buf.len() => from_dmx16(buf[coarse].clamp(0.0, 255.0) as u8, buf[f].clamp(0.0, 255.0) as u8),
-            _ => buf.get(coarse).copied().unwrap_or(0.0) / 255.0,
-        }
-    }
-
-    /// Writes a normalized value to a (coarse, fine) pair.
-    fn write_pair(buf: &mut [f32], coarse: usize, fine: Option<usize>, v: f32) {
-        match fine {
-            Some(f) if f < buf.len() => {
-                let (c, fb) = to_dmx16(v);
-                buf[coarse] = c as f32;
-                buf[f] = fb as f32;
-            }
-            _ => {
-                if let Some(slot) = buf.get_mut(coarse) { *slot = (v * 255.0).clamp(0.0, 255.0); }
-            }
-        }
-    }
-
-    /// RGB of a head from `buf` (normalized).
-    fn read_rgb(buf: &[f32], c: &HeadColor) -> [f32; 3] {
-        let mut vals = [0.0f32; 4];
-        for k in 0..c.system.channel_count() {
-            vals[k] = buf.get(c.dmx[k]).copied().unwrap_or(0.0) / 255.0;
-        }
-        rgb_read(c.system, &vals)
-    }
-
     // ── Signature readback (live values, plan P3.15) ─────
 
     /// Normalized signature tuple of fixture `group`'s first head after the
@@ -634,12 +607,12 @@ impl EffectEngine {
             }
             Signature::Rgb => {
                 let c = self.heads.iter().find(|h| h.group == group && h.color.is_some())?.color.as_ref()?;
-                Some(Self::read_rgb(&self.render_buffer, c))
+                Some(read_rgb(self.render_buffer.as_slice(), c))
             }
             Signature::PanTilt => {
                 let h = self.heads.iter().find(|h| h.group == group && h.pan.is_some() && h.tilt.is_some())?;
                 let ((pc, pf), (tc, tf)) = (h.pan?, h.tilt?);
-                Some([Self::read_pair(&self.render_buffer, pc, pf), Self::read_pair(&self.render_buffer, tc, tf), 0.0])
+                Some([read_pair(self.render_buffer.as_slice(), pc, pf), read_pair(self.render_buffer.as_slice(), tc, tf), 0.0])
             }
         }
     }
@@ -659,12 +632,12 @@ impl EffectEngine {
             }
             Signature::Rgb => {
                 let c = self.heads.iter().find(|h| h.group == group && h.head == head && h.color.is_some())?.color.as_ref()?;
-                Some(Self::read_rgb(&self.render_buffer, c))
+                Some(read_rgb(self.render_buffer.as_slice(), c))
             }
             Signature::PanTilt => {
                 let h = self.heads.iter().find(|h| h.group == group && h.head == head && h.pan.is_some() && h.tilt.is_some())?;
                 let ((pc, pf), (tc, tf)) = (h.pan?, h.tilt?);
-                Some([Self::read_pair(&self.render_buffer, pc, pf), Self::read_pair(&self.render_buffer, tc, tf), 0.0])
+                Some([read_pair(self.render_buffer.as_slice(), pc, pf), read_pair(self.render_buffer.as_slice(), tc, tf), 0.0])
             }
         }
     }
@@ -691,36 +664,6 @@ impl EffectEngine {
                 .and_then(|sig| self.signature_values(pair[0] as usize, sig))
                 .unwrap_or([f32::NAN; 3]);
             out.extend_from_slice(&v);
-        }
-    }
-
-    /// Collects the samples of instance `idx` into `self.refs`.
-    fn collect(&mut self, idx: usize) {
-        self.refs.clear();
-        let inst = &self.instances[idx];
-        match inst.signature {
-            Signature::Scalar => {
-                for (i, t) in self.targets.iter().enumerate() {
-                    if t.resolution == 0 || t.dmx_index >= self.render_buffer.len() || !inst.targets_group(t.group_index) {
-                        continue;
-                    }
-                    if !inst.channel_types.is_empty() && !inst.channel_types.contains(&t.channel_type_id) {
-                        continue;
-                    }
-                    self.refs.push(SampleRef::Channel(i));
-                }
-            }
-            Signature::Rgb | Signature::PanTilt => {
-                for (h, head) in self.heads.iter().enumerate() {
-                    let ok = match inst.signature {
-                        Signature::Rgb => head.color.is_some(),
-                        _ => head.pan.is_some() && head.tilt.is_some(),
-                    };
-                    if ok && inst.targets_group(head.group) {
-                        self.refs.push(SampleRef::Head(h));
-                    }
-                }
-            }
         }
     }
 
@@ -761,23 +704,29 @@ impl EffectEngine {
         let speed_ms = self.speed.time(time_ms);
         let base_bpm = self.clock.bpm();
         let speed = self.speed.speed();
+        let parallel = self.parallel;
 
         // 1. Base values from chasers (speed time; one beat = 60000 / base bpm of it).
-        for t in &self.targets {
-            if t.dmx_index >= self.render_buffer.len() { continue; }
-            // Beat-unit steps follow the effective beat, ms-unit steps the speed time
-            // (one beat = 60000 / base bpm of speed time).
-            let v = t.chaser_config.as_ref().map(|c| Self::chaser_value(c, speed_ms, beat_time, base_bpm)).unwrap_or(0.0).clamp(0.0, 255.0);
-            self.base_buffer[t.dmx_index] = v;
-            self.render_buffer[t.dmx_index] = v;
-        }
+        // Beat-unit steps follow the effective beat, ms-unit steps the speed time
+        // (one beat = 60000 / base bpm of speed time). Each timing once, then
+        // every target from its own step values.
+        self.chasers.evaluate(speed_ms, beat_time, base_bpm, parallel);
+        self.write_chaser_values(parallel);
         self.last_beat_time = beat_time;
         self.ensure_views();
 
         // 2. Effects: motion mask and textures; the result is the modifiers' base.
         if !self.effects.is_empty() {
-            let frame = EffectsFrame { targets: &self.targets, fixture_hashes: &self.fixture_hashes, views: &self.views, beat_time, time_ms: speed_ms };
-            render_effects(&self.effects, &frame, &mut self.render_buffer, sample_seed);
+            let frame = EffectsFrame {
+                targets: &self.targets,
+                layout: &self.layout,
+                fixture_hashes: &self.fixture_hashes,
+                views: &self.views,
+                beat_time,
+                time_ms: speed_ms,
+                parallel,
+            };
+            render_effects(&self.effects, &frame, &mut self.effects_cache, self.layout_rev, &mut self.render_buffer, sample_seed);
             self.base_buffer.copy_from_slice(&self.render_buffer);
         }
 
@@ -789,41 +738,111 @@ impl EffectEngine {
         }
 
         // 4. Intensity (master / group dimmers) on top of everything.
-        for &(i, f) in &self.intensity {
-            if let Some(v) = self.render_buffer.get_mut(i) { *v *= f; }
+        if parallel && self.intensity_unique {
+            let buf = Scatter::new(&mut self.render_buffer);
+            let entries = &self.intensity;
+            par::for_chunks(entries.len(), true, par::MIN_CHUNK, |range| {
+                for &(i, f) in &entries[range] {
+                    // SAFETY: `intensity_unique`: every slot is listed once (in bounds).
+                    unsafe { buf.set(i, buf.get(i) * f) };
+                }
+            });
+        } else {
+            for &(i, f) in &self.intensity {
+                if let Some(v) = self.render_buffer.get_mut(i) { *v *= f; }
+            }
         }
 
         // 5. DMX output with per-channel range remap.
-        for t in &self.targets {
-            if t.dmx_index >= self.dmx_buffer.len() { continue; }
-            self.dmx_buffer[t.dmx_index] = remap_range(self.render_buffer[t.dmx_index], t.range_min, t.range_max) as u8;
-        }
+        self.write_output(parallel);
 
         // 6. Output layers (fader overrides, highlight): the final output.
         self.output.apply(&mut self.dmx_buffer, self.wall_ms);
     }
 
+    /// Writes every target's chaser value into the base and working buffers
+    /// (in target order; parallel when no two targets share a slot).
+    fn write_chaser_values(&mut self, parallel: bool) {
+        let (dmx, chasers) = (&self.layout.dmx, &self.chasers);
+        let len = self.render_buffer.len();
+        if parallel && self.layout.unique_dmx {
+            let base = Scatter::new(&mut self.base_buffer);
+            let work = Scatter::new(&mut self.render_buffer);
+            par::for_chunks(dmx.len(), true, par::MIN_CHUNK, |range| {
+                for i in range {
+                    let d = dmx[i] as usize;
+                    if d >= len { continue; }
+                    let v = chasers.value(i);
+                    // SAFETY: `unique_dmx`: no other target writes slot `d`.
+                    unsafe {
+                        base.set(d, v);
+                        work.set(d, v);
+                    }
+                }
+            });
+        } else {
+            for i in 0..dmx.len() {
+                let d = dmx[i] as usize;
+                if d >= len { continue; }
+                let v = chasers.value(i);
+                self.base_buffer[d] = v;
+                self.render_buffer[d] = v;
+            }
+        }
+    }
+
+    /// Writes the DMX output with every target's range remap.
+    fn write_output(&mut self, parallel: bool) {
+        let (dmx, range, work) = (&self.layout.dmx, &self.layout.range, &self.render_buffer);
+        let len = self.dmx_buffer.len();
+        if parallel && self.layout.unique_dmx {
+            let out = Scatter::new(&mut self.dmx_buffer);
+            par::for_chunks(dmx.len(), true, par::MIN_CHUNK, |r| {
+                for i in r {
+                    let d = dmx[i] as usize;
+                    if d >= len { continue; }
+                    // SAFETY: `unique_dmx`: no other target writes slot `d`.
+                    unsafe { out.set(d, remap_range(work[d], range[i][0], range[i][1]) as u8) };
+                }
+            });
+        } else {
+            for i in 0..dmx.len() {
+                let d = dmx[i] as usize;
+                if d >= len { continue; }
+                self.dmx_buffer[d] = remap_range(work[d], range[i][0], range[i][1]) as u8;
+            }
+        }
+    }
+
     /// Runs one modifier instance and blends its output.
     fn render_instance(&mut self, idx: usize, clock: Clock) {
         let Clock { time_ms, speed_ms, beat_time, base_bpm, speed } = clock;
+        let parallel = self.parallel;
+        let inst = &self.instances[idx];
+        // Samples with their static fields (rebuilt when targeting or layout changed).
+        let mut cache = match self.sample_caches.remove(&inst.key) {
+            Some(c) if c.valid_for(inst, self.layout_rev) => c,
+            _ => {
+                let refs = LayoutRefs {
+                    targets: &self.targets,
+                    heads: &self.heads,
+                    layout: &self.layout,
+                    target_head: &self.target_head,
+                    fixture_hashes: &self.fixture_hashes,
+                    views: &self.views,
+                    room: self.room,
+                    buf_len: self.render_buffer.len(),
+                    parallel,
+                };
+                SampleCache::build(inst, &refs, self.layout_rev)
+            }
+        };
+        if cache.is_empty() {
+            self.sample_caches.insert(inst.key, cache);
+            return;
+        }
         // Effective tempo: the rate of `beat_time`.
         let bpm = base_bpm * speed;
-        self.collect(idx);
-        if self.refs.is_empty() { return; }
-        let inst = self.instances[idx].clone();
-
-        // Rank of each targeted fixture (groupIndex) and their count.
-        let group_total = self.fixture_hashes.len();
-        self.group_rank.clear();
-        self.group_rank.resize(group_total, -1);
-        let mut group_count = 0;
-        for g in 0..group_total {
-            if inst.targets_group(g) {
-                self.group_rank[g] = group_count;
-                group_count += 1;
-            }
-        }
-
         let arity = inst.signature.arity();
         // Phase on the speed layers; `TIME_MS` stays wall time (trigger edges use it).
         let sp = speed_phase(&inst.speed, speed_ms, beat_time);
@@ -838,68 +857,8 @@ impl EffectEngine {
         fctx.0[ctx::SEED_HI] = (inst.key >> 16) as f32;
         fctx.0[ctx::STRENGTH] = inst.strength;
         fctx.0[ctx::TIME_PHASE] = sp;
-        self.perms.clear();
-        let mut max_heads = 1usize;
-
-        // View face: projected positions and room (top = world x/y and the layout room).
-        let face = self.views.face(inst.view);
-        let room = face.map(|f| f.room).unwrap_or(self.room);
-        let project = |cached: Option<(f32, f32)>, x: f32, y: f32, z: f32| match cached {
-            Some(p) => p,
-            None if inst.view == ViewFace::Top => (x, y),
-            None => inst.view.project(x, y, z),
-        };
-
-        // Samples (base = working value before this modifier).
-        self.samples.clear();
-        for &r in &self.refs {
-            let mut s = Sample::default();
-            let (group, head, head_count, x, y, z) = match r {
-                SampleRef::Channel(i) => {
-                    let t = &self.targets[i];
-                    let seed = channel_seed(t.channel_type_id);
-                    s.0[sample::CHANNEL_SEED_LO] = (seed & 0xffff) as f32;
-                    s.0[sample::CHANNEL_SEED_HI] = (seed >> 16) as f32;
-                    s.0[sample::BASE0] = self.render_buffer[t.dmx_index] / 255.0;
-                    let (x, y) = project(face.and_then(|f| f.targets.get(i).copied()), t.world_x, t.world_y, t.world_z);
-                    (t.group_index, t.head_index, self.target_head.get(i).copied().unwrap_or(1), x, y, t.world_z)
-                }
-                SampleRef::Head(h) => {
-                    let head = &self.heads[h];
-                    if let (Signature::Rgb, Some(c)) = (inst.signature, head.color.as_ref()) {
-                        let rgb = Self::read_rgb(&self.render_buffer, c);
-                        s.0[sample::BASE0..sample::BASE0 + 3].copy_from_slice(&rgb);
-                    } else if let (Some((pc, pf)), Some((tc, tf))) = (head.pan, head.tilt) {
-                        s.0[sample::BASE0] = Self::read_pair(&self.render_buffer, pc, pf);
-                        s.0[sample::BASE0 + 1] = Self::read_pair(&self.render_buffer, tc, tf);
-                    }
-                    let (x, y) = project(face.and_then(|f| f.heads.get(h).copied()), head.x, head.y, head.z);
-                    (head.group, head.head, head.head_count, x, y, head.z)
-                }
-            };
-            let d = inst.distribution.sample(x, y, group, head, head_count, &mut self.perms);
-            max_heads = max_heads.max(head_count);
-            s.0[sample::X] = x;
-            s.0[sample::Y] = y;
-            // v1.3: height (true z in every face) and room coordinates of the face.
-            let (u, v) = room.uv(x, y);
-            s.0[sample::Z] = z;
-            s.0[sample::U] = u;
-            s.0[sample::V] = v;
-            // Legacy phase (ABI v1): speed phase minus the distribution position.
-            s.0[sample::PHASE] = sp - d.spatial;
-            s.0[sample::SPATIAL] = d.spatial;
-            s.0[sample::RANK] = d.rank as f32;
-            s.0[sample::DIST_GROUP] = d.group as f32;
-            s.0[sample::GROUP_INDEX] = self.group_rank.get(group).copied().unwrap_or(0).max(0) as f32;
-            s.0[sample::GROUP_COUNT] = group_count as f32;
-            s.0[sample::HEAD_INDEX] = head as f32;
-            s.0[sample::HEAD_COUNT] = head_count as f32;
-            s.0[sample::SEED] = sample_seed(self.fixture_hashes.get(group).copied().unwrap_or(0), head, inst.key) as f32;
-            self.samples.push(s);
-        }
-
-        let (rank_count, group_count) = inst.distribution.frame_counts(max_heads);
+        let room = cache.room;
+        let (rank_count, group_count) = inst.distribution.frame_counts(cache.max_heads);
         fctx.0[ctx::RANK_COUNT] = rank_count as f32;
         fctx.0[ctx::DIST_GROUP_COUNT] = group_count as f32;
         fctx.0[ctx::SPREAD] = inst.distribution.spread_kind() as f32;
@@ -911,46 +870,33 @@ impl EffectEngine {
         fctx.0[ctx::WORLD_DEPTH] = room.depth;
         fctx.0[ctx::METERS_PER_UNIT] = room.meters_per_unit;
 
+        // Per-frame sample fields (base = working value before this modifier).
+        cache.fill(inst, &self.heads, &self.render_buffer, sp, parallel);
         self.out.clear();
-        self.out.resize(self.samples.len() * arity, 0.0);
-        if self.runtime.render(inst.key, &fctx, &self.samples, arity, &mut self.out).is_err() {
+        self.out.resize(cache.samples.len() * arity, 0.0);
+        let key = inst.key;
+        if self.runtime.render(key, &fctx, &cache.samples, arity, &mut self.out).is_err() {
             self.instances[idx].disabled = true;
+            self.sample_caches.insert(key, cache);
             return;
         }
 
         // Blend outputs into the working values.
-        for n in 0..self.refs.len() {
-            let o = &self.out[n * arity..n * arity + arity];
-            match self.refs[n] {
-                SampleRef::Channel(i) => {
-                    let d = self.targets[i].dmx_index;
-                    let prev = self.render_buffer[d] / 255.0;
-                    let base = self.base_buffer[d] / 255.0;
-                    self.render_buffer[d] = blend(inst.blend, inst.output, prev, base, o[0], inst.strength) * 255.0;
-                }
-                SampleRef::Head(h) => {
-                    let head = &self.heads[h];
-                    if let (Signature::Rgb, Some(c)) = (inst.signature, head.color.as_ref()) {
-                        let prev = Self::read_rgb(&self.render_buffer, c);
-                        let base = Self::read_rgb(&self.base_buffer, c);
-                        let mut rgb = [0.0f32; 3];
-                        for k in 0..3 {
-                            rgb[k] = blend(inst.blend, inst.output, prev[k], base[k], o[k], inst.strength);
-                        }
-                        let vals = rgb_write(c.system, rgb);
-                        for k in 0..c.system.channel_count() {
-                            if let Some(slot) = self.render_buffer.get_mut(c.dmx[k]) { *slot = vals[k] * 255.0; }
-                        }
-                    } else if let (Some((pc, pf)), Some((tc, tf))) = (head.pan, head.tilt) {
-                        let pan = blend(inst.blend, inst.output, Self::read_pair(&self.render_buffer, pc, pf), Self::read_pair(&self.base_buffer, pc, pf), o[0], inst.strength);
-                        let tilt = blend(inst.blend, inst.output, Self::read_pair(&self.render_buffer, tc, tf), Self::read_pair(&self.base_buffer, tc, tf), o[1], inst.strength);
-                        Self::write_pair(&mut self.render_buffer, pc, pf, pan);
-                        Self::write_pair(&mut self.render_buffer, tc, tf, tilt);
-                    }
-                }
-            }
+        cache.blend(&self.instances[idx], &self.heads, &mut self.render_buffer, &self.base_buffer, &self.out, parallel);
+        self.sample_caches.insert(key, cache);
+    }
+}
+
+/// True when every slot of `slots` is below `len` and listed once.
+fn unique_slots(slots: impl Iterator<Item = usize>, len: usize) -> bool {
+    let mut seen = vec![false; len];
+    for i in slots {
+        match seen.get_mut(i) {
+            Some(s) if !*s => *s = true,
+            _ => return false,
         }
     }
+    true
 }
 
 #[cfg(test)]

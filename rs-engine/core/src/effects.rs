@@ -18,11 +18,23 @@
 // blend into one mask. Element blend modes (ABI 9, `blend.rs`): segments
 // and textures arrive sorted bottom → top by timeline row; motion composites
 // from 0, texture gains from 1, and the mask is scaled by the texture result.
+//
+// Evaluation (million-channels work): the factor of a channel depends only
+// on its fixture, head and position, never on the buffer, so it is computed
+// once per layout cluster (`layout.rs`: e.g. the three channels of an RGB
+// pixel) and then applied to every channel of the cluster the effect scales.
+// Phase A (factors per cluster) runs in parallel chunks; phase B (scaling)
+// too when the scaled slots are pairwise distinct (`coarse_disjoint`), else
+// serially in target order. Which targets and clusters an effect touches is
+// cached per effect (`EffectPlan`) until its filter or the layout changes.
 
 use std::collections::HashMap;
 
+use crate::distribution::Grouping;
+use crate::engine::layout::{Cluster, LayoutIndex};
 use crate::motion::{mask, Segment};
-use crate::texture::{gain, Texture};
+use crate::engine::par::{self, Scatter};
+use crate::texture::{gain, PreparedTexture, Texture};
 use crate::timing::layer_progress;
 use crate::types::{Playback, RenderTarget, SpeedConfig, SpeedMode};
 use crate::view::{face_bit, FacePoints, ViewCache, ViewFace, VIEW_FACE_COUNT};
@@ -85,6 +97,12 @@ impl EffectDef {
         let segs = self.segments.iter().map(|s| face_bit(s.view));
         segs.chain(self.textures.iter().map(|t| face_bit(t.view))).fold(0, |a, b| a | b)
     }
+
+    /// True when a segment uses random grouping (its permutation cache is
+    /// shared over the frame, so such frames run serially, see `render_effects`).
+    fn uses_random_grouping(&self) -> bool {
+        self.segments.iter().any(|s| s.distribution.grouping == Grouping::Random && s.distribution.has_grouping())
+    }
 }
 
 /// Position of target `i` in every face of `faces`: `top` = world x/y,
@@ -109,6 +127,8 @@ fn sample_points(views: &ViewCache, faces: u8, i: usize, t: &RenderTarget) -> Fa
 /// Context of the effects stage (borrowed from the engine).
 pub struct EffectsFrame<'a> {
     pub targets: &'a [RenderTarget],
+    /// Static per-target tables of the layout (clusters, slots).
+    pub layout: &'a LayoutIndex,
     /// Fixture id hashes by group index (texture seeds).
     pub fixture_hashes: &'a [u32],
     /// Projected target positions per view face (must hold every face an
@@ -116,64 +136,216 @@ pub struct EffectsFrame<'a> {
     pub views: &'a ViewCache,
     pub beat_time: f32,
     pub time_ms: f32,
+    /// Run chunks on the thread pool (native).
+    pub parallel: bool,
+}
+
+// ── Plans ────────────────────────────────────────
+
+/// Targets and clusters one effect scales (cached until its filter or the
+/// layout changes).
+#[derive(Debug, Clone, Default)]
+struct EffectPlan {
+    /// Layout revision and filter the plan was built for.
+    layout_rev: u64,
+    channel_types: Vec<u8>,
+    fixture_mask: Option<Vec<bool>>,
+    /// Clusters with at least one scaled target, in target order.
+    clusters: Vec<u32>,
+    /// Scaled targets in target order.
+    targets: Vec<u32>,
+    /// Per scaled target: its index in `clusters`.
+    target_slot: Vec<u32>,
+}
+
+impl EffectPlan {
+    /// True when the plan still matches `effect` on layout `layout_rev`.
+    fn matches(&self, effect: &EffectDef, layout_rev: u64) -> bool {
+        self.layout_rev == layout_rev && self.channel_types == effect.channel_types && self.fixture_mask == effect.fixture_mask
+    }
+
+    /// Builds the plan of `effect`.
+    fn build(effect: &EffectDef, targets: &[RenderTarget], layout: &LayoutIndex, layout_rev: u64) -> Self {
+        let mut plan = EffectPlan {
+            layout_rev,
+            channel_types: effect.channel_types.clone(),
+            fixture_mask: effect.fixture_mask.clone(),
+            ..Default::default()
+        };
+        let mut last_cluster = u32::MAX;
+        for (i, _) in targets.iter().enumerate().filter(|(_, t)| effect.scales(t)) {
+            let c = layout.cluster_of[i];
+            if c != last_cluster {
+                plan.clusters.push(c);
+                last_cluster = c;
+            }
+            plan.targets.push(i as u32);
+            plan.target_slot.push(plan.clusters.len() as u32 - 1);
+        }
+        plan
+    }
+}
+
+/// Per-effect plans and the scratch factors of the effects stage.
+#[derive(Debug, Clone, Default)]
+pub struct EffectsCache {
+    plans: Vec<EffectPlan>,
+    factors: Vec<f32>,
+}
+
+// ── Render ───────────────────────────────────────
+
+/// Frame constants of one effect.
+struct EffectFrame<'a> {
+    effect: &'a EffectDef,
+    motion_p: f32,
+    active: &'a [PreparedTexture<'a>],
+    time_mode: bool,
+    faces: u8,
+}
+
+/// Factor of one cluster (mask × texture stack); `perms` caches random
+/// grouping permutations (see `Distribution::sample`).
+fn cluster_factor(
+    ef: &EffectFrame,
+    c: &Cluster,
+    frame: &EffectsFrame,
+    seed_of: fn(u32, usize, u32) -> u32,
+    perms: &mut HashMap<usize, Vec<u32>>,
+) -> f32 {
+    let i = c.first as usize;
+    let (group, head) = (c.group as usize, c.head as usize);
+    let points = sample_points(frame.views, ef.faces, i, &frame.targets[i]);
+    let m = mask(&ef.effect.segments, ef.motion_p, &points, group, head, perms);
+    let mut factor = m;
+    if factor > 0.0 {
+        let hash = frame.fixture_hashes.get(group).copied().unwrap_or(0);
+        // Texture stack bottom → top, starting at 1 (no change).
+        let mut stack = 1.0f32;
+        for tex in ef.active {
+            // The texture's own face (area, noise position).
+            let (x, y) = points.get(tex.tex.view);
+            let k = tex.k * tex.tex.anchor_weight(x, y, m);
+            if k <= 0.0 {
+                continue; // no strength here: transparent
+            }
+            let n = tex.value(seed_of(hash, head, tex.tex.key), x, y, frame.beat_time, frame.time_ms, ef.time_mode);
+            stack = tex.tex.blend.apply(stack, gain(k, n));
+        }
+        factor = m * stack;
+    }
+    factor
 }
 
 /// Applies every effect to `buf` (working values 0–255). `seed_of` gives the
 /// per-head texture seed of (fixture hash, head, texture key).
-pub fn render_effects(effects: &[EffectDef], frame: &EffectsFrame, buf: &mut [f32], seed_of: impl Fn(u32, usize, u32) -> u32) {
-    let mut perms: HashMap<usize, Vec<u32>> = HashMap::new();
-    let mut active: Vec<(&Texture, f32)> = Vec::new();
-    for effect in effects {
+/// `layout_rev` identifies the layout `frame.layout` was built from.
+pub fn render_effects(
+    effects: &[EffectDef],
+    frame: &EffectsFrame,
+    cache: &mut EffectsCache,
+    layout_rev: u64,
+    buf: &mut [f32],
+    seed_of: fn(u32, usize, u32) -> u32,
+) {
+    cache.plans.resize_with(effects.len(), EffectPlan::default);
+    // Random grouping shares one permutation cache over the whole frame (by
+    // rank count): such frames run serially in the original order.
+    let serial = effects.iter().any(EffectDef::uses_random_grouping);
+    let parallel = frame.parallel && !serial;
+    let mut frame_perms: HashMap<usize, Vec<u32>> = HashMap::new();
+    let mut active: Vec<PreparedTexture> = Vec::new();
+    for (e, effect) in effects.iter().enumerate() {
         let motion_p = effect.motion.progress(frame.beat_time, frame.time_ms);
         let texture_p = effect.texture.progress(frame.beat_time, frame.time_ms);
         active.clear();
-        active.extend(effect.textures.iter().filter_map(|t| t.strength_at(texture_p).map(|k| (t, k))).filter(|(_, k)| *k > 0.0));
+        active.extend(
+            effect.textures.iter().filter_map(|t| t.strength_at(texture_p).map(|k| (t, k))).filter(|(_, k)| *k > 0.0).map(|(t, k)| t.prepare(k)),
+        );
         if effect.segments.is_empty() && active.is_empty() {
             continue; // mask 1 and no texture: nothing changes
         }
-        let time_mode = effect.texture.speed.mode == SpeedMode::Time;
-        // Faces any segment or texture of the effect computes in.
-        let faces = effect.faces();
-        for (i, t) in frame.targets.iter().enumerate().filter(|(_, t)| effect.scales(t)) {
-            let points = sample_points(frame.views, faces, i, t);
-            let m = mask(&effect.segments, motion_p, &points, t.group_index, t.head_index, &mut perms);
-            let mut factor = m;
-            if factor > 0.0 {
-                let hash = frame.fixture_hashes.get(t.group_index).copied().unwrap_or(0);
-                // Texture stack bottom → top, starting at 1 (no change).
-                let mut stack = 1.0f32;
-                for &(tex, k) in &active {
-                    // The texture's own face (area, noise position).
-                    let (x, y) = points.get(tex.view);
-                    let k = k * tex.anchor_weight(x, y, m);
-                    if k <= 0.0 {
-                        continue; // no strength here: transparent
-                    }
-                    let n = tex.value(seed_of(hash, t.head_index, tex.key), x, y, frame.beat_time, frame.time_ms, time_mode);
-                    stack = tex.blend.apply(stack, gain(k, n));
-                }
-                factor = m * stack;
+        if !cache.plans[e].matches(effect, layout_rev) {
+            cache.plans[e] = EffectPlan::build(effect, frame.targets, frame.layout, layout_rev);
+        }
+        let plan = &cache.plans[e];
+        let ef = EffectFrame { effect, motion_p, active: &active, time_mode: effect.texture.speed.mode == SpeedMode::Time, faces: effect.faces() };
+
+        // Phase A: one factor per cluster.
+        cache.factors.clear();
+        cache.factors.resize(plan.clusters.len(), 0.0);
+        let clusters = &frame.layout.clusters;
+        if serial {
+            for (k, f) in cache.factors.iter_mut().enumerate() {
+                *f = cluster_factor(&ef, &clusters[plan.clusters[k] as usize], frame, seed_of, &mut frame_perms);
             }
-            scale_channel(buf, t, factor);
+        } else {
+            par::for_slices(&mut cache.factors, parallel, 1024, |start, out| {
+                let mut perms = HashMap::new();
+                for (k, f) in out.iter_mut().enumerate() {
+                    *f = cluster_factor(&ef, &clusters[plan.clusters[start + k] as usize], frame, seed_of, &mut perms);
+                }
+            });
+        }
+
+        // Phase B: scale every target of the plan by its cluster's factor.
+        let factors = &cache.factors;
+        let layout = frame.layout;
+        if parallel && layout.coarse_disjoint {
+            let out = Scatter::new(&mut *buf);
+            par::for_chunks(plan.targets.len(), true, par::MIN_CHUNK, |range| {
+                for k in range {
+                    let i = plan.targets[k] as usize;
+                    // SAFETY: `coarse_disjoint`: no other target writes these slots.
+                    unsafe { scale_scatter(&out, layout.dmx[i] as usize, layout.fine[i], factors[plan.target_slot[k] as usize]) };
+                }
+            });
+        } else {
+            for k in 0..plan.targets.len() {
+                let i = plan.targets[k] as usize;
+                scale_channel(buf, layout.dmx[i] as usize, layout.fine[i], factors[plan.target_slot[k] as usize]);
+            }
         }
     }
 }
 
-/// Multiplies a (coarse, optional fine) channel by `factor`.
-fn scale_channel(buf: &mut [f32], t: &RenderTarget, factor: f32) {
-    if (factor - 1.0).abs() < 1e-7 || t.dmx_index >= buf.len() {
+/// Multiplies a (coarse, optional fine) channel by `factor` (`fine` = the
+/// fine slot inside the buffer or `layout::NONE`).
+fn scale_channel(buf: &mut [f32], dmx: usize, fine: u32, factor: f32) {
+    if (factor - 1.0).abs() < 1e-7 || dmx >= buf.len() {
         return;
     }
-    let fine = if t.resolution > 1 && t.fine_offsets[0] != 0xFFFF && t.fine_offsets[0] < buf.len() { Some(t.fine_offsets[0]) } else { None };
     let factor = factor.clamp(0.0, 1.0);
-    match fine {
-        Some(f) => {
-            // 16-bit: scale the combined value.
-            let v = (buf[t.dmx_index].clamp(0.0, 255.0) * 256.0 + buf[f].clamp(0.0, 255.0)) * factor;
-            buf[t.dmx_index] = (v / 256.0).floor();
-            buf[f] = (v - buf[t.dmx_index] * 256.0).round().clamp(0.0, 255.0);
+    if fine == crate::engine::layout::NONE {
+        buf[dmx] *= factor;
+        return;
+    }
+    // 16-bit: scale the combined value.
+    let f = fine as usize;
+    let v = (buf[dmx].clamp(0.0, 255.0) * 256.0 + buf[f].clamp(0.0, 255.0)) * factor;
+    buf[dmx] = (v / 256.0).floor();
+    buf[f] = (v - buf[dmx] * 256.0).round().clamp(0.0, 255.0);
+}
+
+/// `scale_channel` through a `Scatter` (parallel phase B).
+///
+/// # Safety
+/// No other chunk may touch `dmx` or `fine` while this runs.
+unsafe fn scale_scatter(buf: &Scatter<f32>, dmx: usize, fine: u32, factor: f32) {
+    if (factor - 1.0).abs() < 1e-7 || dmx >= buf.len() {
+        return;
+    }
+    let factor = factor.clamp(0.0, 1.0);
+    unsafe {
+        if fine == crate::engine::layout::NONE {
+            buf.set(dmx, buf.get(dmx) * factor);
+            return;
         }
-        None => buf[t.dmx_index] *= factor,
+        let f = fine as usize;
+        let v = (buf.get(dmx).clamp(0.0, 255.0) * 256.0 + buf.get(f).clamp(0.0, 255.0)) * factor;
+        let coarse = (v / 256.0).floor();
+        buf.set(dmx, coarse);
+        buf.set(f, (v - coarse * 256.0).round().clamp(0.0, 255.0));
     }
 }
 

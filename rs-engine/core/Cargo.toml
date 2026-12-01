@@ -18,6 +18,8 @@ console_error_panic_hook = { version = "0.1.7", optional = true }
 # Native modifier runtime (ADR 0005 D7): wasmtime, only on non-wasm32 targets.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime = { version = "47.0.4", default-features = false, features = ["cranelift", "runtime", "std"], optional = true }
+# Render thread pool (par.rs): native only, the wasm32 build renders on one thread.
+rayon = "1.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 wat = "1"
