@@ -126,6 +126,8 @@ pub(super) struct PluginInstance {
     param_region: Option<Region>,
     budget_base: i64,
     budget_per_sample: i64,
+    /// Samples per `pm_render` call (`RuntimeConfig::chunk_samples`).
+    chunk_samples: usize,
     deadline_ticks: u64,
 }
 
@@ -226,6 +228,7 @@ impl PluginInstance {
             param_region: None,
             budget_base: cfg.budget_base,
             budget_per_sample: cfg.budget_per_sample,
+            chunk_samples: cfg.chunk_samples.max(1),
             deadline_ticks,
         })
     }
@@ -255,32 +258,51 @@ impl PluginInstance {
         f.call(&mut self.store, (region.ptr as i32, params.len() as i32)).map_err(|e| classify(&mut self.store, e))
     }
 
-    /// Renders `count` samples (`ctx` = CTX_FIELDS f32, `samples` = count ×
-    /// SAMPLE_FIELDS f32) and writes count × arity f32 into `out`.
+    /// Renders `count` samples of one frame (`ctx` = CTX_FIELDS f32,
+    /// `samples` = count × SAMPLE_FIELDS f32) and writes count × arity f32
+    /// into `out`.
+    ///
+    /// Calls `pm_render` once per chunk of at most `chunk_samples` samples
+    /// (the ctx rewritten before each), so the buffers in plugin memory stay
+    /// small at any sample count. The budget (`budget_base +
+    /// budget_per_sample × count`) is set once per frame and shared by the
+    /// chunks; the runaway deadline applies per call, as before. Mirrors
+    /// `PluginInstance.render` in the JS runtime.
     pub(super) fn render(&mut self, ctx: &[f32], samples: &[f32], count: usize, out: &mut [f32]) -> Result<(), PluginTrap> {
         if count == 0 {
             return Ok(());
         }
         let arity = js_arity(ctx.get(CTX_ARITY).copied());
+        let chunk = count.min(self.chunk_samples);
         let ctx_r = self.ensure(self.ctx_region, CTX_FIELDS)?;
         self.ctx_region = Some(ctx_r);
-        let sample_r = self.ensure(self.sample_region, count * SAMPLE_FIELDS)?;
+        let sample_r = self.ensure(self.sample_region, chunk * SAMPLE_FIELDS)?;
         self.sample_region = Some(sample_r);
-        let out_r = self.ensure(self.out_region, count * arity)?;
+        let out_r = self.ensure(self.out_region, chunk * arity)?;
         self.out_region = Some(out_r);
-        self.write_f32(ctx_r.ptr, &ctx[..CTX_FIELDS.min(ctx.len())])?;
-        self.write_f32(sample_r.ptr, &samples[..(count * SAMPLE_FIELDS).min(samples.len())])?;
+        // After the allocations (they run with an unlimited budget).
         self.store.data_mut().budget = self.budget_base + self.budget_per_sample * count as i64;
-        self.store.set_epoch_deadline(self.deadline_ticks);
-        self.render_fn
-            .call(&mut self.store, (ctx_r.ptr as i32, sample_r.ptr as i32, count as i32, out_r.ptr as i32))
-            .map_err(|e| classify(&mut self.store, e))?;
-        // Read after the call: the plugin may have grown its memory.
-        let n = count * arity;
-        if out.len() < n {
-            return Err(PluginTrap::trap("trap: output buffer too small"));
+        let ctx = &ctx[..CTX_FIELDS.min(ctx.len())];
+        let mut start = 0;
+        while start < count {
+            let n = chunk.min(count - start);
+            let from = (start * SAMPLE_FIELDS).min(samples.len());
+            let to = ((start + n) * SAMPLE_FIELDS).min(samples.len());
+            self.write_f32(ctx_r.ptr, ctx)?;
+            self.write_f32(sample_r.ptr, &samples[from..to])?;
+            self.store.set_epoch_deadline(self.deadline_ticks);
+            self.render_fn
+                .call(&mut self.store, (ctx_r.ptr as i32, sample_r.ptr as i32, n as i32, out_r.ptr as i32))
+                .map_err(|e| classify(&mut self.store, e))?;
+            // Read after the call: the plugin may have grown its memory.
+            let range = start * arity..(start + n) * arity;
+            if out.len() < range.end {
+                return Err(PluginTrap::trap("trap: output buffer too small"));
+            }
+            self.read_f32(out_r.ptr, &mut out[range])?;
+            start += n;
         }
-        self.read_f32(out_r.ptr, &mut out[..n])
+        Ok(())
     }
 
     /// Copies `values` into plugin memory at `ptr` (a `Float32Array` view in JS:

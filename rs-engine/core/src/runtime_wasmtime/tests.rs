@@ -401,3 +401,8 @@ fn handle_stays_usable_after_boxing_into_the_engine() {
     // The runtime handle stays usable by the host after boxing.
     assert!(rt.has("a"));
 }
+
+// ── Chunked renders ──────────────────────────────
+
+#[path = "chunk_tests.rs"]
+mod chunks;

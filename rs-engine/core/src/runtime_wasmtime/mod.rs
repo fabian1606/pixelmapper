@@ -61,7 +61,12 @@ pub struct RuntimeConfig {
     pub start_budget: i64,
     /// Memory cap in wasm pages (256 = 16 MiB).
     pub max_pages: usize,
-    /// Wall-time limit per plugin call (runaway guard, epoch interruption).
+    /// Samples per `pm_render` call: a frame with more samples renders in
+    /// consecutive chunks (one budget per frame), so any sample count fits
+    /// the memory cap (= `RENDER_CHUNK_SAMPLES` in the JS runtime).
+    pub chunk_samples: usize,
+    /// Wall-time limit per plugin call (runaway guard, epoch interruption;
+    /// per `pm_render` chunk).
     pub call_timeout: Duration,
     /// Epoch tick of the guard thread.
     pub epoch_tick: Duration,
@@ -74,6 +79,7 @@ impl Default for RuntimeConfig {
             budget_per_sample: 2_000,
             start_budget: 1_000_000,
             max_pages: 256,
+            chunk_samples: RENDER_CHUNK_SAMPLES,
             call_timeout: Duration::from_secs(1),
             epoch_tick: Duration::from_millis(10),
         }
@@ -90,6 +96,10 @@ impl RuntimeConfig {
 
 /// Max `pm.log` messages per plugin per second (as the JS bridge).
 pub const LOG_RATE: u32 = 10;
+/// Default samples per `pm_render` call (`RENDER_CHUNK_SAMPLES` in
+/// packages/plugin-toolchain/src/runtime.ts). 16,384 samples = 1.3 MB of
+/// sample buffer in plugin memory.
+pub const RENDER_CHUNK_SAMPLES: usize = 16_384;
 
 // ── Runtime ──────────────────────────────────────
 
