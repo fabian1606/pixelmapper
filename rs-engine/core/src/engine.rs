@@ -41,6 +41,7 @@ use chasers::Chasers;
 use crate::speed_layer::SpeedLayer;
 use crate::distribution::Distribution;
 use crate::effects::{render_effects, EffectDef, EffectsCache, EffectsFrame};
+use crate::intensity::IntensityClasses;
 use layout::{build_heads, LayoutIndex};
 use modifiers::{read_pair, read_rgb, LayoutRefs, SampleCache};
 use crate::output_layers::OutputLayers;
@@ -290,6 +291,11 @@ pub struct EffectEngine {
     intensity: Vec<(usize, f32)>,
     /// Every intensity slot is listed once (the stage may run in parallel).
     intensity_unique: bool,
+    /// Intensity map and factors (packets 0x18 / 0x1D, ABI 12); `intensity`
+    /// is rebuilt from them whenever either arrives.
+    intensity_classes: IntensityClasses,
+    /// Target range of every fixture by group index (layout delta 0x1C).
+    fixture_ranges: Vec<layout::FixtureRange>,
     /// Run per-target loops on the thread pool (native builds; see par.rs).
     parallel: bool,
     /// Fader overrides + highlight written onto `dmx_buffer` after the remap
@@ -339,6 +345,8 @@ impl EffectEngine {
             target_head: Vec::new(),
             intensity: Vec::new(),
             intensity_unique: true,
+            intensity_classes: IntensityClasses::default(),
+            fixture_ranges: Vec::new(),
             parallel: par::available(),
             output: OutputLayers::default(),
             wall_ms: 0.0,
@@ -419,6 +427,11 @@ impl EffectEngine {
             0x18 => crate::bin_protocol::parse_intensity_bin(self, data),
             0x19 => crate::bin_protocol::parse_overrides_bin(self, data),
             0x1A => crate::bin_protocol::parse_highlight_bin(self, data),
+            // ABI 12: channel delta (same format as 0x15), layout delta,
+            // intensity factors per class of the 0x18 map.
+            0x1B => crate::bin_protocol::parse_channels_bin(self, data),
+            0x1C => crate::bin_protocol::parse_layout_delta_bin(self, data),
+            0x1D => crate::bin_protocol::parse_intensity_factors_bin(self, data),
             _ => -1,
         }
     }
@@ -442,11 +455,14 @@ impl EffectEngine {
         self.targets.reserve(entries.iter().map(|f| f.channels.len()).sum());
         let mut max_dmx = 0;
         self.fixture_hashes.clear();
+        self.fixture_ranges.clear();
         for fixture in &entries {
             if self.fixture_hashes.len() <= fixture.group_index {
                 self.fixture_hashes.resize(fixture.group_index + 1, 0);
             }
             self.fixture_hashes[fixture.group_index] = fixture.id_hash;
+            // Target range of the fixture (layout deltas address it).
+            layout::FixtureRange::record(&mut self.fixture_ranges, fixture.group_index, self.targets.len(), fixture.channels.len());
             for ch in &fixture.channels {
                 max_dmx = max_dmx.max(ch.dmx_index);
                 self.targets.push(RenderTarget {
@@ -501,12 +517,60 @@ impl EffectEngine {
         self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
     }
 
+    /// Moves existing fixtures (layout delta 0x1C): writes the new positions
+    /// of their targets and updates what depends on positions (heads, room,
+    /// clusters, view projections, effect plans and modifier samples). DMX
+    /// slots, chaser slots and everything structural stay. Validates every
+    /// record first (known fixture, its channel count): `false` = rejected,
+    /// nothing changed. The result renders like a full `sync_layout` with
+    /// the new positions.
+    pub fn apply_layout_delta(&mut self, delta: &layout::LayoutDelta) -> bool {
+        let Some(ranges) = delta.resolve(&self.fixture_ranges) else { return false };
+        let clusters_kept = layout::move_targets(&mut self.targets, &mut self.heads, &self.layout, &ranges, delta);
+        if !clusters_kept {
+            // A cluster split changed (bit-identical neighbours appeared or
+            // went away): re-derive the cluster tables.
+            self.layout.rebuild_clusters(&self.targets);
+        }
+        self.room = Room::from_points(self.targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit);
+        // Projections, effect plans and modifier samples hold positions.
+        self.views.clear();
+        self.layout_rev += 1;
+        self.sample_caches.clear();
+        true
+    }
+
     /// Replaces the intensity factors (master / group dimmers). They scale
     /// the final values, so presets, chasers and modifiers keep running
     /// underneath and every output (DMX, preview) shows the dimmed level.
     pub fn set_intensity(&mut self, entries: Vec<(usize, f32)>) {
         self.intensity = entries.into_iter().map(|(i, f)| (i, f.clamp(0.0, 1.0))).collect();
         self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
+    }
+
+    /// Replaces the intensity map (packet 0x18: every intensity slot with its
+    /// class) and rebuilds the factor list from it and the last factors.
+    pub fn set_intensity_map(&mut self, class_count: usize, map: Vec<(u32, u32)>) {
+        self.intensity_classes.set_map(class_count, map);
+        self.rebuild_intensity();
+    }
+
+    /// Replaces the factor per class (packet 0x1D, every fader tick) and
+    /// rebuilds the factor list from the map.
+    pub fn set_intensity_factors(&mut self, factors: Vec<f32>) {
+        self.intensity_classes.factors = factors;
+        self.rebuild_intensity();
+    }
+
+    /// `intensity` from map + factors: map order, entries at full (factor
+    /// ≥ 1, or a class without factor) skipped, clamped like `set_intensity`.
+    /// A subset of a map without repeated slots has none either, so the
+    /// uniqueness scan runs once per map (and buffer size), not per tick.
+    fn rebuild_intensity(&mut self) {
+        let len = self.render_buffer.len();
+        self.intensity_classes.entries_into(&mut self.intensity);
+        self.intensity_unique =
+            self.intensity_classes.map_unique(len) || unique_slots(self.intensity.iter().map(|e| e.0), len);
     }
 
     /// Sets the host wall clock (ms since the Unix epoch) used by the next

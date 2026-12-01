@@ -17,12 +17,13 @@ import {
   TYPE_EFFECTS_BIN,
   TYPE_HIGHLIGHT_BIN,
   TYPE_INTENSITY_BIN,
+  TYPE_INTENSITY_FACTORS,
   TYPE_LAYOUT_BIN,
   TYPE_MODIFIERS_BIN,
   TYPE_OVERRIDES_BIN,
 } from '~/utils/connectors/binary-encoder';
 import { buildHighlightSlots, encodeHighlight } from '~/utils/engine/highlight-overlay';
-import { buildIntensityEntries, encodeIntensity } from '~/utils/engine/intensity';
+import { buildIntensityMap, encodeIntensityFactors } from '~/utils/engine/intensity';
 import { encodeOverrides } from '~/utils/engine/overrides';
 import { withPluginBridge } from '~/utils/observability/preview-core';
 import { WorkerPluginBridge, type BridgeEvent } from '~/utils/plugins/worker-bridge';
@@ -101,7 +102,11 @@ function packetsFor(state: ModelState, patch: ModelPatch): Dispatch[] {
     out.push({ type: TYPE_MODIFIERS_BIN, data: packet.subarray(5), table: plugins });
   }
   if (has('master') || has('groupLevels')) {
-    out.push({ type: TYPE_INTENSITY_BIN, data: encodeIntensity(buildIntensityEntries(f, state.master, state.groupLevels)) });
+    // Intensity map (slots → class) + one factor per class; group keys by list position.
+    const levels = new Map(state.groupLevels.map((g, i) => [`g${i}`, g] as const));
+    const { payload, classes } = buildIntensityMap(f, [...levels].map(([key, g]) => ({ key, fixtureIds: g.fixtureIds })));
+    out.push({ type: TYPE_INTENSITY_BIN, data: payload });
+    out.push({ type: TYPE_INTENSITY_FACTORS, data: encodeIntensityFactors(classes, state.master, levels) });
   }
   if (has('overrides')) out.push({ type: TYPE_OVERRIDES_BIN, data: encodeOverrides(new Map(state.overrides)) });
   if (has('highlightIds')) {

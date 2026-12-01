@@ -7,14 +7,18 @@
 //   0x15 TYPE_CHAN_BIN       chaser configs (v3)
 //   0x16 TYPE_MODIFIERS_BIN  modifier instances (replaces TYPE_FX_BIN)
 //   0x17 TYPE_EFFECTS_BIN    effect motion + texture layers (effect editor)
-//   0x18 TYPE_INTENSITY_BIN  intensity factors (master / group dimmers)
+//   0x18 TYPE_INTENSITY_BIN  intensity map: slot → class (ABI 12)
 //   0x19 TYPE_OVERRIDES_BIN  fader overrides (final output, ADR 0005 D1)
 //   0x1A TYPE_HIGHLIGHT_BIN  highlight blink slots (final output, ADR 0005 D1)
+//   0x1B TYPE_CHAN_DELTA     chaser configs of some channels (= 0x15 format)
+//   0x1C TYPE_LAYOUT_DELTA   new positions of existing fixtures (ABI 12)
+//   0x1D TYPE_INTENSITY_FACTORS  factor per intensity class (ABI 12)
 
 use crate::blend::ElementBlend;
 use crate::distribution::{Distribution, Grouping, Mode, Scope};
 use crate::effects::{EffectDef, LayerTiming};
 use crate::engine::{ChannelEntry, EffectEngine, LayoutChannelEntry, LayoutEntry, ModifierInstance};
+use crate::engine::layout::LayoutDelta;
 use crate::output_layers::HighlightSlot;
 use crate::motion::{Easing, Envelope, Front, MotionKind, Segment};
 use crate::signatures::Signature;
@@ -252,26 +256,84 @@ pub fn parse_channels_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     }
 }
 
-// ── Intensity (0x18) ─────────────────────────────
+// ── Layout delta (0x1C, ABI 12) ──────────────────
 
-/// Parses intensity factors: `u32 count; { u32 dmxIndex; f32 factor }`.
-/// Replaces the whole list (an empty packet = everything at full).
-pub fn parse_intensity_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
-    fn parse(c: &mut Cursor) -> Option<Vec<(usize, f32)>> {
+/// Parses new positions of existing fixtures: `u32 count; { u32 groupIndex;
+/// u32 channelCount; { f32 x; f32 y; f32 z } × channelCount }`. The whole
+/// payload is parsed and validated (known fixture, its channel count) before
+/// anything changes; truncated payloads, trailing bytes and mismatches are
+/// rejected (-1) with no state change. Returns the fixture count.
+pub fn parse_layout_delta_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
+    fn parse(c: &mut Cursor) -> Option<LayoutDelta> {
         let count = c.count(8)?;
-        let mut entries = Vec::with_capacity(count);
+        let mut delta = LayoutDelta { fixtures: Vec::with_capacity(count), xyz: Vec::new() };
         for _ in 0..count {
-            entries.push((c.u32()? as usize, c.f32()?));
+            let group = c.u32()? as usize;
+            let n = c.count(12)?;
+            delta.xyz.reserve(n);
+            for _ in 0..n {
+                delta.xyz.push([c.f32()?, c.f32()?, c.f32()?]);
+            }
+            delta.fixtures.push((group, n));
         }
-        Some(entries)
+        Some(delta)
     }
-    match parse(&mut Cursor::new(data)) {
-        Some(entries) => {
-            let n = entries.len() as i32;
-            engine.set_intensity(entries);
+    let mut c = Cursor::new(data);
+    match parse(&mut c) {
+        Some(delta) if c.pos == data.len() && engine.apply_layout_delta(&delta) => delta.fixtures.len() as i32,
+        _ => -1,
+    }
+}
+
+// ── Intensity map (0x18) + factors (0x1D) ────────
+
+/// Parses the intensity map (ABI 12): `u32 classCount; u32 count;
+/// { u32 dmxIndex; u32 classIndex }` — every intensity slot with the class
+/// of its fixture (the set of group dimmers covering it). Replaces the map;
+/// the factors of 0x1D apply to it. A class ≥ classCount, truncated
+/// payloads and trailing bytes are rejected (-1).
+pub fn parse_intensity_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
+    fn parse(c: &mut Cursor) -> Option<(usize, Vec<(u32, u32)>)> {
+        let classes = c.u32()? as usize;
+        let count = c.count(8)?;
+        let mut map = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (dmx, class) = (c.u32()?, c.u32()?);
+            if class as usize >= classes {
+                return None;
+            }
+            map.push((dmx, class));
+        }
+        Some((classes, map))
+    }
+    let mut c = Cursor::new(data);
+    match parse(&mut c) {
+        Some((classes, map)) if c.pos == data.len() => {
+            let n = map.len() as i32;
+            engine.set_intensity_map(classes, map);
             n
         }
-        None => -1,
+        _ => -1,
+    }
+}
+
+/// Parses the intensity factors (ABI 12): `u32 count; f32 factor × count`,
+/// one per class of the map (master × the covering group levels). Replaces
+/// the factors; a class without factor stays at full. Truncated payloads and
+/// trailing bytes are rejected (-1).
+pub fn parse_intensity_factors_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
+    fn parse(c: &mut Cursor) -> Option<Vec<f32>> {
+        let count = c.count(4)?;
+        (0..count).map(|_| c.f32()).collect()
+    }
+    let mut c = Cursor::new(data);
+    match parse(&mut c) {
+        Some(factors) if c.pos == data.len() => {
+            let n = factors.len() as i32;
+            engine.set_intensity_factors(factors);
+            n
+        }
+        _ => -1,
     }
 }
 

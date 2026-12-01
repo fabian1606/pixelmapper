@@ -3,19 +3,47 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 // ── Intensity (master + group dimmers) ────────────────────────────────────────
 //
 // Master and group dimmer faders don't touch channel values: they become
-// per-channel factors the engine applies after chasers and modifiers
-// (TYPE_INTENSITY_BIN 0x18). Presets, color variants and effects keep running
-// underneath, nothing can reset the faders, and every output — DMX, 2D canvas
-// preview, 3D — shows the dimmed level.
+// per-channel factors the engine applies after chasers and modifiers.
+// Presets, color variants and effects keep running underneath, nothing can
+// reset the faders, and every output — DMX, 2D canvas preview, 3D — shows the
+// dimmed level.
 //
 // Per fixture the factor scales what carries the intensity: DIMMER channels
 // when the fixture has any, otherwise all COLOR channels by the same factor,
 // which keeps the color ratio (RGB-only pixel bars dim without a hue shift).
+//
+// Wire (ABI 12): a fader tick must not cost work per channel on the main
+// thread, so the slots travel once and the levels per tick:
+//   - map (TYPE_INTENSITY_BIN 0x18, on patch / group membership changes):
+//     every intensity slot with the *class* of its fixture, where a class is
+//     the list of group dimmers covering the fixture (class 0 = none);
+//   - factors (TYPE_INTENSITY_FACTORS 0x1D, every master / group tick): one
+//     f32 per class = master × the levels of its groups below full.
+// The engine expands both into its (slot, factor) list, skipping factors
+// ≥ 1 — the same list the host used to send.
 
 /** One group dimmer: the fixtures it covers and its level (0..1). */
 export interface GroupLevel {
   fixtureIds: readonly (string | number)[];
   level: number;
+}
+
+/** Group membership the intensity map is built from (key = `groupLevels` key). */
+export interface IntensityGroup {
+  key: string;
+  fixtureIds: readonly (string | number)[];
+}
+
+/** The 0x18 payload and the group keys of every class (input of `encodeIntensityFactors`). */
+export interface IntensityMap {
+  /** `u32 classCount; u32 count; { u32 dmxIndex; u32 classIndex }` (unframed payload). */
+  payload: Uint8Array;
+  /**
+   * Group keys per class, in group iteration order; a key repeats when the
+   * group lists the fixture more than once (its level then multiplies that
+   * often, as before). `classes[0]` is always `[]` (no group).
+   */
+  classes: string[][];
 }
 
 /** Buffer indexes (0-based, global) that carry a fixture's intensity. */
@@ -27,36 +55,80 @@ export function intensitySlots(fixture: Fixture): number[] {
 }
 
 /**
- * (buffer index, factor) for every slot below full: factor = master × the
- * levels of all group dimmers that cover the fixture (overlapping groups
- * multiply, like group masters on a console).
+ * Builds the intensity map: every intensity slot of every fixture (fixture
+ * order, then slot order) with the class of its fixture. Fixtures are matched
+ * to group members by id (`Map` semantics, so `1` and `'1'` differ).
  */
-export function buildIntensityEntries(
-  fixtures: readonly Fixture[],
-  master: number,
-  groups: Iterable<GroupLevel>,
-): [number, number][] {
-  const perFixture = new Map<string | number, number>();
+export function buildIntensityMap(fixtures: readonly Fixture[], groups: Iterable<IntensityGroup>): IntensityMap {
+  // Group keys covering each fixture id, in group order.
+  const covering = new Map<string | number, string[]>();
   for (const g of groups) {
-    if (g.level >= 1) continue;
-    for (const id of g.fixtureIds) perFixture.set(id, (perFixture.get(id) ?? 1) * Math.max(0, g.level));
+    for (const id of g.fixtureIds) {
+      const keys = covering.get(id);
+      if (keys) keys.push(g.key);
+      else covering.set(id, [g.key]);
+    }
   }
-  const entries: [number, number][] = [];
+  // Class index per distinct key list (class 0 = covered by no group).
+  const classes: string[][] = [[]];
+  const classOf = new Map<string, number>();
+  const slots: number[] = [];
+  const slotClass: number[] = [];
   for (const fixture of fixtures) {
-    const factor = Math.max(0, master) * (perFixture.get(fixture.id) ?? 1);
-    if (factor >= 1) continue;
-    for (const slot of intensitySlots(fixture)) entries.push([slot, factor]);
+    const keys = covering.get(fixture.id);
+    let cls = 0;
+    if (keys) {
+      // Unambiguous signature of the key list.
+      const sig = JSON.stringify(keys);
+      const known = classOf.get(sig);
+      if (known !== undefined) cls = known;
+      else {
+        cls = classes.length;
+        classes.push(keys);
+        classOf.set(sig, cls);
+      }
+    }
+    for (const slot of intensitySlots(fixture)) {
+      slots.push(slot);
+      slotClass.push(cls);
+    }
   }
-  return entries;
+  const view = new DataView(new ArrayBuffer(8 + slots.length * 8));
+  view.setUint32(0, classes.length, true);
+  view.setUint32(4, slots.length, true);
+  for (let i = 0; i < slots.length; i++) {
+    view.setUint32(8 + i * 8, slots[i]!, true);
+    view.setUint32(12 + i * 8, slotClass[i]!, true);
+  }
+  return { payload: new Uint8Array(view.buffer), classes };
 }
 
-/** Encodes the 0x18 payload: `u32 count; { u32 dmxIndex; f32 factor }`. */
-export function encodeIntensity(entries: readonly [number, number][]): Uint8Array {
-  const view = new DataView(new ArrayBuffer(4 + entries.length * 8));
-  view.setUint32(0, entries.length, true);
-  entries.forEach(([index, factor], i) => {
-    view.setUint32(4 + i * 8, index, true);
-    view.setFloat32(8 + i * 8, factor, true);
+/**
+ * Encodes the 0x1D payload `u32 count; f32 factor × count`: per class
+ * `Math.max(0, master) × product`, where the product starts at 1 and takes
+ * `Math.max(0, level)` of every group in `groupLevels` iteration order whose
+ * level is below 1 and that covers the class (once per listing). Same double
+ * arithmetic, in the same order, as the former per-fixture factor.
+ */
+export function encodeIntensityFactors(
+  classes: readonly (readonly string[])[],
+  master: number,
+  groupLevels: ReadonlyMap<string, GroupLevel>,
+): Uint8Array {
+  const view = new DataView(new ArrayBuffer(4 + classes.length * 4));
+  view.setUint32(0, classes.length, true);
+  const m = Math.max(0, master);
+  classes.forEach((keys, c) => {
+    let product = 1;
+    if (keys.length > 0) {
+      for (const [key, g] of groupLevels) {
+        if (g.level >= 1) continue;
+        for (const k of keys) {
+          if (k === key) product *= Math.max(0, g.level);
+        }
+      }
+    }
+    view.setFloat32(4 + c * 4, m * product, true);
   });
   return new Uint8Array(view.buffer);
 }

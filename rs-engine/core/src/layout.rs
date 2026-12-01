@@ -115,13 +115,7 @@ impl LayoutIndex {
                 coarse_disjoint &= mark(&mut coarse_seen, f as usize);
             }
             // Same head at the same position as the previous coarse target?
-            let same = prev.is_some_and(|(_, p)| {
-                p.group_index == t.group_index
-                    && p.head_index == t.head_index
-                    && p.world_x.to_bits() == t.world_x.to_bits()
-                    && p.world_y.to_bits() == t.world_y.to_bits()
-                    && p.world_z.to_bits() == t.world_z.to_bits()
-            });
+            let same = prev.is_some_and(|(_, p)| same_cluster(p, t));
             if !same {
                 clusters.push(Cluster { first: i as u32, group: t.group_index as u32, head: t.head_index as u32 });
             }
@@ -130,6 +124,131 @@ impl LayoutIndex {
         }
         Self { dmx, range, fine, cluster_of, clusters, dmx_target, unique_dmx, coarse_disjoint }
     }
+
+    /// Re-derives `cluster_of` / `clusters` after positions changed (layout
+    /// delta); the other tables do not depend on positions. Same rule as
+    /// `build`.
+    pub fn rebuild_clusters(&mut self, targets: &[RenderTarget]) {
+        self.cluster_of.clear();
+        self.clusters.clear();
+        let mut prev: Option<&RenderTarget> = None;
+        for (i, t) in targets.iter().enumerate() {
+            if t.resolution == 0 {
+                self.cluster_of.push(NONE);
+                continue;
+            }
+            if !prev.is_some_and(|p| same_cluster(p, t)) {
+                self.clusters.push(Cluster { first: i as u32, group: t.group_index as u32, head: t.head_index as u32 });
+            }
+            self.cluster_of.push(self.clusters.len() as u32 - 1);
+            prev = Some(t);
+        }
+    }
+}
+
+/// True when coarse target `t` joins the cluster of the previous coarse
+/// target `p`: same (fixture, head) at a bit-identical position.
+fn same_cluster(p: &RenderTarget, t: &RenderTarget) -> bool {
+    p.group_index == t.group_index
+        && p.head_index == t.head_index
+        && p.world_x.to_bits() == t.world_x.to_bits()
+        && p.world_y.to_bits() == t.world_y.to_bits()
+        && p.world_z.to_bits() == t.world_z.to_bits()
+}
+
+// ── Layout delta (0x1C) ──────────────────────────
+//
+// `sync_layout` records every fixture's target range (targets are pushed
+// fixture by fixture, so a fixture's channels are contiguous). A layout
+// delta rewrites the positions of whole fixtures in place: the targets'
+// world x/y/z, the heads' x/y/z (a head sits at its first coarse target),
+// and the cluster split, which is checked inside each moved range only (a
+// cluster never spans two fixtures) and re-derived when it changed.
+
+/// Target range of one fixture (by group index) in the last layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixtureRange {
+    pub start: usize,
+    /// Channel count; `AMBIGUOUS` for a group listed more than once.
+    pub count: usize,
+}
+
+impl FixtureRange {
+    /// No fixture with this group index.
+    const UNKNOWN: Self = Self { start: usize::MAX, count: 0 };
+    /// The group index occurs several times: no single range (deltas reject it).
+    const AMBIGUOUS: Self = Self { start: usize::MAX, count: usize::MAX };
+
+    /// Records the range of fixture `group` (several entries → ambiguous).
+    pub fn record(ranges: &mut Vec<FixtureRange>, group: usize, start: usize, count: usize) {
+        if ranges.len() <= group {
+            ranges.resize(group + 1, Self::UNKNOWN);
+        }
+        let r = &mut ranges[group];
+        *r = if *r == Self::UNKNOWN { Self { start, count } } else { Self::AMBIGUOUS };
+    }
+
+    /// The start when the range is known and holds `count` channels.
+    fn start_for(self, count: usize) -> Option<usize> {
+        (self.start != usize::MAX && self.count == count).then_some(self.start)
+    }
+}
+
+/// A parsed layout delta: `(group, channel count)` per fixture and the new
+/// position of every listed channel, flat in record order.
+#[derive(Debug, Clone, Default)]
+pub struct LayoutDelta {
+    pub fixtures: Vec<(usize, usize)>,
+    pub xyz: Vec<[f32; 3]>,
+}
+
+impl LayoutDelta {
+    /// First target of every record, or `None` when a record names an
+    /// unknown / ambiguous fixture or another channel count.
+    pub fn resolve(&self, ranges: &[FixtureRange]) -> Option<Vec<usize>> {
+        self.fixtures.iter().map(|&(group, n)| ranges.get(group)?.start_for(n)).collect()
+    }
+}
+
+/// Writes the delta's positions (records resolved to `starts`) into the
+/// targets and their heads. Returns true when the cluster split of `layout`
+/// still holds for the new positions (else the caller rebuilds it).
+pub fn move_targets(targets: &mut [RenderTarget], heads: &mut [Head], layout: &LayoutIndex, starts: &[usize], delta: &LayoutDelta) -> bool {
+    let mut clusters_kept = true;
+    let mut at = 0;
+    for (&(group, n), &start) in delta.fixtures.iter().zip(starts) {
+        for (t, p) in targets[start..start + n].iter_mut().zip(&delta.xyz[at..at + n]) {
+            (t.world_x, t.world_y, t.world_z) = (p[0], p[1], p[2]);
+        }
+        at += n;
+        // Heads of the fixture: a contiguous run of `heads` ((fixture, head) order).
+        let lo = heads.partition_point(|h| h.group < group);
+        let hi = lo + heads[lo..].partition_point(|h| h.group <= group);
+        let fixture_heads = &mut heads[lo..hi];
+        let mut placed = vec![false; fixture_heads.len()];
+        let mut prev: Option<usize> = None;
+        for i in start..start + n {
+            let t = &targets[i];
+            if t.resolution == 0 {
+                continue;
+            }
+            // A head takes the position of its first coarse target.
+            if let Ok(k) = fixture_heads.binary_search_by_key(&t.head_index, |h| h.head) {
+                if !placed[k] {
+                    placed[k] = true;
+                    let h = &mut fixture_heads[k];
+                    (h.x, h.y, h.z) = (t.world_x, t.world_y, t.world_z);
+                }
+            }
+            // The cluster split inside the fixture must be unchanged.
+            if let Some(p) = prev {
+                let was_same = layout.cluster_of[p] == layout.cluster_of[i];
+                clusters_kept &= same_cluster(&targets[p], t) == was_same;
+            }
+            prev = Some(i);
+        }
+    }
+    clusters_kept
 }
 
 // ── Heads ────────────────────────────────────────
