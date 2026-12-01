@@ -15,7 +15,9 @@
 //! deltas — plus the latest modifiers packet with its table, tempo, speed.
 //! After a panic the runner rebuilds the engine from it ([`EngineCore::rebuild`]).
 
-use rs_engine_core::engine::EffectEngine;
+use std::any::Any;
+
+use rs_engine_core::engine::{par, EffectEngine, PreparedLayout};
 use rs_engine_core::runtime_wasmtime::WasmtimeRuntime;
 
 use super::command::{delta_base, EngineCommand, MODIFIERS_PACKET_TYPE};
@@ -23,6 +25,18 @@ use super::events::{EngineEvent, FailureKind};
 
 /// Base tempo of a new engine (the worker's initial `bpm`).
 pub const DEFAULT_BPM: f64 = 120.0;
+
+/// Layout packets of at least this size (~32k channels) are built off the
+/// engine thread as a layout job (`EngineCore::stage`); smaller ones apply
+/// directly.
+pub const LAYOUT_JOB_MIN_BYTES: usize = 1 << 20;
+
+/// Layout packet type (`TYPE_LAYOUT_BIN`).
+const LAYOUT_PACKET_TYPE: u8 = 0x14;
+
+/// Work a command hands to another thread; its result goes back to the
+/// renderer's `finish` on the engine thread.
+pub type BackgroundJob = Box<dyn FnOnce() -> Box<dyn Any + Send> + Send>;
 
 /// Tempo layers of a rendered frame (`FrameClock` in `engine-host.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -167,6 +181,34 @@ impl EngineCore {
             | EngineCommand::Unsubscribe
             | EngineCommand::PreviewAck(_)
             | EngineCommand::Shutdown => {}
+        }
+    }
+
+    /// Starts `cmd` as a background job when it is a large layout packet
+    /// (the packet is cached for replay now; frames keep rendering the
+    /// complete old layout until `finish` installs the new one); every
+    /// other command comes back unchanged. The job runs on the engine's
+    /// background pool and also builds the first frame's caches.
+    pub fn stage(&mut self, cmd: EngineCommand) -> Result<BackgroundJob, EngineCommand> {
+        match cmd {
+            EngineCommand::Dispatch { packet_type: LAYOUT_PACKET_TYPE, data } if data.len() >= LAYOUT_JOB_MIN_BYTES => {
+                self.remember(LAYOUT_PACKET_TYPE, &data);
+                let job = self.engine.layout_job(data, true);
+                Ok(Box::new(move || Box::new(par::background(|| job.build())) as Box<dyn Any + Send>))
+            }
+            other => Err(other),
+        }
+    }
+
+    /// Installs the result of a job from `stage` (a packet that did not
+    /// parse is reported like a rejected dispatch).
+    pub fn finish(&mut self, result: Box<dyn Any + Send>, events: &mut Vec<EngineEvent>) {
+        match result.downcast::<Option<PreparedLayout>>().map(|r| *r) {
+            Ok(Some(prepared)) => {
+                self.engine.install_layout(prepared);
+            }
+            Ok(None) => events.push(EngineEvent::failed(FailureKind::Dispatch, format!("Engine rejected packet 0x{LAYOUT_PACKET_TYPE:x} (format mismatch?)."), false)),
+            Err(_) => events.push(EngineEvent::failed(FailureKind::Dispatch, "Engine got an unknown background result.", false)),
         }
     }
 

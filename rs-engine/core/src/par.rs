@@ -83,6 +83,88 @@ where
     f(0, out);
 }
 
+// ── Pools ────────────────────────────────────────
+//
+// Render loops run on rayon's global pool. A host may size it and set up its
+// threads once, before the first render (`configure`); otherwise rayon's
+// default applies (one thread per core). Expensive one-off work that must
+// not compete with frames — a layout job (`EffectEngine::layout_job`) — runs
+// on a separate background pool (`background`), created on first use.
+
+/// Which pool a thread belongs to (for the host's thread setup).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolRole {
+    /// Render loops of the frame (global pool).
+    Render,
+    /// One-off builds off the frame path (`background`).
+    Background,
+}
+
+/// Thread setup hook: runs on every pool thread when it starts.
+pub type ThreadSetup = std::sync::Arc<dyn Fn(PoolRole) + Send + Sync>;
+
+/// Pool sizes and thread setup (`configure`).
+#[derive(Clone)]
+pub struct PoolConfig {
+    /// Render worker threads (0 = rayon's default).
+    pub render_threads: usize,
+    /// Background threads (0 = default: half the cores, at least 1).
+    pub background_threads: usize,
+    /// Called on each new pool thread (e.g. scheduling class).
+    pub setup: Option<ThreadSetup>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static BACKGROUND: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
+static BACKGROUND_CONFIG: std::sync::Mutex<Option<PoolConfig>> = std::sync::Mutex::new(None);
+
+/// Sizes the render pool and remembers the background settings. Takes effect
+/// only before the global pool is first used (rayon builds it once): `Err`
+/// when it already exists. No-op on wasm32.
+pub fn configure(config: PoolConfig) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        *BACKGROUND_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(config.clone());
+        let mut builder = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("pm-render-{i}"));
+        if config.render_threads > 0 {
+            builder = builder.num_threads(config.render_threads);
+        }
+        if let Some(setup) = config.setup {
+            builder = builder.start_handler(move |_| setup(PoolRole::Render));
+        }
+        builder.build_global().map_err(|e| e.to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = config;
+        Ok(())
+    }
+}
+
+/// Runs `f` on the background pool (its chunked loops use that pool's
+/// threads, never the render pool's); inline on wasm32.
+pub fn background<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pool = BACKGROUND.get_or_init(|| {
+            let config = BACKGROUND_CONFIG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+            let threads = config.as_ref().map(|c| c.background_threads).filter(|&n| n > 0).unwrap_or((cores / 2).max(1));
+            let mut builder = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("pm-build-{i}"));
+            if let Some(setup) = config.and_then(|c| c.setup) {
+                builder = builder.start_handler(move |_| setup(PoolRole::Background));
+            }
+            builder.build().expect("background thread pool")
+        });
+        pool.install(f)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        f()
+    }
+}
+
 // ── Scattered writes ─────────────────────────────
 
 /// Shared view of a mutable slice for chunks that write disjoint index

@@ -18,7 +18,8 @@
 //! crash does not loop at 60 Hz. Sinks keep their last frame (the bridge
 //! refreshes it every second).
 
-use std::collections::HashSet;
+use std::any::Any;
+use std::collections::{HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -30,7 +31,7 @@ use rs_engine_core::runtime_wasmtime::WasmtimeRuntime;
 use super::activity::{raise_thread_priority, OutputActivity};
 use super::clock::{SystemClock, WallClock};
 use super::command::EngineCommand;
-use super::core::{EngineCore, Frame};
+use super::core::{BackgroundJob, EngineCore, Frame};
 use super::events::{EngineEvent, FailureKind};
 use super::preview::{encode_preview, PreviewGate};
 use super::sinks::{ArtNetLink, Emit, SerialResolver, SinkEnv, SinkSet};
@@ -52,6 +53,15 @@ pub trait Renderer {
     fn tick(&mut self, now_ms: f64) -> Frame<'_>;
     /// Replaces broken state after a panic (replays the cached packets).
     fn rebuild(&mut self, now_ms: f64);
+    /// Hands an expensive command to another thread (`Ok`), or returns it
+    /// to be applied directly (`Err`, the default).
+    fn stage(&mut self, cmd: EngineCommand) -> Result<BackgroundJob, EngineCommand> {
+        Err(cmd)
+    }
+    /// Applies the result of a job from `stage`.
+    fn finish(&mut self, result: Box<dyn Any + Send>, now_ms: f64, events: &mut Vec<EngineEvent>) {
+        let _ = (result, now_ms, events);
+    }
 }
 
 impl Renderer for EngineCore {
@@ -63,6 +73,12 @@ impl Renderer for EngineCore {
     }
     fn rebuild(&mut self, now_ms: f64) {
         EngineCore::rebuild(self, now_ms)
+    }
+    fn stage(&mut self, cmd: EngineCommand) -> Result<BackgroundJob, EngineCommand> {
+        EngineCore::stage(self, cmd)
+    }
+    fn finish(&mut self, result: Box<dyn Any + Send>, _now_ms: f64, events: &mut Vec<EngineEvent>) {
+        EngineCore::finish(self, result, events)
     }
 }
 
@@ -216,6 +232,11 @@ struct EngineThread<R: Renderer> {
     events: Vec<EngineEvent>,
     /// Last received command, not applied yet (coalescing, see `drain`).
     held: Option<EngineCommand>,
+    /// Result of the running background job (a large layout, `Renderer::stage`).
+    job: Option<Receiver<std::thread::Result<Box<dyn Any + Send>>>>,
+    /// Engine commands that arrived while the job runs, applied in order
+    /// after its result (host commands never wait).
+    waiting: VecDeque<EngineCommand>,
 }
 
 /// Text of a panic payload.
@@ -231,7 +252,23 @@ impl<R: Renderer> EngineThread<R> {
         });
         let sinks = SinkSet::new(SinkEnv { artnet: config.artnet.clone(), serial: config.serial.clone(), emit });
         let gate = config.preview_gate.clone();
-        Self { renderer, config, outbox, sinks, gate, activity: OutputActivity::default(), timing, subscribed: false, halted: false, consecutive_panics: 0, reported: HashSet::new(), events: Vec::new(), held: None }
+        Self {
+            renderer,
+            config,
+            outbox,
+            sinks,
+            gate,
+            activity: OutputActivity::default(),
+            timing,
+            subscribed: false,
+            halted: false,
+            consecutive_panics: 0,
+            reported: HashSet::new(),
+            events: Vec::new(),
+            held: None,
+            job: None,
+            waiting: VecDeque::new(),
+        }
     }
 
     /// The frame loop; returns on `Shutdown` or when every sender is gone.
@@ -243,6 +280,7 @@ impl<R: Renderer> EngineThread<R> {
                 t.0.record(woke);
                 t.1 = timer.overruns();
             }
+            self.poll_job();
             if !self.drain(&rx, woke + DRAIN_BUDGET) {
                 break;
             }
@@ -311,12 +349,71 @@ impl<R: Renderer> EngineThread<R> {
                 // New state: a halted engine gets another chance.
                 self.halted = false;
                 self.consecutive_panics = 0;
+                if self.job.is_some() {
+                    // Applied after the job, in order (a command superseding
+                    // the last waiting one replaces it, as in `drain`).
+                    if self.waiting.back().is_some_and(|last| last.superseded_by(&cmd)) {
+                        self.waiting.pop_back();
+                    }
+                    self.waiting.push_back(cmd);
+                    return;
+                }
+                self.apply_engine(cmd, now_ms);
+            }
+        }
+    }
+
+    /// Applies an engine command, or starts it as a background job.
+    fn apply_engine(&mut self, cmd: EngineCommand, now_ms: f64) {
+        let Self { renderer, events, .. } = self;
+        let applied = catch_unwind(AssertUnwindSafe(|| match renderer.stage(cmd) {
+            Ok(job) => Some(job),
+            Err(cmd) => {
+                renderer.apply(cmd, now_ms, events);
+                None
+            }
+        }));
+        match applied {
+            Ok(Some(job)) => {
+                let (tx, rx) = mpsc::channel();
+                let spawned = std::thread::Builder::new().name("pm-layout-job".into()).spawn(move || {
+                    let _ = tx.send(catch_unwind(AssertUnwindSafe(job)));
+                });
+                match spawned {
+                    Ok(_) => self.job = Some(rx),
+                    // No thread: the replay cache has the packet, a rebuild applies it.
+                    Err(e) => self.on_panic(FailureKind::Dispatch, &format!("cannot start a layout job: {e}"), now_ms),
+                }
+            }
+            Ok(None) => {}
+            Err(p) => self.on_panic(FailureKind::Dispatch, &panic_message(p.as_ref()), now_ms),
+        }
+    }
+
+    /// Installs a finished background job, then applies the commands that
+    /// waited for it (until one starts the next job).
+    fn poll_job(&mut self) {
+        let Some(rx) = &self.job else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(Box::new("the layout job thread ended without a result") as Box<dyn Any + Send>),
+        };
+        self.job = None;
+        let now_ms = self.config.clock.now_ms();
+        match result {
+            Ok(value) => {
                 let Self { renderer, events, .. } = self;
-                let applied = catch_unwind(AssertUnwindSafe(|| renderer.apply(cmd, now_ms, events)));
-                if let Err(p) = applied {
+                if let Err(p) = catch_unwind(AssertUnwindSafe(|| renderer.finish(value, now_ms, events))) {
                     self.on_panic(FailureKind::Dispatch, &panic_message(p.as_ref()), now_ms);
                 }
             }
+            // The replay cache already holds the packet: the rebuild applies it.
+            Err(p) => self.on_panic(FailureKind::Dispatch, &panic_message(p.as_ref()), now_ms),
+        }
+        while self.job.is_none() {
+            let Some(cmd) = self.waiting.pop_front() else { break };
+            self.apply_engine(cmd, now_ms);
         }
     }
 
