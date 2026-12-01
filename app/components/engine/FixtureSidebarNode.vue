@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick } from 'vue';
+import { computed } from 'vue';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { Fixture } from '~/utils/engine/core/fixture';
-import { ChevronRight, ChevronDown, Spotlight, Folder } from 'lucide-vue-next';
+import { ChevronRight, ChevronDown, Spotlight } from 'lucide-vue-next';
 import { useHistory } from '~/components/engine/composables/use-history';
-import { useShortcuts } from '~/components/engine/composables/use-shortcuts';
 import { shortcutLabel } from '~/composables/use-shortcut-bindings';
 import { RenameNodeCommand } from '~/components/engine/commands/rename-command';
 import {
@@ -24,8 +23,15 @@ import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { useEngineStore } from '~/stores/engine-store';
 import { useSceneDragStore } from '~/stores/scene-drag-store';
 import FixtureSidebarLinkRow from './FixtureSidebarLinkRow.vue';
-import { useSidebarReveal } from './composables/use-sidebar-reveal';
+import { spacerStyle } from './fixture-sidebar-layout';
+import { useListWindow, useSceneTree } from './fixture-sidebar-tree';
 
+/**
+ * One row of the fixture sidebar's scene tree (fixture or group). Only rows
+ * in/near the viewport are mounted (see `fixture-sidebar-tree.ts`); state
+ * that must survive scrolling (expansion, rename, flash) and the tree-wide
+ * listeners (F2, canvas-hover scroll, "Show original") live in the tree.
+ */
 const props = defineProps<{
   node: SceneNode;
   selectedIds: Set<string | number>;
@@ -41,6 +47,7 @@ const emit = defineEmits<{
 }>();
 
 const history = useHistory();
+const tree = useSceneTree();
 
 const isGroup = computed(() => props.node instanceof FixtureGroup);
 const isSelected = computed(() => props.selectedIds.has(props.node.id));
@@ -53,6 +60,7 @@ const scopeSnapshot = useScopeSnapshot({ fixture: fixtureScope });
 
 // Canvas hover: the row of the fixture under the 2D-canvas pointer gets its own
 // highlight, so a single member stays identifiable while its group is selected.
+// (Scrolling it into view is done tree-wide, see useHoverScroll.)
 const canvasHover = useCanvasHoverStore();
 // Selected rows normally skip it (already highlighted) — except for the swap
 // partner during a swap drag, whose fixtures are usually all selected.
@@ -61,57 +69,29 @@ const isCanvasHovered = computed(() =>
   && (!isSelected.value || canvasHover.isSwapTarget)
   && canvasHover.hoveredFixtureId === String(props.node.id),
 );
-const rowEl = ref<{ $el?: HTMLElement } | null>(null);
 
-// Keep the hovered row visible in long lists ('nearest' = no scroll when already in view).
-watch(isCanvasHovered, (hovered) => {
-  if (hovered) rowEl.value?.$el?.scrollIntoView?.({ block: 'nearest' });
+/** Expansion lives on the group (`FixtureGroup.expanded`), tracked by the tree. */
+const isExpanded = computed({
+  get: () => (isGroup.value ? tree.isExpanded(props.node as FixtureGroup) : false),
+  set: (open: boolean) => {
+    if (isGroup.value) tree.setExpanded(props.node as FixtureGroup, open);
+  },
 });
 
-const isExpanded = ref(isGroup.value ? (props.node as FixtureGroup).expanded : false);
+/** Mounted children + link rows of an expanded group (windowed). */
+const childEntries = useListWindow(tree, () => props.node as FixtureGroup, () => isGroup.value && isExpanded.value);
 
-watch(
-  () => props.node,
-  (newNode) => {
-    if (newNode instanceof FixtureGroup) {
-      isExpanded.value = newNode.expanded;
-    }
-  }
-);
+/** Flashing after "Show original" (see useRevealOriginal). */
+const isFlashing = computed(() => tree.flashing.value.has(props.node));
 
-watch(isExpanded, (newVal) => {
-  if (isGroup.value) {
-    (props.node as FixtureGroup).expanded = newVal;
-  }
+// ── Inline rename (state in the tree, so it survives scrolling) ────────────
+const editState = computed(() => tree.editing.value.get(props.node));
+const isEditing = computed(() => editState.value !== undefined);
+/** Draft name bound to the input. */
+const editName = computed({
+  get: () => editState.value?.name ?? '',
+  set: (name: string) => { if (editState.value) editState.value.name = name; },
 });
-
-// ── Reveal the original (link rows' link icon) ────────────────────────────
-// Groups on the revealed fixture's primary chain open up; the fixture's own
-// row scrolls into view and flashes briefly.
-const { revealTarget } = useSidebarReveal();
-const isFlashing = ref(false);
-let flashTimer: ReturnType<typeof setTimeout> | undefined;
-
-watch(revealTarget, async (target) => {
-  if (!target) return;
-  if (isGroup.value) {
-    for (let n = target.fixture.parent; n; n = n.parent) {
-      if (n === props.node) { isExpanded.value = true; break; }
-    }
-    return;
-  }
-  if (target.fixture !== props.node) return;
-  // Wait for the parent groups to expand before scrolling.
-  await nextTick();
-  rowEl.value?.$el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-  isFlashing.value = true;
-  clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => { isFlashing.value = false; }, 900);
-});
-
-const isEditing = ref(false);
-const editName = ref('');
-const inputEl = ref<HTMLInputElement | null>(null);
 
 function handleSelect(e: MouseEvent) {
   // Shift → range-select between the anchor and this node; Ctrl/Cmd → toggle
@@ -119,18 +99,9 @@ function handleSelect(e: MouseEvent) {
   emit('select', props.node.id, { range: e.shiftKey, toggle: isAdditiveModifier(e) });
 }
 
-// Tracks when editing started so we can ignore menu-close blur events
-let editStartTime = 0;
-
+/** Starts the inline rename (the tree focuses the input after a short delay). */
 function startEditing() {
-  editName.value = props.node.name;
-  isEditing.value = true;
-  editStartTime = Date.now();
-  // Delay focus so the context menu has fully closed before we steal focus
-  setTimeout(() => {
-    inputEl.value?.focus();
-    inputEl.value?.select();
-  }, 50);
+  tree.startEditing(props.node);
 }
 
 function saveRename() {
@@ -139,17 +110,28 @@ function saveRename() {
   if (newName && newName !== props.node.name) {
     history.execute(new RenameNodeCommand(props.node, newName));
   }
-  isEditing.value = false;
+  tree.stopEditing(props.node);
 }
 
 // Guard: ignore blur events that fire within 300ms of startEditing (context menu close side-effect)
 function onInputBlur() {
-  if (Date.now() - editStartTime < 300) return;
+  if (Date.now() - (editState.value?.start ?? 0) < 300) return;
   saveRename();
 }
 
 function cancelEditing() {
-  isEditing.value = false;
+  tree.stopEditing(props.node);
+}
+
+// Keyboard focus keeps the row mounted while it is scrolled out.
+function onFocusIn() {
+  tree.focused.value = props.node;
+}
+
+function onFocusOut(e: FocusEvent) {
+  const row = e.currentTarget as HTMLElement | null;
+  if (row && e.relatedTarget instanceof Node && row.contains(e.relatedTarget)) return;
+  if (tree.focused.value === props.node) tree.focused.value = null;
 }
 
 const { openMenu } = useGlobalContextMenu();
@@ -224,12 +206,14 @@ function onContextMenu(e: MouseEvent) {
 // The target group is highlighted here (row + children) and in the 2D canvas
 // (FixtureEditor); rows additionally show before/after lines.
 const dnd = useSceneDragStore();
-const isDragged = computed(() => dnd.isDragged(props.node));
+const isDragged = computed(() => tree.draggedSet.value.has(props.node));
 const dropPosition = computed(() => dnd.dropPositionFor(props.node));
 const isDropGroup = computed(() => dnd.dropGroup === props.node);
 
 function onDragStart(e: DragEvent) {
   if (isEditing.value) return;
+  // Keep this row mounted while dragging: its dragend must still fire.
+  tree.dragSource.value = props.node;
   dnd.onDragStart(e, props.node);
 }
 
@@ -245,18 +229,12 @@ function onDrop(e: DragEvent) {
 
 /** Row classes: dimmed while dragged. */
 const dndClass = computed(() => ['relative', isDragged.value && 'opacity-50']);
-
-// F2 triggers rename only when this node is the single selection
-useShortcuts([
-  { id: 'design.renameFixture', handler: () => { if (isSelected.value) startEditing(); } },
-]);
 </script>
 
 <template>
   <!-- ─── Fixture (leaf) node ─────────────────────────────────────────────── -->
   <PmListItem v-if="!isGroup" id="fixture" :as="SidebarMenuItem" :manual="['badges', 'actions']" v-slot="{ Badges, Actions }">
     <SidebarMenuButton
-      ref="rowEl"
       :is-active="isSelected"
       :class="[dndClass, isCanvasHovered && (isSelected ? 'bg-muted-foreground/30!' : 'bg-muted-foreground/15'), isFlashing && 'ring-2 ring-primary transition-shadow']"
       :draggable="!isEditing"
@@ -267,14 +245,16 @@ useShortcuts([
       @dragover="onDragOver"
       @drop="onDrop"
       @dragend="dnd.onDragEnd()"
+      @focusin="onFocusIn"
+      @focusout="onFocusOut"
     >
       <span v-if="dropPosition === 'before'" class="pointer-events-none absolute inset-x-1 top-0 h-0.5 rounded bg-primary" />
       <span v-else-if="dropPosition === 'after'" class="pointer-events-none absolute inset-x-1 bottom-0 h-0.5 rounded bg-primary" />
       <Spotlight class="w-4 h-4 mr-2" @dblclick.stop="emit('zoomTo', node)" />
       <input
         v-if="isEditing"
-        ref="inputEl"
         v-model="editName"
+        data-scene-rename
         class="bg-background border border-primary rounded px-1 w-full text-sm outline-none"
         @keydown.enter="saveRename"
         @keydown.esc="cancelEditing"
@@ -306,6 +286,8 @@ useShortcuts([
         @dragover="onDragOver"
         @drop="onDrop"
         @dragend="dnd.onDragEnd()"
+        @focusin="onFocusIn"
+        @focusout="onFocusOut"
       >
         <span v-if="dropPosition === 'before'" class="pointer-events-none absolute inset-x-1 top-0 h-0.5 rounded bg-primary" />
         <span v-else-if="dropPosition === 'after'" class="pointer-events-none absolute inset-x-1 bottom-0 h-0.5 rounded bg-primary" />
@@ -317,8 +299,8 @@ useShortcuts([
         </CollapsibleTrigger>
         <input
           v-if="isEditing"
-          ref="inputEl"
           v-model="editName"
+          data-scene-rename
           class="bg-background border border-primary rounded px-1 w-full text-sm outline-none"
           @keydown.enter="saveRename"
           @keydown.esc="cancelEditing"
@@ -331,28 +313,29 @@ useShortcuts([
 
       <CollapsibleContent>
         <SidebarMenuSub class="ml-4 border-l border-border pl-2">
-          <!-- Recursive render -->
-          <FixtureSidebarNode
-            v-for="child in (node as FixtureGroup).children"
-            :key="child.id"
-            :node="child"
-            :selected-ids="selectedIds"
-            @select="(id, mods) => emit('select', id, mods)"
-            @group="emit('group')"
-            @ungroup="g => emit('ungroup', g)"
-            @zoom-to="(n: SceneNode) => emit('zoomTo', n)"
-            @edit-type="(n: SceneNode) => emit('editType', n)"
-            @delete="(n: SceneNode) => emit('delete', n)"
-          />
-          <!-- Linked members (primary group elsewhere), after the real children -->
-          <FixtureSidebarLinkRow
-            v-for="linked in (node as FixtureGroup).links"
-            :key="`link:${linked.id}`"
-            :fixture="linked"
-            :group="node as FixtureGroup"
-            :selected-ids="selectedIds"
-            @select="(id, mods) => emit('select', id, mods)"
-          />
+          <!-- Recursive render, windowed: rows in/near the viewport + spacers -->
+          <template v-for="entry in childEntries" :key="entry.key">
+            <li v-if="entry.kind === 'spacer'" aria-hidden="true" :style="spacerStyle(entry.units)" />
+            <FixtureSidebarNode
+              v-else-if="entry.kind === 'node'"
+              :node="entry.node"
+              :selected-ids="selectedIds"
+              @select="(id, mods) => emit('select', id, mods)"
+              @group="emit('group')"
+              @ungroup="g => emit('ungroup', g)"
+              @zoom-to="(n: SceneNode) => emit('zoomTo', n)"
+              @edit-type="(n: SceneNode) => emit('editType', n)"
+              @delete="(n: SceneNode) => emit('delete', n)"
+            />
+            <!-- Linked members (primary group elsewhere), after the real children -->
+            <FixtureSidebarLinkRow
+              v-else
+              :fixture="entry.fixture"
+              :group="node as FixtureGroup"
+              :selected-ids="selectedIds"
+              @select="(id, mods) => emit('select', id, mods)"
+            />
+          </template>
         </SidebarMenuSub>
       </CollapsibleContent>
     </PmListItem>
