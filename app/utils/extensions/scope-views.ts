@@ -172,10 +172,79 @@ export function stableFixtureSummaries(fixtures: readonly Fixture[], previous: r
   return fixtureSummaries(fixtures);
 }
 
+/**
+ * True when `view` is exactly what `channelView(fixture, index)` would
+ * return now (field by field, without building it).
+ */
+function channelViewMatches(view: ChannelView, fixture: Fixture, index: number): boolean {
+  const ch = fixture.channels[index]!;
+  const cfg = ch.chaserConfig;
+  const value = cfg?.stepValues?.[cfg.activeEditStep] ?? cfg?.stepValues?.[0] ?? ch.defaultValue;
+  if (view.fixtureId !== fixture.id || view.index !== index || view.type !== ch.type || view.role !== ch.role
+    || view.name !== ch.oflChannelName || !Object.is(view.addressOffset, ch.addressOffset)
+    || !Object.is(view.dmxAddress, fixture.startAddress + ch.addressOffset) || !Object.is(view.resolution, ch.resolution ?? 1)
+    || view.isFine !== (ch.isFine ?? false) || !Object.is(view.rangeMin, ch.rangeMin ?? 0) || !Object.is(view.rangeMax, ch.rangeMax ?? 255)
+    || !Object.is(view.defaultValue, ch.defaultValue) || view.colorValue !== ch.colorValue || view.beamId !== ch.beamId
+    || !Object.is(view.value, value)) return false;
+  const fine = ch.fineAddressOffsets ?? [];
+  if (view.fineAddressOffsets.length !== fine.length || view.fineAddressOffsets.some((v, i) => !Object.is(v, fine[i]))) return false;
+  const caps = ch.oflCapabilities;
+  if (!caps || !view.capabilities) return !caps && !view.capabilities;
+  if (caps.length !== view.capabilities.length) return false;
+  for (let i = 0; i < caps.length; i++) {
+    const cap = caps[i]!;
+    const v = view.capabilities[i]!;
+    const range = cap.dmxRange ?? [0, 255];
+    if (v.dmxRange.length !== range.length || v.dmxRange.some((x, k) => !Object.is(x, range[k]))
+      || v.type !== String(cap.type) || v.comment !== cap.comment) return false;
+  }
+  return true;
+}
+
+/** Channel and beam views of a fixture's last projection (reused while equal). */
+interface FixturePartsCache {
+  channels: ChannelView[];
+  beams: BeamView[];
+}
+
+/**
+ * Last channel / beam views per fixture. A fixture view is re-projected on
+ * every model tick (a drag moves the fixture every frame), but its channels
+ * rarely change: equal views are reused, so a strip of 500 channels costs
+ * a comparison instead of 500 new (and, in dev, deep-frozen) objects.
+ */
+const partsCache = new WeakMap<Fixture, FixturePartsCache>();
+
+/** Channel views of a fixture, the cached array when every view is unchanged. */
+function fixtureChannelViews(fixture: Fixture, cached: FixturePartsCache | undefined): ChannelView[] {
+  if (cached && cached.channels.length === fixture.channels.length) {
+    // The views' `value` depends on the channel value signal (plain chaser configs).
+    trackChannelValues();
+    let same = true;
+    for (let i = 0; i < fixture.channels.length && same; i++) same = channelViewMatches(cached.channels[i]!, fixture, i);
+    if (same) return cached.channels;
+  }
+  return fixture.channels.map((_, i) => channelView(fixture, i));
+}
+
+/** Beam views of a fixture, the cached array when every view is unchanged. */
+function fixtureBeamViews(fixture: Fixture, cached: FixturePartsCache | undefined): BeamView[] {
+  const beams = fixture.beams;
+  if (cached && cached.beams.length === beams.length
+    && cached.beams.every((v, i) => v.id === beams[i]!.id && Object.is(v.x, beams[i]!.localX) && Object.is(v.y, beams[i]!.localY) && Object.is(v.z, beams[i]!.localZ))) {
+    return cached.beams;
+  }
+  return beams.map(b => ({ id: b.id, x: b.localX, y: b.localY, z: b.localZ }));
+}
+
 /** Projects one fixture (channels, beams, kind/extension data). */
 export function fixtureView(fixture: Fixture): FixtureView {
   void modelTick.value; // re-project on non-reactive model changes
-  const beams: BeamView[] = fixture.beams.map(b => ({ id: b.id, x: b.localX, y: b.localY, z: b.localZ }));
+  const raw = toRaw(fixture);
+  const cached = partsCache.get(raw);
+  const channels = fixtureChannelViews(fixture, cached);
+  const beams = fixtureBeamViews(fixture, cached);
+  partsCache.set(raw, { channels, beams });
   return {
     id: fixture.id,
     name: fixture.name,
@@ -191,7 +260,7 @@ export function fixtureView(fixture: Fixture): FixtureView {
     fixtureType: fixture.fixtureType,
     oflKey: fixture.oflKey,
     source: fixture.source ? { key: fixture.source.key, modeIndex: fixture.source.modeIndex } : undefined,
-    channels: fixture.channels.map((_, i) => channelView(fixture, i)),
+    channels,
     beams,
     kind: fixture.kind ? { id: fixture.kind.id, version: fixture.kind.version, config: jsonClone(fixture.kind.config) as Json } : undefined,
     extensionData: fixture.extensionData ? jsonClone(fixture.extensionData) as Record<string, Record<string, Json>> : undefined,
