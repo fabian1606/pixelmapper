@@ -26,6 +26,17 @@ pub const EFFECTS_PACKET_TYPE: u8 = 0x17;
 /// Modifiers packet type (`TYPE_MODIFIERS_BIN`).
 pub const MODIFIERS_PACKET_TYPE: u8 = 0x16;
 
+/// The full packet type a delta packet changes part of (ABI 12): channels
+/// delta 0x1B → 0x15, layout delta 0x1C → 0x14; `None` for full packets.
+/// Deltas are never coalesced and are logged for replay (`core.rs`).
+pub fn delta_base(packet_type: u8) -> Option<u8> {
+    match packet_type {
+        0x1B => Some(0x15),
+        0x1C => Some(0x14),
+        _ => None,
+    }
+}
+
 /// One message to the engine thread (the worker's `onmessage` cases plus host commands).
 pub enum EngineCommand {
     /// Binary packet payload (`dispatch`).
@@ -65,7 +76,8 @@ pub enum EngineCommand {
 /// Commands that fully replace earlier state of the same kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoalesceKey {
-    /// A packet of this type (every packet is a full snapshot of its state).
+    /// A full packet of this type (a full snapshot of its state; deltas
+    /// have no key).
     Packet(u8),
     /// The modifiers packet with its table.
     Modifiers,
@@ -84,6 +96,8 @@ impl EngineCommand {
     /// this one redundant (the engine thread then skips it); `None` = always applied.
     pub fn coalesce_key(&self) -> Option<CoalesceKey> {
         match self {
+            // A delta changes only part of the state: never skipped.
+            Self::Dispatch { packet_type, .. } if delta_base(*packet_type).is_some() => None,
             Self::Dispatch { packet_type, .. } => Some(CoalesceKey::Packet(*packet_type)),
             Self::SyncModifiers { .. } => Some(CoalesceKey::Modifiers),
             Self::SetBpm(_) => Some(CoalesceKey::Bpm),
@@ -223,6 +237,9 @@ mod tests {
         let d = |t: u8| EngineCommand::Dispatch { packet_type: t, data: vec![] };
         assert!(d(0x14).superseded_by(&d(0x14)));
         assert!(!d(0x14).superseded_by(&d(0x15)));
+        assert!(!d(0x1B).superseded_by(&d(0x1B)), "channel deltas are never skipped");
+        assert!(!d(0x1C).superseded_by(&d(0x1C)), "layout deltas are never skipped");
+        assert!(d(0x1D).superseded_by(&d(0x1D)), "intensity factors are full replacements");
         assert!(EngineCommand::SetBpm(1.0).superseded_by(&EngineCommand::SetBpm(2.0)));
         assert!(!EngineCommand::AlignBeat(1.0).superseded_by(&EngineCommand::AlignBeat(2.0)), "taps are events, not state");
         assert!(!EngineCommand::LoadPlugin { hash: "a".into(), wasm: vec![] }.superseded_by(&EngineCommand::LoadPlugin { hash: "b".into(), wasm: vec![] }));

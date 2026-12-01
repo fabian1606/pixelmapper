@@ -9,14 +9,16 @@
 //! timer, so tests drive it with exact times.
 //!
 //! It also keeps the replay state the main thread keeps for a worker respawn
-//! (`EffectEngine.replay` in `engine.ts`): packets in first-dispatch order,
-//! the latest modifiers packet with its table, tempo, speed. After a panic
-//! the runner rebuilds the engine from it ([`EngineCore::rebuild`]).
+//! (`PacketReplay` in `packet-replay.ts`): full packets in first-dispatch
+//! order, then the delta packets (0x1B, 0x1C; ABI 12) in arrival order — a
+//! full packet of a delta's base type (0x15, 0x14) drops that base's logged
+//! deltas — plus the latest modifiers packet with its table, tempo, speed.
+//! After a panic the runner rebuilds the engine from it ([`EngineCore::rebuild`]).
 
 use rs_engine_core::engine::EffectEngine;
 use rs_engine_core::runtime_wasmtime::WasmtimeRuntime;
 
-use super::command::{EngineCommand, MODIFIERS_PACKET_TYPE};
+use super::command::{delta_base, EngineCommand, MODIFIERS_PACKET_TYPE};
 use super::events::{EngineEvent, FailureKind};
 
 /// Base tempo of a new engine (the worker's initial `bpm`).
@@ -68,8 +70,10 @@ pub struct EngineCore {
     last_ms: f64,
     signature_requests: Vec<u32>,
     signature_generation: u32,
-    /// Replay: packets by type in first-dispatch order (like a JS `Map`).
+    /// Replay: full packets by type in first-dispatch order (like a JS `Map`).
     packets: Vec<(u8, Vec<u8>)>,
+    /// Replay: delta packets since the last full packet of their base, in arrival order.
+    deltas: Vec<(u8, Vec<u8>)>,
     /// Replay: latest modifiers packet and its plugin table.
     modifiers: Option<(Vec<u8>, Vec<String>)>,
     /// Signature values of the last frame (buffer reused between frames).
@@ -93,6 +97,7 @@ impl EngineCore {
             signature_requests: Vec::new(),
             signature_generation: 0,
             packets: Vec::new(),
+            deltas: Vec::new(),
             modifiers: None,
             signature_values: Vec::new(),
             answered_generation: 0,
@@ -153,6 +158,7 @@ impl EngineCore {
             }
             EngineCommand::Reset => {
                 self.packets.clear();
+                self.deltas.clear();
                 self.modifiers = None;
                 self.fresh_engine(now_ms);
             }
@@ -202,12 +208,13 @@ impl EngineCore {
 
     /// Replaces a broken engine (after a panic) with a fresh one and replays
     /// the cached state, like the main thread after a worker respawn: tempo,
-    /// speed, packets in first-dispatch order, then the modifiers packet.
+    /// speed, full packets in first-dispatch order, the deltas in arrival
+    /// order, then the modifiers packet.
     /// Loaded plugin modules stay compiled in the shared runtime.
     pub fn rebuild(&mut self, now_ms: f64) {
         self.fresh_engine(now_ms);
         self.engine.request_speed(self.speed as f32, (now_ms - self.epoch_ms) as f32);
-        for (packet_type, data) in &self.packets {
+        for (packet_type, data) in self.packets.iter().chain(&self.deltas) {
             self.engine.dispatch_bin(*packet_type, data);
         }
         if let Some((packet, plugins)) = &self.modifiers {
@@ -223,11 +230,114 @@ impl EngineCore {
         self.last_ms = now_ms;
     }
 
-    /// Caches a packet for `rebuild` (replaces the same type in place).
+    /// Caches a packet for `rebuild`: a delta is appended to the log; a full
+    /// packet replaces the same type in place and drops the logged deltas
+    /// it supersedes.
     fn remember(&mut self, packet_type: u8, data: &[u8]) {
+        if delta_base(packet_type).is_some() {
+            self.deltas.push((packet_type, data.to_vec()));
+            return;
+        }
         match self.packets.iter_mut().find(|(t, _)| *t == packet_type) {
             Some((_, d)) => *d = data.to_vec(),
             None => self.packets.push((packet_type, data.to_vec())),
         }
+        self.deltas.retain(|(t, _)| delta_base(*t) != Some(packet_type));
+    }
+
+    /// Cached packets in replay order: (type, payload) (tests).
+    #[cfg(test)]
+    pub fn replay_packets(&self) -> Vec<(u8, Vec<u8>)> {
+        self.packets.iter().chain(&self.deltas).cloned().collect()
+    }
+}
+
+// ── Tests ────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Layout 0x14 payload: one fixture, three 8-bit RGB channels (DMX 0–2) at `x`.
+    fn layout(x: f32) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(12.0f32.to_le_bytes());
+        b.extend([1u32, 0, 0x1234, 3].iter().flat_map(|v| v.to_le_bytes()));
+        for dmx in 0u32..3 {
+            b.extend(dmx.to_le_bytes());
+            b.push(dmx as u8); // RED, GREEN, BLUE
+            for v in [x, 0.5, 0.0] {
+                b.extend(v.to_le_bytes());
+            }
+            b.push(1);
+            b.extend(u32::MAX.to_le_bytes());
+            b.extend(u32::MAX.to_le_bytes());
+            b.extend([0u8, 255]);
+            b.extend(0u32.to_le_bytes());
+        }
+        b
+    }
+
+    /// Channels 0x15 / 0x1B payload: static `value` on `dmx`.
+    fn channels(dmx: &[u32], value: f32) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(1u32.to_le_bytes());
+        b.extend((dmx.len() as u32).to_le_bytes());
+        b.extend(dmx.iter().flat_map(|d| d.to_le_bytes()));
+        // 1 step, active 0, not playing, two time speeds, the value, loop, no cycle, no lengths.
+        b.extend([1u8, 0, 0]);
+        for _ in 0..2 {
+            b.push(0);
+            b.extend([500.0f32, 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()));
+        }
+        b.extend(value.to_le_bytes());
+        b.push(0);
+        b.extend(0.0f32.to_le_bytes());
+        b.push(0);
+        b
+    }
+
+    /// Layout delta 0x1C payload: the fixture's three channels at `x`.
+    fn layout_delta(x: f32) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend([1u32, 0, 3].iter().flat_map(|v| v.to_le_bytes()));
+        for _ in 0..3 {
+            b.extend([x, 0.5, 0.0].iter().flat_map(|v| v.to_le_bytes()));
+        }
+        b
+    }
+
+    fn dispatch(core: &mut EngineCore, packet_type: u8, data: Vec<u8>) {
+        let mut events = Vec::new();
+        core.apply(EngineCommand::Dispatch { packet_type, data }, 0.0, &mut events);
+        assert!(events.is_empty(), "0x{packet_type:x} rejected: {events:?}");
+    }
+
+    #[test]
+    fn rebuild_replays_full_packets_then_deltas() {
+        let mut core = EngineCore::new(WasmtimeRuntime::new().expect("runtime"), 0.0);
+        dispatch(&mut core, 0x14, layout(0.2));
+        dispatch(&mut core, 0x15, channels(&[0, 1, 2], 100.0));
+        dispatch(&mut core, 0x1B, channels(&[1], 200.0));
+        dispatch(&mut core, 0x1C, layout_delta(0.4));
+        dispatch(&mut core, 0x1B, channels(&[2], 50.0));
+        let types = |c: &EngineCore| c.replay_packets().iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(types(&core), vec![0x14, 0x15, 0x1B, 0x1C, 0x1B]);
+        let before = core.tick(16.0).dmx[..3].to_vec();
+        assert_eq!(before, vec![100, 200, 50]);
+        core.rebuild(16.0);
+        assert_eq!(core.tick(32.0).dmx[..3].to_vec(), before, "rebuilt engine has the deltas");
+
+        // A full layout drops the layout deltas, a full channels packet the channel deltas.
+        dispatch(&mut core, 0x14, layout(0.3));
+        assert_eq!(types(&core), vec![0x14, 0x15, 0x1B, 0x1B]);
+        dispatch(&mut core, 0x15, channels(&[0, 1, 2], 10.0));
+        assert_eq!(types(&core), vec![0x14, 0x15]);
+        core.rebuild(48.0);
+        assert_eq!(core.tick(64.0).dmx[..3].to_vec(), vec![10, 10, 10]);
+
+        let mut events = Vec::new();
+        core.apply(EngineCommand::Reset, 64.0, &mut events);
+        assert!(core.replay_packets().is_empty());
     }
 }
