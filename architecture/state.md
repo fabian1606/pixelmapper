@@ -36,44 +36,31 @@ Registry of active connectors. The engine store's preview consumer feeds the leg
 
 ## Reactivity Strategy (Data-Oriented Design)
 
-Pixelmapper processes hundreds of DMX calculations per frame. Deep Vue reactivity over 50+ fixtures with nested channels, step values, and config objects would create massive dependency graphs rebuilt 60 times per second.
+The model is built for 1M channels: no per-channel Vue reactivity.
 
-The solution is strict Data-Oriented Design:
+1. **`engine` is `markRaw()`** — The `EffectEngine` and its buffers live outside Vue's observation.
 
-1. **`engine` is `markRaw()`** — The `EffectEngine` and its typed array buffers exist entirely outside Vue's observation. Math runs in contiguous WASM memory.
+2. **Plain model objects** — `sceneNodes` is a `shallowRef`; fixtures, channels and their `chaserConfig` are plain objects (no `reactive()`, no proxies). Adding/removing fixtures triggers the array (`triggerRef`); deep writes such as `channel.chaserConfig.stepValues[0] = v` notify nobody by themselves.
 
-2. **`sceneNodes` is `shallowRef`** — Fixtures are plain JS objects. Adding or removing a fixture triggers the array reference. Modifying a deep property (e.g. `channel.chaserConfig.stepValues[0]`) does **not** trigger Vue observers — which is intentional.
+3. **Coarse signals** — UI derived from the model reads one of these inside its `computed` / watcher / render:
+   - `engineStore.channelValuesTick` — channel values (chaser configs). Bumped synchronously by every `markChannelsDirty()`, `flushEngineOutput()` / `triggerCanvasSync()` and every history step. A writer of chaser values must call one of these (or go through a history command).
+   - `history.version` — any executed / undone / redone command.
+   - `layoutRevision` / `channelsRevision` and `modelTick` (`utils/extensions/model-tick.ts`, scope projections) — layout and other non-value model changes.
 
-3. **Explicit packet watchers** — Instead of watching deeply nested fixture state for the engine, dedicated `watch` calls in `engine-store.ts` rebuild binary packets and increment revision counters:
-   ```typescript
-   watch(flatFixtures, () => {
-       layoutPacket   = buildLayoutBin(flatFixtures.value)
-       channelsPacket = buildChannelsBin(flatFixtures.value)
-       layoutRevision.value++
-       channelsRevision.value++
-   }, { deep: true, immediate: true })
-   ```
-   These are the only deep watchers — they run once on change, not 60× per second.
+   Readers of values: colour / pan-tilt / property controls, steps chaser (`useActiveEffect().stepsChaser`, `useChaserSteps`), effect timeline host, steps tab swatches, presets "unsaved" list and workspace indicator, properties-panel modified categories, and `channelView` (extension scope views, `getFixture`).
 
-4. **globalBases ordering** — A `watchEffect` bakes global base values into `channel.chaserConfig.stepValues[0]` before the channels packet is read. A separate `watch(globalBases)` then explicitly invalidates `channelsPacket` to guarantee rebuild order after the watchEffect runs.
+4. **Explicit packet rebuilds** — the engine store rebuilds binary packets on explicit calls and revision changes, never through deep watchers (see [engine.md](engine.md)).
 
 ## The History Ticker
 
-Because fixtures are plain objects inside a `shallowRef`, Vue components can't observe deep property changes natively. The History Ticker solves this:
-
-- `useHistory()` exposes a reactive `version` ref.
-- Every user action that mutates fixture data (dragging a fader, checking a checkbox, undo/redo) is wrapped in a `Command`.
-- When a command executes, `version.value++` is triggered.
-- UI components that need to reflect deep changes (e.g. preset "unsaved" dot, properties panel) read `history.version.value` inside their `computed` callbacks.
-
-This forces re-evaluation precisely when the user acts, bypassing the need for deep proxies entirely.
+`useHistory()` exposes a reactive `version`, bumped on every command execute / undo / redo. The engine store's watcher on it calls `triggerRef(sceneNodes)`, bumps `channelValuesTick` and flushes the engine, so undo/redo reaches both the UI and the engine.
 
 ```typescript
 // UI component example
 const currentChannelValue = computed(() => {
-    history.version.value  // explicit dependency — re-runs on any command
-    return selectedFixture.channels[0].chaserConfig.stepValues[0]
-})
+  void engineStore.channelValuesTick; // explicit dependency: plain chaser configs
+  return selectedFixture.channels[0].chaserConfig.stepValues[0];
+});
 ```
 
 ## Preset System
