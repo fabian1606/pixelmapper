@@ -77,7 +77,8 @@ export class SyncEngine {
       lastError: null,
       lastSyncedAt: null,
     };
-    this.realtime = new RealtimeIntake(() => this.state, this.deps);
+    // A realtime row without its payload is left to the next pull (`sync-realtime.ts`).
+    this.realtime = new RealtimeIntake(() => this.state, this.deps, () => { void this.requestSync(); });
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -195,6 +196,8 @@ export class SyncEngine {
       // The live state was rebased: undo/redo entries refer to the old one.
       if (pulled.ok && pulled.rebased) this.deps.onRebased?.();
       if (!pulled.ok || !this.canSync()) return;
+      // Everything up to the server head is applied: realtime rows count again.
+      this.realtime.endGap();
       await this.pushAndSettle();
     }
     catch (err) {

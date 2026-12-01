@@ -1,4 +1,5 @@
 import type { SyncDeps, SyncState } from '~/utils/sync/sync-context';
+import { decodeChangePayload } from '~/utils/sync/wire/change-codec';
 
 /**
  * Realtime (CDC) intake of the sync engine (ADR 0004 §3.2): the fast path
@@ -31,9 +32,23 @@ export type RemoteApplier = (row: RemoteInsert) => boolean | void;
 export class RealtimeIntake {
   private deferred: RemoteInsert[] = [];
   private applier: RemoteApplier | null = null;
+  /**
+   * A row arrived without a readable payload (Supabase drops values > 64 B
+   * from CDC events above its 1 MB payload limit): every realtime row is
+   * ignored until the next pull, which applies them all in server order.
+   */
+  private gap = false;
 
-  /** `state()` is read per row: a rebase replaces the live position. */
-  constructor(private readonly state: () => SyncState, private readonly deps: SyncDeps) {}
+  /**
+   * `state()` is read per row: a rebase replaces the live position.
+   * `onGap` requests the pull that closes a gap (see `gap`).
+   */
+  constructor(private readonly state: () => SyncState, private readonly deps: SyncDeps, private readonly onGap: () => void = () => {}) {}
+
+  /** A pull succeeded: realtime rows are applied again. */
+  endGap(): void {
+    this.gap = false;
+  }
 
   /** Set (or clear) the collaboration applier. */
   setApplier(fn: RemoteApplier | null): void {
@@ -52,9 +67,20 @@ export class RealtimeIntake {
   }
 
   /** Apply one row unless it is reflected already or our own. */
-  private process(row: RemoteInsert): void {
-    const { changeId, sequenceNumber } = row;
-    if (!changeId) return;
+  private process(incoming: RemoteInsert): void {
+    const { changeId, sequenceNumber } = incoming;
+    if (!changeId || this.gap) return;
+    // Wire form → payload (`wire/change-codec.ts`). No payload (truncated
+    // event) or a corrupt one: leave it and every later row to the pull.
+    let payload: unknown;
+    try { payload = incoming.payload === undefined ? undefined : decodeChangePayload(incoming.commandType, incoming.payload); }
+    catch (err) { console.warn('[sync] unreadable realtime payload, pulling instead:', err); }
+    if (payload === undefined) {
+      this.gap = true;
+      this.onGap();
+      return;
+    }
+    const row: RemoteInsert = { ...incoming, payload };
     const state = this.state();
     const known = state.live.reflects(changeId, sequenceNumber) || state.ownIds.has(changeId);
     state.live.add(changeId, sequenceNumber);

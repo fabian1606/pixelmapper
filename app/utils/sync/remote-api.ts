@@ -1,6 +1,7 @@
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import { invokeRemote, type RemoteClient } from '~/utils/sync/remote-api-invoke';
 import { SERVER_SNAPSHOT_MAX_BYTES, snapshotRequestJson } from '~/utils/sync/snapshot-doc/server-body';
+import { decodeChangePayload } from '~/utils/sync/wire/change-codec';
 import type {
   CreateProjectInput,
   CreateProjectResult,
@@ -177,7 +178,20 @@ function num(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-/** snake_case change rows → `RemoteChange[]`; null if not an array of rows. */
+/**
+ * The payload of a stored change: the wire form decoded (`wire/change-codec.ts`).
+ * A corrupt compressed payload stays as stored: its replay then fails and is
+ * logged like any other unreadable change, instead of failing the whole page.
+ */
+function readPayload(type: string, payload: unknown): unknown {
+  try { return decodeChangePayload(type, payload); }
+  catch (err) {
+    console.warn(`[sync] unreadable "${type}" payload:`, err);
+    return payload;
+  }
+}
+
+/** snake_case change rows → `RemoteChange[]` (payloads decoded); null if not an array of rows. */
 function parseChanges(value: unknown): RemoteChange[] | null {
   if (!Array.isArray(value)) return null;
   const out: RemoteChange[] = [];
@@ -189,7 +203,7 @@ function parseChanges(value: unknown): RemoteChange[] | null {
       changeId: typeof r.change_id === 'string' ? r.change_id : '',
       userId: typeof r.user_id === 'string' ? r.user_id : '',
       commandType: r.command_type,
-      payload: r.payload,
+      payload: readPayload(r.command_type, r.payload),
       createdAt: typeof r.created_at === 'string' ? r.created_at : '',
     });
   }
