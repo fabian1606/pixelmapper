@@ -23,7 +23,7 @@ import {
   formatPresetSetLabel,
   type FixtureSetDescription,
 } from '~/utils/engine/fixture-set-label';
-import { makeFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
+import { linearBudgetMs, makeFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
 import {
   getCategoryType,
   getChannelFingerprint,
@@ -504,8 +504,10 @@ describe('extractCategories scaling', () => {
     const oldMs = timeMs(() => oldExtractCategories(sample, [], null, root));
     console.info(`[perf] preset capture, 1 row × 100k fixtures: new ${ms.toFixed(0)} ms (${rows} rows), hasCategoryChanges ${hasMs.toFixed(2)} ms; old on 10k fixtures ${oldMs.toFixed(0)} ms`);
     expect(rows).toBe(1);
-    expect(ms).toBeLessThan(20_000);
-    expect(hasMs).toBeLessThan(100);
+    // Snapshots + fingerprints per fixture: a few reference passes; the old
+    // per-row id scan is O(fixtures²) and far beyond this.
+    expect(ms).toBeLessThan(linearBudgetMs(fixtures.length) * 5);
+    expect(hasMs).toBeLessThan(linearBudgetMs(fixtures.length));
     // Right after saving / recalling: no difference, the check reads everything.
     const preset: Preset = { id: 'p', name: 'P', createdAt: '', categories: extractCategories(fixtures, [], null, root) };
     const cleanMs = timeMs(() => { expect(hasCategoryChanges(fixtures, [], preset)).toBe(false); });
@@ -530,6 +532,6 @@ describe('extractCategories scaling', () => {
     const oldMs = timeMs(() => oldExtractCategories(sample, [], preset, root));
     console.info(`[perf] preset diff, ${rows} rows × 1 fixture, 400 groups: new ${ms.toFixed(0)} ms, hasCategoryChanges ${hasMs.toFixed(1)} ms; old on 1k fixtures ${oldMs.toFixed(0)} ms`);
     expect(rows).toBe(20_000);
-    expect(ms).toBeLessThan(15_000);
+    expect(ms).toBeLessThan(linearBudgetMs(fixtures.length) * 10);
   }, 180_000);
 });

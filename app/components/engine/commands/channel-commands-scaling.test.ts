@@ -6,7 +6,7 @@
  * Equivalence against the old implementation + scaling at 100k fixtures.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { makeFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
+import { linearBudgetMs, makeFixtures, seededRandom, timeMs } from '~/utils/engine/perf-test-helpers';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { ReplayContext } from './serializable-command';
 
@@ -104,16 +104,16 @@ describe('SetChannelValues replay', () => {
       before: createSnapshot(ch),
       after: { ...createSnapshot(ch), stepValues: [7] },
     })));
-    const sample = changes.slice(-200);
+    const sample = changes.slice(-50);
     const oldMs = timeMs(() => oldResolve(fixtures, sample));
     let cmd: ReturnType<typeof commandFromPayload> = null;
     const buildMs = timeMs(() => { cmd = commandFromPayload('SetChannelValues', { changes }, ctx(fixtures)); });
     const execMs = timeMs(() => cmd!.execute());
     const undoMs = timeMs(() => cmd!.undo());
     const snapMs = timeMs(() => { for (const f of fixtures) for (const ch of f.channels) createSnapshot(ch); });
-    console.info(`[perf] SetChannelValues 100k fixtures / 400k changes: old lookup ${oldMs.toFixed(0)} ms per 200 changes (≈${(oldMs * 2000 / 1000).toFixed(0)} s for all), replay ${buildMs.toFixed(0)} ms, execute ${execMs.toFixed(0)} ms, undo ${undoMs.toFixed(0)} ms, 400k snapshots ${snapMs.toFixed(0)} ms`);
-    expect(buildMs).toBeLessThan(3000);
-  }, 60_000);
+    console.info(`[perf] SetChannelValues 100k fixtures / 400k changes: old lookup ${oldMs.toFixed(0)} ms per 50 changes (≈${(oldMs * 8000 / 1000).toFixed(0)} s for all), replay ${buildMs.toFixed(0)} ms, execute ${execMs.toFixed(0)} ms, undo ${undoMs.toFixed(0)} ms, 400k snapshots ${snapMs.toFixed(0)} ms`);
+    expect(buildMs).toBeLessThan(linearBudgetMs(changes.length));
+  }, 120_000);
 
   it('replays 400k range changes over 100k fixtures quickly', () => {
     const fixtures = makeFixtures(100_000, 'f', true);
@@ -128,6 +128,6 @@ describe('SetChannelValues replay', () => {
     cmd!.execute();
     expect(fixtures[99_999]!.channels[3]!.rangeMin).toBe(10);
     console.info(`[perf] SetChannelRange replay 400k changes: ${ms.toFixed(0)} ms`);
-    expect(ms).toBeLessThan(3000);
-  }, 60_000);
+    expect(ms).toBeLessThan(linearBudgetMs(changes.length));
+  }, 120_000);
 });

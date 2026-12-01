@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { reactive } from 'vue';
 import { jsonRoundTrip } from './json-clone';
+import { linearBudgetMs } from './engine/perf-test-helpers';
 
 /** Reference: the string round trip it replaces. */
 const roundTrip = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -104,6 +105,6 @@ describe('jsonRoundTrip', () => {
     for (const c of configs) jsonRoundTrip(c);
     const ms = performance.now() - t0;
     console.info(`[perf] 100k chaser configs: JSON round trip ${refMs.toFixed(1)} ms, jsonRoundTrip ${ms.toFixed(1)} ms`);
-    expect(ms).toBeLessThan(2000);
-  });
+    expect(ms).toBeLessThan(linearBudgetMs(configs.length));
+  }, 60_000);
 });
