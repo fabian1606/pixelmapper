@@ -136,3 +136,49 @@ Three further 200-frame runs of `realistic` at 1M: 14.40 / 13.08 / 32.11 / 55.22
 ### What dominates now (1M, realistic, multi-threaded, wall time per stage)
 
 Chasers ~0.8 ms, effects 2–6 ms, modifiers 8–10 ms, output ~0.5 ms. Per modifier instance the sample fill is memory-bound (80-byte samples: ~1.9 ms for 1M scalar samples, ~1.4 ms for 333k rgb heads) and the plugin call is serial (stand-in: ~2.4 + 1.2 ms; real plugins far more, see the plugin rows). Spikes in p99 / max come from frames where many noise steps / Perlin slices refresh at once, cache rebuilds after an edit (first frame ~45–65 ms), and the machine's background load.
+
+## Edits, p99 and the web ceiling (follow-up)
+
+Same machine, 2026-12-01, `perf/million-channels` after the layout-delta, layout-job and pool commits. **The machine was never idle:** load average 4–80 from other agents (it peaked at 81 during the src-tauri tests); every row names the load it ran under. Treat absolute numbers as upper bounds and compare rows of one run.
+
+### Realistic stack at 1M, native
+
+`cargo run --release --example render_bench --features native-runtime -- --sizes 1M --case realistic --frames 200` (cases `realistic-edit *` are new: a one-strip drag as a layout delta per frame, the same for the last strip outward so the room grows every frame, and a full layout packet both dispatched and as a layout job).
+
+| measurement (ms) | before (load ~5) | after (load 4–10) | after (load ~12) |
+|---|---|---|---|
+| frame, mean / p50 / p99 / max | 13.40 / 13.38 / 17.41 / 21.00 | 12.77 / 12.81 / 15.78 / 21.86 | 24.13 / 22.56 / 41.22 / 41.22 |
+| move one strip: delta / next frame (mean) | 1.09 / 40.61 | 1.09 / 13.35 | 2.55 / 22.45 |
+| move edge strip (room grows): delta / next frame | 1.09 / 42.14 | 1.33 / 14.71 | 1.80 / 24.47 |
+| add / delete (full layout), synchronous: dispatch / next frame | 37.3 / 45.9 | 35.9 / 40.3 | 47.8 / 55.1 |
+| add / delete as a layout job (native host): engine thread / build elsewhere / next frame | — | 5.2 / 76 / 15.7 | 4.2 / 83 / 17.9 |
+| single thread (`--serial`, wasm32 path): frame mean / p50 / p99 | 29.76 / 30.85 / 36.76 | — | 27.90 / 25.40 / 51.53 |
+
+Per stage at 1M on a quiet frame (load ~8, 8 rayon threads): chasers 1.4, effects 2.3 (two effects, fused factor + scale pass), modifiers 5.6 + 4.1 (fill 2.0 / 1.4, stand-in plugin 2.8 / 1.5 serial, blend 0.8 / 1.2), output 0.6. The remaining spikes come from the machine's load and from the serial plugin calls; the modifier fill / blend are memory-bound (80-byte samples).
+
+Not reached: a p99 below 16 ms that holds under load. Under load ~5–10 the frame is 12.8–13.4 ms mean with p99 15.8–17.4 ms; the stand-in plugin's 4.3 ms are serial per instance by design (plugin calls are never split across threads), real plugins cost far more (`plugin-*` rows: 17–52 ms at 1M each), so a 1M show with real modifier plugins on every pixel does not fit 16 ms natively either.
+
+### Frame-interval jitter of the running engine thread (Art-Net scale e2e)
+
+`cargo test --manifest-path src-tauri/Cargo.toml --release -- --ignored artnet_scale --nocapture` (1,960 universes, static values, real bridge + UDP loopback, 17 s window ≈ 1,250 frames). `PM_ENGINE_THREADS=default` = rayon's pool (8 threads, default QoS) as before; `3` = the new default on an M3 (performance cores − 1, user-interactive QoS).
+
+| pool | run 1 (load 14–23): p50 / p99 / max, overruns, max ArtDmx gap | run 2 (load 8–10) |
+|---|---|---|
+| rayon default (8) | 16.00 / 16.00 / 38.55 ms, 1, 65.0 ms | 16.00 / 16.00 / 32.16 ms, 1 |
+| 3 workers (new default) | 16.00 / 16.00 / 16.00 ms, 0, 33.9 ms | 16.00 / 16.00 / 28.63 ms, 0 |
+| 4 workers | 16.00 / 16.00 / 26.17 ms, 0, 39.1 ms | — |
+
+Rendering here is cheap (static values); the e2e has no effects or modifier plugins, so this measures scheduling, not the realistic stack. No ArtDmx was lost in any run.
+
+### Web ceiling (real WASM build, JS plugin bridge)
+
+`PM_WASM_BENCH=1 bunx vitest run --config rs-engine/core/benches/vitest.config.ts` (`rs-engine/core/benches/wasm-render.bench.test.ts`): the `rs-engine-core` WASM build from `bun run build:wasm` in Node, packets from the real TS builders (`buildScaleFixtures` own playing chasers), built-in plugins through `WorkerPluginBridge`. `WasmEngine.render` per frame, ms mean / p50 / p99 / max; load fell from ~24 to 6 during the run.
+
+| channels | dispatch layout / channels | chasers-own | + waveform (scalar on every channel) | + color-adjust (rgb on every pixel) |
+|---|---|---|---|---|
+| 100k | 12 / 17 | 0.83 / 0.79 / 1.37 / 1.37 | 4.12 / 3.49 / 9.00 / 9.00 | 5.71 / 5.64 / 9.14 / 9.14 |
+| 250k | 13 / 41 | 1.16 / 1.07 / 2.62 / 2.62 | 8.22 / 8.07 / 10.65 / 10.65 | 13.90 / 13.81 / 15.39 / 15.39 |
+| 500k | 25 / 49 | 2.19 / 2.10 / 3.52 / 3.52 | 26.59 / 17.54 / 146.88 / 146.88 | 30.80 / 28.96 / 52.09 / 52.09 |
+| 1M | 63 / 120 | 7.34 / 5.32 / 50.33 / 50.33 | 40.31 / 35.46 / 74.09 / 74.09 | 61.34 / 57.76 / 94.73 / 94.73 |
+
+**Honest ceiling for a 16 ms worker tick:** chasers alone fit up to 1M (p50 5 ms; the 1M p99 is GC / load); with one modifier plugin on every channel the web engine holds 16 ms up to about **250k channels** (8 ms mean with one scalar plugin, 14 ms with a scalar + an rgb plugin), and is over budget from ~500k. Effects are not in this table (no TS effect builder in the bench); natively they add 2–6 ms per effect at 1M single-threaded (`effect-segment` 6.6 ms `--serial`), so a web show with effects and plugins should stay at or below ~250k channels. Beyond that the desktop app (native, multi-threaded, layout jobs) is the target.
