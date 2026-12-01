@@ -491,6 +491,15 @@ export const useEngineStore = defineStore('engine', () => {
 
   const currentElapsed = ref(0);
 
+  /**
+   * Coarse change signal of the fixture model's channel values (chaser
+   * configs are plain objects, not reactive). Bumped synchronously by every
+   * `markChannelsDirty`, `flushEngineOutput` / `triggerCanvasSync` call and
+   * by every history step, i.e. at the moments a deep `reactive()` config
+   * used to notify. UI that derives values from `chaserConfig` reads it.
+   */
+  const channelValuesTick = ref(0);
+
   // ── Universe tracking ─────────────────────────────────────────────────────
 
   /** Universe numbers currently used by fixtures (derived from startAddress). */
@@ -948,6 +957,7 @@ export const useEngineStore = defineStore('engine', () => {
     // here, undoing a fixture/effect change wouldn't propagate to WASM.
     watch(() => history.version.value, () => {
       triggerRef(sceneNodes);
+      channelValuesTick.value++;
 
       // History undo/redo replaces the effects array entirely in SetModifiersCommand
       if (engine.modifiers !== modifiers.value) {
@@ -1203,6 +1213,7 @@ export const useEngineStore = defineStore('engine', () => {
   const throttledFlush = createFlushThrottle(_doFlush);
 
   function flushEngineOutput(): void {
+    channelValuesTick.value++;
     if (!initialized) return;
     throttledFlush();
   }
@@ -1218,6 +1229,7 @@ export const useEngineStore = defineStore('engine', () => {
    * of the current task (once, however often this is called in the task).
    */
   function markChannelsDirty(): void {
+    channelValuesTick.value++;
     if (!initialized) return;
     channelsPacket = buildChannelsBin(flatFixtures.value);
     channelsRevision.value++;
@@ -1729,6 +1741,7 @@ export const useEngineStore = defineStore('engine', () => {
     bufferRevision,
     channelsRevision,
     layoutRevision,
+    channelValuesTick,
     overrideMap,
     setOverride,
     clearOverride,
