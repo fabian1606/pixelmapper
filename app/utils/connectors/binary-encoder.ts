@@ -5,13 +5,16 @@ import type { ContentPluginManifest } from '@pixelmapper/plugin-toolchain/types'
 import { encodeParams } from '@pixelmapper/plugin-toolchain/params';
 import { modifierKey } from '~/utils/engine/modifiers';
 import { STAGE_SIZE_METERS } from '~/utils/engine/constants';
-import { beamWorld3, fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
+import { fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
+import type { Vec3 } from '~/utils/geometry/fixture-world-3d';
 import { resolveDistribution, usesRanks } from '~/utils/engine/distribution/resolve';
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
 import { effectCycle, speedUnit } from '~/utils/effects/timing';
 import { patternRanks } from '~/utils/effects/pattern';
 import type { PatternFixture, PatternGroup } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
+import { ChaserGrouper, sliceLength } from './chaser-groups';
+import { fixtureBeamPositions } from './layout-geometry';
 import { VIEW_FACE_ID, viewFaceOrDefault } from '~/utils/views/view-faces';
 import { ELEMENT_BLEND_ID, elementBlend } from '~/utils/effects/element-blend';
 import { rowOf } from '~/utils/effects/element-rows';
@@ -33,7 +36,18 @@ export const TYPE_OVERRIDES_BIN = 0x19;
 /** Highlight blink slots, on top of everything (ABI 10; see utils/engine/highlight-overlay.ts). */
 export const TYPE_HIGHLIGHT_BIN = 0x1a;
 
-const MAGIC0 = 0xaa, MAGIC1 = 0x55;
+/**
+ * Bytes of the engine frame header: `u8 type; u32 payloadLength (LE)`. Engine
+ * packets travel as whole messages (worker `postMessage`, Tauri IPC body),
+ * never through a byte stream, so they need no sync magic and no u16 length
+ * (the ESP serial framing lives in extensions/connector-esp/protocol.ts).
+ * Callers strip the header with `packet.subarray(ENGINE_FRAME_HEADER)`.
+ */
+export const ENGINE_FRAME_HEADER = 5;
+/** True when typed arrays are little-endian (block copies match the LE wire). */
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+/** "No fine byte" in the layout packet's u32 fine-byte fields. */
+export const NO_FINE_BYTE = 0xffffffff;
 
 // ── Channel type ID map (must match rs-engine/core/src/engine.rs channel_type_name) ──
 
@@ -58,15 +72,86 @@ const GROUPING_ID: Record<string, number> = { none: 0, everyN: 1, sections: 2, r
 
 // ── Low-level buffer writer ───────────────────────────────────────────────────
 
+/**
+ * Little-endian writer into a growable `ArrayBuffer` (doubling). The first
+ * `ENGINE_FRAME_HEADER` bytes are reserved for the frame header, so
+ * `toPacket` needs no copy. Packets of any size are supported.
+ */
 class BufWriter {
-  private buf: number[] = [];
-  private dv = new DataView(new ArrayBuffer(4));
+  private buf: ArrayBuffer;
+  private dv: DataView;
+  private bytes: Uint8Array;
+  /** Byte length of `buf` (cached: the hot path compares against it). */
+  private cap: number;
+  /** Write position (absolute, header included). */
+  private pos = ENGINE_FRAME_HEADER;
 
-  u8(v: number)  { this.buf.push(v & 0xff); }
-  u16(v: number) { this.buf.push(v & 0xff, (v >> 8) & 0xff); }
+  /** `capacity` = expected payload bytes (a hint; the buffer grows as needed). */
+  constructor(capacity = 256) {
+    this.cap = ENGINE_FRAME_HEADER + Math.max(16, capacity);
+    this.buf = new ArrayBuffer(this.cap);
+    this.dv = new DataView(this.buf);
+    this.bytes = new Uint8Array(this.buf);
+  }
+
+  /** Grows the buffer (doubling) to fit `n` more bytes. */
+  private grow(n: number): void {
+    const need = this.pos + n;
+    let cap = this.cap * 2;
+    while (cap < need) cap *= 2;
+    const next = new ArrayBuffer(cap);
+    new Uint8Array(next).set(this.bytes.subarray(0, this.pos));
+    this.buf = next;
+    this.cap = cap;
+    this.dv = new DataView(next);
+    this.bytes = new Uint8Array(next);
+  }
+
+  u8(v: number) {
+    if (this.pos + 1 > this.cap) this.grow(1);
+    this.dv.setUint8(this.pos, v & 0xff);
+    this.pos += 1;
+  }
+
+  u16(v: number) {
+    if (this.pos + 2 > this.cap) this.grow(2);
+    this.dv.setUint16(this.pos, v & 0xffff, true);
+    this.pos += 2;
+  }
+
+  u32(v: number) {
+    if (this.pos + 4 > this.cap) this.grow(4);
+    this.dv.setUint32(this.pos, v >>> 0, true);
+    this.pos += 4;
+  }
+
   f32(v: number) {
-    this.dv.setFloat32(0, v, true);
-    this.buf.push(this.dv.getUint8(0), this.dv.getUint8(1), this.dv.getUint8(2), this.dv.getUint8(3));
+    if (this.pos + 4 > this.cap) this.grow(4);
+    this.dv.setFloat32(this.pos, v, true);
+    this.pos += 4;
+  }
+
+  /** `values[start … end)` as u32 (LE); long runs as one block copy on little-endian hosts. */
+  u32Range(values: Uint32Array, start: number, end: number) {
+    const n = (end - start) * 4;
+    if (this.pos + n > this.cap) this.grow(n);
+    if (LITTLE_ENDIAN && end - start >= 64) {
+      this.bytes.set(new Uint8Array(values.buffer, values.byteOffset + start * 4, n), this.pos);
+      this.pos += n;
+    }
+    else {
+      for (let i = start; i < end; i++) {
+        this.dv.setUint32(this.pos, values[i]!, true);
+        this.pos += 4;
+      }
+    }
+  }
+
+  /** Raw bytes (masks). */
+  bytesOf(b: Uint8Array) {
+    if (this.pos + b.length > this.cap) this.grow(b.length);
+    this.bytes.set(b, this.pos);
+    this.pos += b.length;
   }
 
   speed(s: { mode: string; timeMs: number; beatValue: number; beatOffset: number }) {
@@ -76,20 +161,19 @@ class BufWriter {
     this.f32(s.beatOffset);
   }
 
-  u32(v: number) { this.buf.push(v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff); }
-
   /** Payload size so far (bytes). */
-  get size(): number { return this.buf.length; }
+  get size(): number { return this.pos - ENGINE_FRAME_HEADER; }
 
+  /**
+   * The framed packet `[type: u8][payloadLength: u32 LE][payload]`. A view
+   * of the writer's buffer when little capacity is unused, else a trimmed copy
+   * (cached packets should not pin twice their size).
+   */
   toPacket(type: number): Uint8Array {
-    // The frame length is u16: larger payloads cannot be framed (plan §5 risk).
-    if (this.buf.length > 0xffff) throw new Error(`packet 0x${type.toString(16)} payload of ${this.buf.length} bytes exceeds 64 KB`);
-    const out = new Uint8Array(5 + this.buf.length);
-    out[0] = MAGIC0; out[1] = MAGIC1; out[2] = type;
-    out[3] = this.buf.length & 0xff;
-    out[4] = (this.buf.length >> 8) & 0xff;
-    for (let i = 0; i < this.buf.length; i++) out[5 + i] = this.buf[i]!;
-    return out;
+    this.dv.setUint8(0, type);
+    this.dv.setUint32(1, this.size, true);
+    const unused = this.cap - this.pos;
+    return unused > (1 << 20) && unused > this.pos / 4 ? this.bytes.slice(0, this.pos) : this.bytes.subarray(0, this.pos);
   }
 }
 
@@ -100,99 +184,122 @@ export function fixtureIdHash(id: string | number): number {
   return h >>> 0;
 }
 
-// ── Layout packet (TYPE_LAYOUT_BIN 0x14, v3) ─────────────────────────────────
-// Replicates the beam transform from engine.ts syncTargets() so WASM and ESP32
-// see identical worldX/worldY per channel. v3 (ABI 1.3) adds a header with
-// meters per normalized world unit and the height `z` of every channel.
+// ── Layout packet (TYPE_LAYOUT_BIN 0x14, v4) ─────────────────────────────────
+// Replicates the beam transform from engine.ts syncTargets() so every engine
+// sees identical worldX/worldY per channel. v3 (ABI 1.3) added a header with
+// meters per normalized world unit and the height `z` of every channel; v4
+// (ABI 11) widens every count and index to u32 (no project size limit).
 
 /** Meters per normalized world unit (x, y and z share the unit: fraction of WORLD_WIDTH). */
 export const METERS_PER_WORLD_UNIT = STAGE_SIZE_METERS;
+/** Layout packet bytes per fixture / per channel (v4). */
+const LAYOUT_FIXTURE_BYTES = 12;
+const LAYOUT_CHANNEL_BYTES = 32;
 
 export function buildLayoutBin(fixtures: Fixture[]): Uint8Array {
-  const w = new BufWriter();
+  let channelCount = 0;
+  for (const f of fixtures) channelCount += f.channels.length;
+  const w = new BufWriter(8 + fixtures.length * LAYOUT_FIXTURE_BYTES + channelCount * LAYOUT_CHANNEL_BYTES);
   w.f32(METERS_PER_WORLD_UNIT);
-  w.u16(fixtures.length);
+  w.u32(fixtures.length);
 
   for (let i = 0; i < fixtures.length; i++) {
     const f = fixtures[i]!;
     const groupIndex = i;
     // Layout v2: fixture id hash (stable per-fixture seeds) …
-    w.u16(groupIndex);
+    w.u32(groupIndex);
     w.u32(fixtureIdHash(f.id));
-    w.u16(f.channels.length);
-    const headIndex = new Map(f.beams.map((b, bi) => [b.id, bi]));
+    w.u32(f.channels.length);
+    const base = f.startAddress - 1;
+    // Head index per beam id (the last beam with an id wins, as a `Map`
+    // built from the list); world positions are computed once per beam with
+    // one rotation matrix per fixture (bit-identical to `beamWorld3`).
+    const beams = f.beams;
+    const indexById = new Map<string, number>();
+    for (let b = 0; b < beams.length; b++) indexById.set(beams[b]!.id, b);
+    const position = beams.length > 0 ? fixtureBeamPositions(f) : null;
+    const xyz = new Float64Array(beams.length * 3);
+    const known = new Uint8Array(beams.length);
+    const origin = fixtureOrigin3(f);
+    // Consecutive channels of one head share the lookup.
+    let lastId: string | undefined;
+    let lastIndex: number | undefined;
 
-    const beamById = new Map(f.beams.map(b => [b.id, b]));
     for (const ch of f.channels) {
       // Channel position = its beam's world position (kind beams via their
       // offset, classic beams via the rotated local offset), else the origin.
       // True 3D position (view faces plan, Phase 1): tilt / roll lift heads
       // into z, x/y are the top view of that position.
-      const beam = ch.beamId ? beamById.get(ch.beamId) : undefined;
-      const p3 = beam ? beamWorld3(f, beam) : fixtureOrigin3(f);
+      const id = ch.beamId;
+      if (id !== lastId || lastIndex === undefined) {
+        lastId = id;
+        lastIndex = id !== undefined ? indexById.get(id) : undefined;
+      }
+      const head = lastIndex;
+      let x = origin.x, y = origin.y, z = origin.z;
+      if (id && head !== undefined) {
+        const o = head * 3;
+        if (!known[head]) {
+          const p3 = position!(beams[head]!);
+          xyz[o] = p3.x; xyz[o + 1] = p3.y; xyz[o + 2] = p3.z;
+          known[head] = 1;
+        }
+        x = xyz[o]!; y = xyz[o + 1]!; z = xyz[o + 2]!;
+      }
 
-      w.u16(f.startAddress - 1 + ch.addressOffset);
+      w.u32(base + ch.addressOffset);
       w.u8(CHANNEL_TYPE_ID[ch.type] ?? 255);
-      w.f32(p3.x);
-      w.f32(p3.y);
+      w.f32(x);
+      w.f32(y);
       // v3: height above the floor, normalized like x/y — per head.
-      w.f32(p3.z);
-      
+      w.f32(z);
+
       // Send resolution and fine offsets for 16-bit / 24-bit packing
       const res = ch.isFine ? 0 : (ch.resolution ?? 1);
       w.u8(res);
-      w.u16(ch.fineAddressOffsets?.[0] !== undefined ? f.startAddress - 1 + ch.fineAddressOffsets[0] : 0xFFFF);
-      w.u16(ch.fineAddressOffsets?.[1] !== undefined ? f.startAddress - 1 + ch.fineAddressOffsets[1] : 0xFFFF);
+      const fine = ch.fineAddressOffsets;
+      w.u32(fine?.[0] !== undefined ? base + fine[0] : NO_FINE_BYTE);
+      w.u32(fine?.[1] !== undefined ? base + fine[1] : NO_FINE_BYTE);
 
       // Per-channel DMX range (remap bounds). Defaults to full 0-255.
       w.u8(ch.rangeMin ?? 0);
       w.u8(ch.rangeMax ?? 255);
       // … and the head (beam) index of every channel.
-      w.u16(ch.beamId !== undefined ? (headIndex.get(ch.beamId) ?? 0) : 0);
+      w.u32(head ?? 0);
     }
   }
 
   return w.toPacket(TYPE_LAYOUT_BIN);
 }
 
-// ── Channels packet (TYPE_CHAN_BIN 0x15, v2) ──────────────────────────────────
+// ── Channels packet (TYPE_CHAN_BIN 0x15, v3) ──────────────────────────────────
 // Groups channels with identical chaser configs to reduce size. v2 (ABI 2)
 // appends `u8 playback; f32 cycle; u8 lengthCount; f32[] stepLengths` to
-// every chaser (effect-editor plan §3.1).
+// every chaser (effect-editor plan §3.1); v3 (ABI 11) has u32 counts and
+// DMX indices.
 
-/** Speed fields as one grouping-key part. */
-function speedKey(s: { mode: string; timeMs: number; beatValue: number; beatOffset: number }): string {
-  return `${s.mode}:${s.timeMs}:${s.beatValue}:${s.beatOffset}`;
-}
-
-/** Grouping key of a chaser: every encoded field. */
-function chaserKey(cfg: ChannelChaserConfig): string {
-  return `${cfg.stepsCount}|${cfg.isPlaying ? 1 : 0}|${cfg.activeEditStep}|` +
-    `${speedKey(cfg.stepDuration)}|${speedKey(cfg.fadeDuration)}|` +
-    `${cfg.playback ?? 'loop'}|${cfg.cycle ?? 0}|${(cfg.stepLengths ?? []).slice(0, 255).join(',')}|` +
-    cfg.stepValues.slice(0, cfg.stepsCount).join(',');
-}
-
+/**
+ * Encodes the chasers of every channel, grouped by equal config
+ * (`ChaserGrouper`, chaser-groups.ts). Takes the flat fixture list as today;
+ * a later typed-array variant could feed `ChaserGrouper.add` directly.
+ */
 export function buildChannelsBin(fixtures: Fixture[]): Uint8Array {
-  const groups = new Map<string, { chaser: ChannelChaserConfig; dmxIndices: number[] }>();
-
+  let channelCount = 0;
+  for (const f of fixtures) channelCount += f.channels.length;
+  const grouper = new ChaserGrouper(channelCount);
   for (const f of fixtures) {
-    for (const ch of f.channels) {
-      const dmxIndex = f.startAddress - 1 + ch.addressOffset;
-      const key = chaserKey(ch.chaserConfig);
-      if (!groups.has(key)) {
-        groups.set(key, { chaser: ch.chaserConfig, dmxIndices: [] });
-      }
-      groups.get(key)!.dmxIndices.push(dmxIndex);
-    }
+    const base = f.startAddress - 1;
+    for (const ch of f.channels) grouper.add(ch.chaserConfig, base + ch.addressOffset);
   }
+  const { chasers, indices, offsets } = grouper.finish();
 
-  const w = new BufWriter();
-  w.u16(groups.size);
+  const w = new BufWriter(4 + chasers.length * 48 + channelCount * 4);
+  w.u32(chasers.length);
 
-  for (const { chaser, dmxIndices } of groups.values()) {
-    w.u16(dmxIndices.length);
-    for (const idx of dmxIndices) w.u16(idx);
+  for (let g = 0; g < chasers.length; g++) {
+    const chaser = chasers[g]!;
+    w.u32(offsets[g + 1]! - offsets[g]!);
+    w.u32Range(indices, offsets[g]!, offsets[g + 1]!);
     w.u8(chaser.stepsCount);
     w.u8(chaser.activeEditStep);
     w.u8(chaser.isPlaying ? 1 : 0);
@@ -204,33 +311,34 @@ export function buildChannelsBin(fixtures: Fixture[]): Uint8Array {
     // v2: playback, common cycle (stepDuration's unit), own step lengths.
     w.u8(PLAYBACK_ID[chaser.playback ?? 'loop'] ?? 0);
     w.f32(Math.max(0, chaser.cycle ?? 0));
-    const lengths = (chaser.stepLengths ?? []).slice(0, Math.min(255, chaser.stepsCount));
-    w.u8(lengths.length);
-    for (const len of lengths) w.f32(len);
+    const lengths = chaser.stepLengths;
+    // = `stepLengths.slice(0, Math.min(255, stepsCount)).length`
+    const nLengths = lengths ? sliceLength(lengths.length, Math.min(255, chaser.stepsCount)) : 0;
+    w.u8(nLengths);
+    for (let i = 0; i < nLengths; i++) w.f32(lengths![i]!);
   }
 
   return w.toPacket(TYPE_CHAN_BIN);
 }
 
-// ── Modifiers packet (TYPE_MODIFIERS_BIN 0x16, version 3) ───────────────────
+// ── Modifiers packet (TYPE_MODIFIERS_BIN 0x16, version 4) ───────────────────
 // Payload (see rs-engine/core/src/bin_protocol.rs):
-//   u8 version(3); u16 count; per instance:
+//   u8 version(4); u32 count; per instance:
 //   u32 key; u8 view (VIEW_FACE_ID, missing = top); u16 pluginIndex; u8 signature; u8 output; u8 blend; f32 strength;
-//   speed; distribution; u8 nTypes; u8[] types; u16 maskBytes (0 = all);
+//   speed; distribution; u8 nTypes; u8[] types; u32 maskBytes (0 = all);
 //   u8[] mask; u16 nParams; f32[] params.
 // distribution (plan M3.4):
 //   u8 scope(0 across,1 within); u8 mode(0 none,1 linear,2 radial,3 conical,4 order);
 //   f32 originX, originY, endX, endY; u8 reverse;
 //   u8 groupingKind(0 none,1 everyN,2 sections,3 random); u8 groupingN; u32 groupingSeed;
 //   u8 withinOffset(0 none,1 order);
-//   u16 rankEntries; per entry: u16 fixtureLayoutIndex, u16 rank
+//   u32 rankEntries; per entry: u32 fixtureLayoutIndex, u32 rank
 //   (targeted fixtures only; mode order or withinOffset order).
-// Size budget: the u16 frame length caps the payload at 64 KB (e.g. 200
-// fixtures cost 800 bytes of ranks per ordered instance, a curve 512 bytes).
+// v4 (ABI 11) widened the count, rank entries and the mask length to u32 (any size).
 // The plugin table (index → hash) travels next to the packet (worker message).
 
 /** Version byte of the modifiers packet. */
-export const MODIFIERS_BIN_VERSION = 3;
+export const MODIFIERS_BIN_VERSION = 4;
 
 const BLEND_MODE_ID: Record<string, number> = { add: 0, override: 1, multiply: 2, max: 3, min: 4 };
 const SIGNATURE_ID: Record<string, number> = { scalar: 0, rgb: 1, panTilt: 2 };
@@ -265,7 +373,7 @@ export function buildModifiersBin(
 
   const w = new BufWriter();
   w.u8(MODIFIERS_BIN_VERSION);
-  w.u16(encodable.length);
+  w.u32(encodable.length);
   for (const m of encodable) {
     const manifest = getManifest(m.plugin)!;
     let pluginIndex = plugins.indexOf(m.plugin);
@@ -298,10 +406,10 @@ export function buildModifiersBin(
     const entries = (usesRanks(d) ? Object.entries(resolved.ranks) : [])
       .map(([id, rank]) => [indexByKey.get(id), rank] as const)
       .filter((e): e is readonly [number, number] => e[0] !== undefined);
-    w.u16(entries.length);
+    w.u32(entries.length);
     for (const [index, rank] of entries) {
-      w.u16(index);
-      w.u16(rank);
+      w.u32(index);
+      w.u32(rank);
     }
 
     // Scalar targets by channel type (rgb/panTilt resolve their channels in the core).
@@ -316,11 +424,11 @@ export function buildModifiersBin(
         const idx = idToIndex.get(id);
         if (idx !== undefined) mask[idx >> 3]! |= 1 << (idx & 7);
       }
-      w.u16(mask.length);
-      for (const b of mask) w.u8(b);
+      w.u32(mask.length);
+      w.bytesOf(mask);
     }
     else {
-      w.u16(0);
+      w.u32(0);
     }
 
     const params = encodeParams(manifest.params, m.params, { ticks: resolved.ticks });
@@ -331,30 +439,31 @@ export function buildModifiersBin(
   return { packet: w.toPacket(TYPE_MODIFIERS_BIN), plugins };
 }
 
-// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 6) ─────────────────────────
+// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 7) ─────────────────────────
 // Motion and texture layers of the effect editor (plan §3.2). Payload (see
 // rs-engine/core/src/bin_protocol.rs `parse_effects_bin`):
-//   u8 version(6); u16 count; per effect:
+//   u8 version(7); u32 count; per effect:
 //   u32 key (FNV-1a of the id); u8 nTypes; u8[] channel types (category);
-//   u16 maskBytes; u8[] mask (bit i = fixture at layout index i);
+//   u32 maskBytes; u8[] mask (bit i = fixture at layout index i);
 //   timing motion; timing texture   (timing = speed; u8 playback; f32 cycle)
 //   u16 nSegments; per segment:
 //     f32 start, end; u8 view (VIEW_FACE_ID, missing = top; origin, target and
 //     ranks are in that face's canvas coordinates); u8 blend (ELEMENT_BLEND_ID);
 //     u16 row (timeline row, 0 = top; the engine composites bottom → top); u8 kind; u8 front; f32 originX, originY, targetX, targetY, radius, width;
 //     f32 attack, hold, release, gap; u16 repeat; u8 easing; f32 strength;
-//     u8 patternOrder; u8 patternFold; u16 rankCount; u16 rankEntries;
-//     { u16 fixtureIndex; u16 head; u16 rank }   (resolved + folded in effects/pattern.ts;
-//     head = beam index, ALL_HEADS 0xFFFF = the whole fixture)
+//     u8 patternOrder; u8 patternFold; u32 rankCount; u32 rankEntries;
+//     { u32 fixtureIndex; u32 head; u32 rank }   (resolved + folded in effects/pattern.ts;
+//     head = beam index, ALL_HEADS 0xFFFFFFFF = the whole fixture)
 //   u16 nTextures; per texture:
 //     f32 start, end; u8 view (VIEW_FACE_ID, missing = top; area and front
 //     anchor in that face); u8 blend; u16 row; u8 kind; u8 anchor; f32 areaX, areaY, areaW, areaH;
 //     f32[32] strength LUT; f32[8] params
-// Size: 47 bytes per effect + types + mask, 67 per segment (+ 6 per rank),
-// 190 per texture.
+// Size: 49 bytes per effect + types + mask, 71 per segment (+ 12 per rank),
+// 190 per texture. v7 (ABI 11) widened the effect count, mask length, rank
+// count and rank entries to u32 (any number of effects, fixtures and heads).
 
 /** Version byte of the effects packet. */
-export const EFFECTS_BIN_VERSION = 6;
+export const EFFECTS_BIN_VERSION = 7;
 /** Entries of a texture's strength LUT (sampled at i / 31). */
 export const STRENGTH_LUT_SIZE = 32;
 /** Param slots per texture. */
@@ -378,8 +487,8 @@ const EASING_ID: Record<MotionSegment['easing'], number> = { 'linear': 0, 'ease-
 const PATTERN_ORDER_ID: Record<string, number> = { drawn: 0, patch: 1 };
 /** Wire fold (informational): n for every n-th, 0 for pairs, halves and random. */
 const patternFoldId = (fold: unknown) => (typeof fold === 'number' ? Math.max(1, Math.min(255, Math.round(fold))) : 0);
-/** Head of a packet 0x17 v3 rank entry that ranks every head of the fixture. */
-export const ALL_HEADS = 0xffff;
+/** Head of a packet 0x17 rank entry that ranks every head of the fixture. */
+export const ALL_HEADS = 0xffffffff;
 
 /** Param slots of sparkle and strobe (rs-engine texture.rs `sparkle_param` / `strobe_param`). */
 export const SPARKLE_PARAMS: readonly { key: string; default: number }[] = [
@@ -477,7 +586,7 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
 
   const w = new BufWriter();
   w.u8(EFFECTS_BIN_VERSION);
-  w.u16(effects.length);
+  w.u32(effects.length);
   for (const effect of effects) {
     w.u32(fixtureIdHash(effect.id));
 
@@ -492,8 +601,8 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
       const idx = indexById.get(id);
       if (idx !== undefined) mask[idx >> 3]! |= 1 << (idx & 7);
     }
-    w.u16(mask.length);
-    for (const b of mask) w.u8(b);
+    w.u32(mask.length);
+    w.bytesOf(mask);
 
     // Layer timings with the effect's common cycle in each layer's unit.
     const types = new Set<string>(CHANNEL_CATEGORIES.find(c => c.id === effect.category)?.types ?? []);
@@ -540,12 +649,12 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
       const wire = entries
         .map(e => [indexById.get(e.fixtureId) ?? indexById.get(String(e.fixtureId)), e.head ?? ALL_HEADS, e.rank] as const)
         .filter((e): e is readonly [number, number, number] => e[0] !== undefined);
-      w.u16(Math.min(0xffff, rankCount));
-      w.u16(Math.min(0xffff, wire.length));
-      for (const [index, head, rank] of wire.slice(0, 0xffff)) {
-        w.u16(index);
-        w.u16(head);
-        w.u16(rank);
+      w.u32(rankCount);
+      w.u32(wire.length);
+      for (const [index, head, rank] of wire) {
+        w.u32(index);
+        w.u32(head);
+        w.u32(rank);
       }
     }
 

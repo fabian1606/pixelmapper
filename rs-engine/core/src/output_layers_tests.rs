@@ -94,23 +94,25 @@ fn packets_replace_and_reject_malformed() {
 fn render_writes_final_output() {
     let mut e = EffectEngine::new();
     // One DIMMER channel at dmx 0 with a static chaser value of 200, range 0–255.
+    // Layout v4: count, group, hash, channels; dmx, type, x/y/z, resolution, no fine bytes, range, head.
     let mut layout = 12f32.to_le_bytes().to_vec();
-    layout.extend_from_slice(&1u16.to_le_bytes());
-    layout.extend_from_slice(&0u16.to_le_bytes());
+    layout.extend_from_slice(&1u32.to_le_bytes());
+    layout.extend_from_slice(&0u32.to_le_bytes());
     layout.extend_from_slice(&1000u32.to_le_bytes());
-    layout.extend_from_slice(&1u16.to_le_bytes());
-    layout.extend_from_slice(&0u16.to_le_bytes());
+    layout.extend_from_slice(&1u32.to_le_bytes());
+    layout.extend_from_slice(&0u32.to_le_bytes());
     layout.push(13);
     for v in [0.5f32, 0.5, 0.0] { layout.extend_from_slice(&v.to_le_bytes()); }
     layout.push(1);
-    layout.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    layout.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    layout.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    layout.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
     layout.extend_from_slice(&[0, 255]);
-    layout.extend_from_slice(&0u16.to_le_bytes());
+    layout.extend_from_slice(&0u32.to_le_bytes());
     assert_eq!(e.dispatch_bin(0x14, &layout), 1);
-    let mut chan = 1u16.to_le_bytes().to_vec();
-    chan.extend_from_slice(&1u16.to_le_bytes());
-    chan.extend_from_slice(&0u16.to_le_bytes());
+    // Channels v3: one entry with one dmx index (u32 each).
+    let mut chan = 1u32.to_le_bytes().to_vec();
+    chan.extend_from_slice(&1u32.to_le_bytes());
+    chan.extend_from_slice(&0u32.to_le_bytes());
     chan.extend_from_slice(&[1, 0, 0]);
     for _ in 0..2 {
         chan.push(1);

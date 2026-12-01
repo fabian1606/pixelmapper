@@ -12,10 +12,10 @@ use crate::texture::{sparkle, strobe, TEXTURE_PARAM_COUNT};
 /// Engine with one DIMMER (value 200) per (x, y) position.
 fn dimmers_xy(points: &[(f32, f32)]) -> EffectEngine {
     let mut w = W::default();
-    w.f32(12.0).u16(points.len() as u16);
+    w.f32(12.0).u32(points.len() as u32);
     for (g, &(x, y)) in points.iter().enumerate() {
-        w.u16(g as u16).u32(1000 + g as u32).u16(1);
-        w.u16(g as u16).u8(13).f32(x).f32(y).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(0);
+        w.u32(g as u32).u32(1000 + g as u32).u32(1);
+        w.u32(g as u32).u8(13).f32(x).f32(y).f32(0.0).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(0);
     }
     let mut e = EffectEngine::new();
     assert_eq!(e.dispatch_bin(0x14, &w.0), points.len() as i32);
@@ -126,13 +126,13 @@ fn pattern_head_ranks_win_over_the_fixture_rank() {
     // Fixture 0: four heads (DMX 0–3) ranked 0,1,0,1 per head; fixture 1:
     // one head (DMX 4) ranked 0 as a whole fixture.
     let mut w = W::default();
-    w.f32(12.0).u16(2);
-    w.u16(0).u32(1000).u16(4);
+    w.f32(12.0).u32(2);
+    w.u32(0).u32(1000).u32(4);
     for h in 0..4u16 {
-        w.u16(h).u8(13).f32(0.1 + h as f32 * 0.1).f32(0.5).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(h);
+        w.u32(h.into()).u8(13).f32(0.1 + h as f32 * 0.1).f32(0.5).f32(0.0).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(h.into());
     }
-    w.u16(1).u32(1001).u16(1);
-    w.u16(4).u8(13).f32(0.9).f32(0.5).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(0);
+    w.u32(1).u32(1001).u32(1);
+    w.u32(4).u8(13).f32(0.9).f32(0.5).f32(0.0).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(0);
     let mut e = EffectEngine::new();
     assert_eq!(e.dispatch_bin(0x14, &w.0), 2);
     let c = fixed(200.0);

@@ -8,18 +8,21 @@ All configuration from the engine-store to the render engine uses one compact bi
 
 ## Frame Format
 
-Every packet is wrapped in a 5-byte header:
+The builders (`buildLayoutBin`, `buildChannelsBin`, `buildModifiersBin`, `buildEffectsBin`) return an *engine frame* with a 5-byte header (ABI 11):
 
 ```
-[0xAA][0x55][type: u8][len_lo: u8][len_hi: u8][payload × len]
+[type: u8][len: u32 LE][payload × len]
 ```
 
-- `0xAA 0x55` — magic bytes for synchronization
 - `type` — packet type constant
-- `len` — payload length as little-endian u16
+- `len` — payload length (any size; there is no 64 KB limit)
 - `payload` — type-specific binary data
 
-The ESP32 firmware strips the header via a state-machine parser (`processByte` in `main.cpp`). The engine hosts get the payload without the header: the worker calls `dispatch_bin`, the native host's `engine_dispatch` takes the packet type in a header.
+Engine packets travel as whole messages (worker `postMessage`, Tauri raw IPC body), never through a byte stream, so they carry no sync magic. Callers strip the header with `packet.subarray(ENGINE_FRAME_HEADER)` (= 5) and hand the payload plus the type to the engine: the worker calls `dispatch_bin`, the native host's `engine_dispatch` takes the type in a header. The `BufWriter` writes into a growable `ArrayBuffer` (doubling, presized by the layout and channels builders); a packet is a view of that buffer, or a trimmed copy when more than 1 MiB and a quarter of it would stay unused.
+
+The ESP serial/WebSocket protocol (`extensions/connector-esp/protocol.ts`, `[0xAA][0x55][type][len u16]`) is separate and keeps its framing and 64 KB limit. (The firmware's on-device `engine_dispatch` in `pio/`, `pio-ws/` still expects the pre-plugin formats; on-device rendering is broken anyway, see the note above.)
+
+**Sizes that scale with the project are u32 (ABI 11):** DMX indices, fine-byte indices, fixture counts and indices, channel counts, head indices, rank counts, rank entries and their fixture / head / rank, mask byte counts, and the instance / effect counts. Counts the user authors per element (segments, textures, params, types, plugin index, row, repeat) stay u16 / u8. The Rust parsers check every u32 count against the bytes left (a corrupt count fails instead of allocating) and reject rank-table indices ≥ 2^24 (`MAX_RANK_INDEX`).
 
 ## Packet Types
 
@@ -27,10 +30,10 @@ The ESP32 firmware strips the header via a state-machine parser (`processByte` i
 |----------|-------|-------------|
 | `TYPE_BPM` | `0x10` | Global BPM (f32 LE) — firmware only; the app sets the tempo with the host's `setBpm` |
 | `TYPE_TIMESYNC` | `0x13` | Clock alignment (f32 LE, elapsed ms) — firmware only, no longer sent by the app |
-| `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
-| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
-| `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v3 since ABI 7) |
-| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v6 since ABI 9) |
+| `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v4 since ABI 11) |
+| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v3 since ABI 11) |
+| `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v4 since ABI 11) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v7 since ABI 11) |
 | `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
 | `TYPE_OVERRIDES_BIN` | `0x19` | Fader overrides on the final output (ABI 10, ADR 0005 D1) |
 | `TYPE_HIGHLIGHT_BIN` | `0x1A` | Highlight blink slots on the final output (ABI 10, ADR 0005 D1) |
@@ -60,40 +63,40 @@ Total: 4 bytes payload.
 ```
 Firmware only (not sent by the app). Used for clock alignment via exponential smoothing: `offset = offset * 0.85 + newOffset * 0.15`.
 
-### TYPE_LAYOUT_BIN (0x14, v3)
+### TYPE_LAYOUT_BIN (0x14, v4)
 ```
 [meters_per_unit: f32 LE]   // v3: meters per normalized world unit (STAGE_SIZE_METERS)
-[fixture_count: u16 LE]     // 0 is valid (empty project): 6-byte payload
+[fixture_count: u32 LE]     // 0 is valid (empty project): 8-byte payload
 for each fixture:
-  [group_index: u16 LE]     // position in the flat fixture list
+  [group_index: u32 LE]     // position in the flat fixture list
   [id_hash: u32 LE]         // FNV-1a of the fixture id (stable seeds)
-  [channel_count: u16 LE]
+  [channel_count: u32 LE]
   for each channel:
-    [dmx_index: u16 LE]     // 0-based absolute DMX address
+    [dmx_index: u32 LE]     // 0-based absolute DMX address
     [channel_type_id: u8]   // see channel type table below
     [world_x: f32 LE]       // normalized 0–1 world position
     [world_y: f32 LE]
     [world_z: f32 LE]       // v3: height above the floor, same unit as x/y (fixture.positionZ)
     [resolution: u8]        // 0 = fine byte of another channel, 1 = 8 bit, 2 = 16 bit
-    [fine0: u16 LE]         // dmx index of the fine byte (0xFFFF = none)
-    [fine1: u16 LE]         // reserved (24 bit), 0xFFFF
+    [fine0: u32 LE]         // dmx index of the fine byte (0xFFFFFFFF = none → NO_FINE_BYTE = usize::MAX in the engine)
+    [fine1: u32 LE]         // reserved (24 bit), 0xFFFFFFFF
     [range_min: u8]         // output remap range
     [range_max: u8]
-    [head_index: u16 LE]    // beam index within the fixture (rgb / panTilt heads)
+    [head_index: u32 LE]    // beam index within the fixture (rgb / panTilt heads); the engine struct holds a u16, larger heads fail the packet
 ```
 
-`world_x/world_y` are computed in `buildLayoutBin` with the beam rotation transform (strips: the LED group's center on the sampled curve). The engine groups channels with equal `(group_index, head_index)` into heads and detects their color system (RGB, RGBW, RGBA, CMY) and pan/tilt pairs.
+`world_x/world_y` are computed in `buildLayoutBin` with the beam rotation transform (strips: the LED group's center on the sampled curve), one rotation matrix per fixture (`layout-geometry.ts`, bit-identical to `beamWorld3`). The engine groups channels with equal `(group_index, head_index)` into heads and detects their color system (RGB, RGBW, RGBA, CMY) and pan/tilt pairs.
 
-Per fixture 8 bytes, per channel 24 bytes. Example: 20 fixtures × 4 channels = `5 + 6 + 20×8 + 80×24` = **2,091 bytes**.
+Per fixture 12 bytes, per channel 32 bytes. Example: 20 fixtures × 4 channels = `5 + 8 + 20×12 + 80×32` = **2,813 bytes**; 1M channels ≈ 32 MB.
 
 v3 (ABI 1.3) added `meters_per_unit` and `world_z`. The engine derives the *room* (bounding box of all channel x/y) from the layout and passes it to plugins as `Frame.worldAspect`/`worldDepth`/`metersPerUnit` and per-sample `Sample.z`/`u`/`v` (see `architecture/adr/0001-*.md`, ABI 1.3).
 
-### TYPE_CHAN_BIN (0x15, v2)
+### TYPE_CHAN_BIN (0x15, v3)
 ```
-[entry_count: u16 LE]
+[entry_count: u32 LE]
 for each entry:
-  [dmx_index_count: u16 LE]
-  [dmx_index: u16 LE] × dmx_index_count
+  [dmx_index_count: u32 LE]
+  [dmx_index: u32 LE] × dmx_index_count
   [chaser_config: ChaserConfig]
 ```
 
@@ -111,7 +114,7 @@ for each entry:
 [step_length: f32 LE] × length_count   // step_duration's unit; missing entries = step_duration
 ```
 
-v2 (ABI 2, effect-editor plan §3.1) appends the last four fields; there is no version byte, the ABI handshake guarantees both sides agree. The steps section is the sum of the step lengths; timing in [engine.md](engine.md#effect-timing-abi-2).
+v2 (ABI 2, effect-editor plan §3.1) appends the last four fields; v3 (ABI 11) widens the counts and indices to u32. There is no version byte, the ABI handshake guarantees both sides agree. The steps section is the sum of the step lengths; timing in [engine.md](engine.md#effect-timing-abi-2).
 
 **SpeedConfig encoding:**
 ```
@@ -121,7 +124,7 @@ v2 (ABI 2, effect-editor plan §3.1) appends the last four fields; there is no v
 [beat_offset: f32 LE]
 ```
 
-Channels with identical `chaserConfig` objects (all encoded fields, v2 fields included) are grouped into a single entry by `buildChannelsBin`. This is critical for packet size: if all 80 channels have the same value (common case), the packet contains just **1 entry** regardless of fixture count.
+Channels with identical `chaserConfig` objects (all encoded fields, v2 fields included) are grouped into a single entry by `buildChannelsBin` (`ChaserGrouper`, `chaser-groups.ts`: the same object joins its group directly, other configs are bucketed by a numeric hash and compared field by field; entries and their indices keep first-seen order). This is critical for packet size: if all 80 channels have the same value (common case), the packet contains just **1 entry** regardless of fixture count.
 
 ### TYPE_INTENSITY_BIN (0x18)
 
@@ -153,8 +156,8 @@ Replaces the whole list; count 0 = no highlight. Built by `encodeHighlight(build
 
 ### TYPE_MODIFIERS_BIN (0x16)
 ```
-[version: u8]              // 3 (version 2 without the view byte and version 1 with the direction block are still parsed, view = top)
-[count: u16 LE]
+[version: u8]              // 4 (only this version is parsed)
+[count: u32 LE]
 for each instance:
   [key: u32 LE]            // FNV-1a of the instance id (runtime instance id, seeds)
   [view: u8]               // v3: view face (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right; unknown = top)
@@ -172,34 +175,32 @@ for each instance:
   [grouping_n: u8]
   [grouping_seed: u32 LE]
   [within_offset: u8]      // 0 none, 1 order
-  [rank_entries: u16 LE]   // only for mode order / within_offset order
-  ([fixture_index: u16 LE][rank: u16 LE]) × rank_entries
+  [rank_entries: u32 LE]   // only for mode order / within_offset order
+  ([fixture_index: u32 LE][rank: u32 LE]) × rank_entries
   [type_count: u8]
   [channel_type_id: u8] × type_count     // scalar targets (empty = all; rgb/panTilt: none)
-  [mask_bytes: u16 LE]                   // 0 = all fixtures
+  [mask_bytes: u32 LE]                   // 0 = all fixtures
   [mask: u8] × mask_bytes                // bit i → fixture with group_index i
   [param_count: u16 LE]
   [param: f32 LE] × param_count          // manifest params, encoded in schema order
 ```
 
-Instances whose plugin manifest is unknown to the client are skipped until the plugin resolves. Ranks are resolved in TS (`resolveDistribution`, on the fixture origins projected onto the instance's view face) and sent for targeted fixtures only. The handle (`origin`/`end`) is in the canvas coordinates of the instance's face (see *View faces* below). Params are encoded by `encodeParams(schema, values, { ticks: rankCount })` (`@pixelmapper/plugin-toolchain/params`): number/int/bool/enum(index)/angle 1 slot, point 2, color 3, curve 128 (LUT over its domain), gradient 33, steps 18. Fixed size per instance: 67 bytes + 4 × rank entries + types + mask + 4 × params.
-
-**Size budget:** the u16 frame length caps the payload at 64 KB (the encoder throws beyond). Example: 8 ordered Wave instances on 200 fixtures (two curves each) stay below 16 KB.
+Instances whose plugin manifest is unknown to the client are skipped until the plugin resolves. Ranks are resolved in TS (`resolveDistribution`, on the fixture origins projected onto the instance's view face) and sent for targeted fixtures only. The handle (`origin`/`end`) is in the canvas coordinates of the instance's face (see *View faces* below). Params are encoded by `encodeParams(schema, values, { ticks: rankCount })` (`@pixelmapper/plugin-toolchain/params`): number/int/bool/enum(index)/angle 1 slot, point 2, color 3, curve 128 (LUT over its domain), gradient 33, steps 18. Fixed size per instance: 71 bytes + 8 × rank entries + types + mask + 4 × params. v4 (ABI 11) widened the count, rank entries and mask length to u32; there is no size limit.
 
 ### TYPE_EFFECTS_BIN (0x17)
 
 Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the pattern `group` unit and the "fixtures in each group" repeat).
 
-Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture; the engine accepts only version 6.
+Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture. Version 7 (ABI 11) widens the effect count, mask length, rank count and rank entries to u32 (`ALL_HEADS` = 0xFFFFFFFF); the engine accepts only version 7.
 
 ```
-[version: u8]              // 6
-[count: u16 LE]
+[version: u8]              // 7
+[count: u32 LE]
 for each effect:
   [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
   [type_count: u8]
   [channel_type_id: u8] × type_count     // the category's channel types (CHANNEL_CATEGORIES)
-  [mask_bytes: u16 LE]                   // always sent by the encoder (0 = all fixtures)
+  [mask_bytes: u32 LE]                   // always sent by the encoder (0 = all fixtures)
   [mask: u8] × mask_bytes                // bit i → fixture with group_index i
   [motion timing]                        // timing = SpeedConfig, [playback: u8], [cycle: f32 LE]
   [texture timing]                       //   cycle: common restart in the layer's unit (0 = none)
@@ -219,10 +220,10 @@ for each effect:
     [easing: u8]                         // 0 linear, 1 ease-in, 2 ease-out, 3 ease-in-out
     [strength: f32]                      // 0–1
     [pattern_order: u8][pattern_fold: u8]    // 0 drawn, 1 patch; fold n = every n-th, 0 = pairs / halves / random (informational)
-    [rank_count: u16 LE]                 // v2: distinct folded ranks (s = rank / rank_count)
-    [rank_entries: u16 LE]               // pattern only: ranks resolved + folded in TS (effects/pattern.ts)
-    ([fixture_index: u16 LE][head: u16 LE][rank: u16 LE]) × rank_entries
-                                         // v3: head = beam index (layout head index), 0xFFFF = every head
+    [rank_count: u32 LE]                 // v2: distinct folded ranks (s = rank / rank_count)
+    [rank_entries: u32 LE]               // pattern only: ranks resolved + folded in TS (effects/pattern.ts)
+    ([fixture_index: u32 LE][head: u32 LE][rank: u32 LE]) × rank_entries
+                                         // v3: head = beam index (layout head index), 0xFFFFFFFF = every head
                                          //   of the fixture; a head rank wins over its fixture's rank;
                                          //   samples without a rank stay dark
   [texture_count: u16 LE]
@@ -240,11 +241,11 @@ for each effect:
                                          // strobe: rate (period in beats, or Hz in a time-mode texture layer; 0 = 1/4 beat / 10 Hz), flash (on fraction), scatter (0–1), 0…
 ```
 
-Sizes: 47 bytes per effect + types + mask, 67 per segment (+ 6 per rank), 190 per texture.
+Sizes: 49 bytes per effect + types + mask, 71 per segment (+ 12 per rank), 190 per texture.
 
-**Element blend (v6):** the parser sorts segments and textures by `row`, highest first (stable; texture seeds keep the wire index), and composites them bottom → top (`rs-engine/core/src/blend.rs`). Motion starts at 0 and blends each active content segment's value `v` (strength × envelope × spot falloff; 0 where a pattern has no rank), then multiplies by every multiply (Intersect) segment's `v` and every subtract segment's `1 − v` whatever their row; textures start at 1 and blend each gain `1 − k × (1 − n)` (textures with `k` 0 at a sample are skipped), and the mask is scaled by the texture result. Inactive elements are transparent. The defaults (motion `add`, texture `multiply`) reproduce v5. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
+**Element blend (v6):** the parser sorts segments and textures by `row`, highest first (stable; texture seeds keep the wire index), and composites them bottom → top (`rs-engine/core/src/blend.rs`). Motion starts at 0 and blends each active content segment's value `v` (strength × envelope × spot falloff; 0 where a pattern has no rank), then multiplies by every multiply (Intersect) segment's `v` and every subtract segment's `1 − v` whatever their row; textures start at 1 and blend each gain `1 − k × (1 − n)` (textures with `k` 0 at a sample are skipped), and the mask is scaled by the texture result. Inactive elements are transparent. The defaults (motion `add`, texture `multiply`) reproduce v5. The engine rejects other versions, truncated payloads and trailing bytes (-1).
 
-### View faces (0x16 v3, 0x17 v5)
+### View faces (0x16 v3+, 0x17 v5+)
 
 Every modifier instance and every effect *element* (motion segment, texture, step gradient) computes in 2D on the projection of the heads onto its *view face* (view faces plan, Phase 5; table in `app/utils/views/view-faces.ts`, mirrored by `rs-engine/core/src/view.rs`, shared vectors `view_vectors.json`). The host stores the face on the instance (`ModifierInstance.view`) and on each element (`MotionSegment.view`, `Texture.view`, `StepGradient.view`; missing = top, a new element takes the current canvas face) and sends its id: 0x16 one byte per instance, 0x17 v5 one byte per segment and per texture (gradients are baked into the step values on the host, in the gradient's face). One effect can mix faces: segments in different rows still add up into one mask (e.g. a `pattern` in top selecting towers plus a `travel` in front sweeping floor → top). Origins, targets, handles, areas and pattern ranks are in the element's face canvas coordinates (u right, v down; side faces have v = −height); pattern ranks are computed per segment on the heads projected onto the segment's face. `top` is the identity, so top-view projects encode the same coordinates as before. The layout packet is unchanged: it carries the true 3D head positions and the engine projects them.
 

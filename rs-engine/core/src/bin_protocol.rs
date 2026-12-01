@@ -1,9 +1,10 @@
 // ── Binary protocol ──────────────────────────────
 //
-// Payload parsers (the 5-byte framing header is stripped by the caller).
-// See architecture/binary-protocol.md.
-//   0x14 TYPE_LAYOUT_BIN     fixtures, channels, heads (v2)
-//   0x15 TYPE_CHAN_BIN       chaser configs
+// Payload parsers (the 5-byte engine frame header `u8 type; u32 length` is
+// stripped by the caller). See architecture/binary-protocol.md. Every count
+// and index that scales with the project is a u32 (ABI 11).
+//   0x14 TYPE_LAYOUT_BIN     fixtures, channels, heads (v4)
+//   0x15 TYPE_CHAN_BIN       chaser configs (v3)
 //   0x16 TYPE_MODIFIERS_BIN  modifier instances (replaces TYPE_FX_BIN)
 //   0x17 TYPE_EFFECTS_BIN    effect motion + texture layers (effect editor)
 //   0x18 TYPE_INTENSITY_BIN  intensity factors (master / group dimmers)
@@ -18,20 +19,27 @@ use crate::output_layers::HighlightSlot;
 use crate::motion::{Easing, Envelope, Front, MotionKind, Segment};
 use crate::signatures::Signature;
 use crate::texture::{Anchor, Texture, TextureKind, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
-use crate::types::{BlendMode, ChaserConfig, EffectDirection, OutputMode, Playback, SpeedConfig, SpeedMode};
+use crate::types::{BlendMode, ChaserConfig, OutputMode, Playback, SpeedConfig, SpeedMode};
 use crate::view::ViewFace;
 
-/// Current version byte of the modifiers packet (v3: view face byte per instance).
-pub const MODIFIERS_BIN_VERSION: u8 = 3;
-/// Previous version byte (distribution block, ADR A20, no view face = top); still parsed.
-pub const MODIFIERS_BIN_VERSION_V2: u8 = 2;
-/// Legacy version byte (direction block); still parsed and mapped.
-pub const MODIFIERS_BIN_VERSION_V1: u8 = 1;
+/// Version byte of the modifiers packet (v3: view face byte per instance;
+/// v4: u32 count, rank entries and mask length). Only this version is parsed.
+pub const MODIFIERS_BIN_VERSION: u8 = 4;
 /// Version byte of the effects packet (0x17; v5: view face byte per motion
-/// segment and per texture; v6: blend byte and timeline row per element).
-pub const EFFECTS_BIN_VERSION: u8 = 6;
-/// Pattern rank entry head of packet 0x17 v3: the rank applies to every head.
-pub const ALL_HEADS: u16 = 0xFFFF;
+/// segment and per texture; v6: blend byte and timeline row per element;
+/// v7: u32 count, mask length, rank count and rank entries).
+pub const EFFECTS_BIN_VERSION: u8 = 7;
+/// Pattern rank entry head of packet 0x17: the rank applies to every head.
+pub const ALL_HEADS: u32 = 0xFFFF_FFFF;
+/// Wire value of a layout fine-byte field without a fine byte (u32).
+pub const NO_FINE_BYTE_WIRE: u32 = 0xFFFF_FFFF;
+/// `LayoutChannelEntry::fine_offsets` value without a fine byte. Never a
+/// valid buffer index, so every bounds-checked consumer treats it as "none".
+pub const NO_FINE_BYTE: usize = usize::MAX;
+/// Upper bound (exclusive) of rank-table indices and ranks (fixture index,
+/// head, rank): 16.7 M. Rank tables are dense vectors, so a corrupt index
+/// must not allocate gigabytes; real projects stay far below.
+pub const MAX_RANK_INDEX: usize = 1 << 24;
 
 // ── Cursor ───────────────────────────────────────
 
@@ -73,15 +81,27 @@ impl<'a> Cursor<'a> {
         Some(LayerTiming { speed: self.speed()?, playback: Playback::from_id(self.u8()?), cycle: self.f32()?.max(0.0) })
     }
 
-    /// Fixture mask: `u16 maskBytes (0 = all); u8[] mask` (bit i = group i).
+    /// Bytes left to read.
+    fn remaining(&self) -> usize { self.data.len().saturating_sub(self.pos) }
+
+    /// A u32 count of items of at least `min_bytes` each; `None` when the
+    /// payload cannot hold that many (guards allocations against bogus counts).
+    fn count(&mut self, min_bytes: usize) -> Option<usize> {
+        let n = self.u32()? as usize;
+        if n.checked_mul(min_bytes)? > self.remaining() { return None; }
+        Some(n)
+    }
+
+    /// Fixture mask: `u32 maskBytes (0 = all); u8[] mask` (bit i = group i).
     fn fixture_mask(&mut self) -> Option<Option<Vec<bool>>> {
-        let mask_bytes = self.u16()? as usize;
+        let mask_bytes = self.count(1)?;
         if mask_bytes == 0 {
             return Some(None);
         }
+        let bytes = self.data.get(self.pos..self.pos + mask_bytes)?;
+        self.pos += mask_bytes;
         let mut mask = Vec::with_capacity(mask_bytes * 8);
-        for _ in 0..mask_bytes {
-            let b = self.u8()?;
+        for &b in bytes {
             for bit in 0..8 {
                 mask.push(b & (1 << bit) != 0);
             }
@@ -89,29 +109,7 @@ impl<'a> Cursor<'a> {
         Some(Some(mask))
     }
 
-    /// v1 direction block, mapped onto a distribution:
-    /// `u8 direction; f32 originX, originY, angle, fanning; u8 reverse`.
-    fn legacy_direction(&mut self) -> Option<Distribution> {
-        let direction = EffectDirection::from_id(self.u8()?);
-        let origin = (self.f32()?, self.f32()?);
-        let angle = self.f32()?;
-        let fanning = self.f32()?;
-        let reverse = self.u8()? != 0;
-        // The handle length is the former fanning (one cycle per `fanning`).
-        let len = if direction == EffectDirection::Angular { 0.1 } else { fanning };
-        let end = (origin.0 + angle.cos() * len, origin.1 + angle.sin() * len);
-        let mode = match direction {
-            _ if fanning == 0.0 => Mode::None,
-            EffectDirection::Linear => Mode::Linear,
-            EffectDirection::Radial => Mode::Radial,
-            EffectDirection::Symmetrical => Mode::Mirror,
-            EffectDirection::Angular => Mode::Conical,
-            EffectDirection::None => Mode::None,
-        };
-        Some(Distribution { mode, origin, end, reverse, ..Default::default() })
-    }
-
-    /// v2 distribution block (see `parse_modifiers_bin`); ranks by layout index.
+    /// Distribution block (see `parse_modifiers_bin`); ranks by layout index.
     fn distribution(&mut self) -> Option<Distribution> {
         let scope = if self.u8()? == 1 { Scope::Within } else { Scope::Across };
         let mode = Mode::from_id(self.u8()?);
@@ -122,12 +120,12 @@ impl<'a> Cursor<'a> {
         let grouping_n = (self.u8()? as u32).max(1);
         let grouping_seed = self.u32()?;
         let within_order = self.u8()? == 1;
-        let entries = self.u16()? as usize;
+        let entries = self.count(8)?;
         let mut ranks: Vec<i32> = Vec::new();
         let mut rank_count = 0u32;
         for _ in 0..entries {
-            let index = self.u16()? as usize;
-            let rank = self.u16()? as i32;
+            let index = rank_index(self.u32()?)?;
+            let rank = rank_index(self.u32()?)? as i32;
             if ranks.len() <= index {
                 ranks.resize(index + 1, -1);
             }
@@ -159,35 +157,52 @@ impl<'a> Cursor<'a> {
     }
 }
 
-// ── Layout (0x14, v3) ────────────────────────────
+/// A rank-table index or rank below `MAX_RANK_INDEX`, else `None` (corrupt).
+fn rank_index(v: u32) -> Option<usize> {
+    let v = v as usize;
+    (v < MAX_RANK_INDEX).then_some(v)
+}
+
+/// A layout fine-byte field: `NO_FINE_BYTE_WIRE` → `NO_FINE_BYTE`.
+fn fine_byte(v: u32) -> usize {
+    if v == NO_FINE_BYTE_WIRE { NO_FINE_BYTE } else { v as usize }
+}
+
+// ── Layout (0x14, v4) ────────────────────────────
+
+/// Bytes of one layout channel record (v4).
+const LAYOUT_CHANNEL_BYTES: usize = 32;
 
 /// Parses fixtures → channels:
-/// `f32 metersPerUnit; u16 count; { u16 group; u32 idHash; u16 channels;
-/// { u16 dmx; u8 type; f32 x; f32 y; f32 z; u8 resolution; u16 fine0;
-/// u16 fine1; u8 rangeMin; u8 rangeMax; u16 head } }` (v3 adds
-/// `metersPerUnit` and `z`, ABI v1.3).
+/// `f32 metersPerUnit; u32 count; { u32 group; u32 idHash; u32 channels;
+/// { u32 dmx; u8 type; f32 x; f32 y; f32 z; u8 resolution; u32 fine0;
+/// u32 fine1; u8 rangeMin; u8 rangeMax; u32 head } }` (v3 added
+/// `metersPerUnit` and `z`, ABI v1.3; v4 widened counts and indices to u32,
+/// fine 0xFFFFFFFF = none → `NO_FINE_BYTE`, ABI 11).
 pub fn parse_layout_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn parse(c: &mut Cursor) -> Option<(f32, Vec<LayoutEntry>)> {
         let meters_per_unit = c.f32()?;
-        let count = c.u16()? as usize;
+        let count = c.count(12)?;
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
-            let group_index = c.u16()? as usize;
+            let group_index = c.u32()? as usize;
             let id_hash = c.u32()?;
-            let n = c.u16()? as usize;
+            let n = c.count(LAYOUT_CHANNEL_BYTES)?;
             let mut channels = Vec::with_capacity(n);
             for _ in 0..n {
                 channels.push(LayoutChannelEntry {
-                    dmx_index: c.u16()? as usize,
+                    dmx_index: c.u32()? as usize,
                     channel_type_id: c.u8()?,
                     world_x: c.f32()?,
                     world_y: c.f32()?,
                     world_z: c.f32()?,
                     resolution: c.u8()?,
-                    fine_offsets: [c.u16()? as usize, c.u16()? as usize],
+                    fine_offsets: [fine_byte(c.u32()?), fine_byte(c.u32()?)],
                     range_min: c.u8()?,
                     range_max: c.u8()?,
-                    head_index: c.u16()?,
+                    // `LayoutChannelEntry::head_index` is u16 (engine-owned
+                    // struct): heads per fixture above 65,535 do not fit.
+                    head_index: u16::try_from(c.u32()?).ok()?,
                 });
             }
             entries.push(LayoutEntry { group_index, id_hash, channels });
@@ -205,22 +220,23 @@ pub fn parse_layout_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     }
 }
 
-// ── Channels (0x15, v2) ──────────────────────────
+// ── Channels (0x15, v3) ──────────────────────────
 
 /// Parses chaser configs shared by several DMX indices:
-/// `u16 count; { u16 n; u16[] dmx; chaser }` with `chaser = u8 steps;
+/// `u32 count; { u32 n; u32[] dmx; chaser }` with `chaser = u8 steps;
 /// u8 activeEditStep; u8 isPlaying; speed stepDuration; speed fadeDuration;
 /// f32[steps] values; u8 playback; f32 cycle; u8 lengthCount;
-/// f32[lengthCount] stepLengths` (v2 appends the last four fields).
+/// f32[lengthCount] stepLengths` (v2 appended the last four fields; v3
+/// widened the counts and DMX indices to u32, ABI 11).
 pub fn parse_channels_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn parse(c: &mut Cursor) -> Option<Vec<ChannelEntry>> {
-        let count = c.u16()? as usize;
+        let count = c.count(4)?;
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
-            let n = c.u16()? as usize;
+            let n = c.count(4)?;
             let mut dmx_indices = Vec::with_capacity(n);
             for _ in 0..n {
-                dmx_indices.push(c.u16()? as usize);
+                dmx_indices.push(c.u32()? as usize);
             }
             entries.push(ChannelEntry { dmx_indices, chaser: c.chaser()? });
         }
@@ -242,7 +258,7 @@ pub fn parse_channels_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 /// Replaces the whole list (an empty packet = everything at full).
 pub fn parse_intensity_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn parse(c: &mut Cursor) -> Option<Vec<(usize, f32)>> {
-        let count = c.u32()? as usize;
+        let count = c.count(8)?;
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             entries.push((c.u32()? as usize, c.f32()?));
@@ -317,34 +333,31 @@ pub fn parse_highlight_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Modifiers (0x16) ─────────────────────────────
 
 /// Parses modifier instances:
-/// `u8 version(3); u16 count; { u32 key; u8 view; u16 plugin; u8 signature;
+/// `u8 version(4); u32 count; { u32 key; u8 view; u16 plugin; u8 signature;
 /// u8 output; u8 blend; f32 strength; speed; distribution; u8 nTypes;
-/// u8[] types; u16 maskBytes (0 = all); u8[] mask; u16 nParams; f32[] params }`
+/// u8[] types; u32 maskBytes (0 = all); u8[] mask; u16 nParams; f32[] params }`
 /// with `distribution = u8 scope; u8 mode; f32 originX, originY, endX, endY;
 /// u8 reverse; u8 groupingKind; u8 groupingN; u32 groupingSeed;
-/// u8 withinOffset; u16 rankEntries; { u16 fixtureIndex; u16 rank }`.
+/// u8 withinOffset; u32 rankEntries; { u32 fixtureIndex; u32 rank }`.
 /// `view` is the instance's view face (`ViewFace::from_id`, unknown = top).
-/// Version 2 (no view byte, top) and version 1 (direction block instead of
-/// distribution, top) are mapped.
+/// Only version 4 is accepted.
 pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn parse(c: &mut Cursor) -> Option<Vec<ModifierInstance>> {
-        let version = c.u8()?;
-        if version != MODIFIERS_BIN_VERSION && version != MODIFIERS_BIN_VERSION_V2 && version != MODIFIERS_BIN_VERSION_V1 {
+        if c.u8()? != MODIFIERS_BIN_VERSION {
             return None;
         }
-        let count = c.u16()? as usize;
+        let count = c.count(1)?;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let key = c.u32()?;
-            // v3: view face of the instance (older versions: top).
-            let view = if version == MODIFIERS_BIN_VERSION { ViewFace::from_id(c.u8()?) } else { ViewFace::Top };
+            let view = ViewFace::from_id(c.u8()?);
             let plugin = c.u16()? as u32;
             let signature = Signature::from_id(c.u8()?)?;
             let output = OutputMode::from_id(c.u8()?);
             let blend = BlendMode::from_id(c.u8()?);
             let strength = c.f32()?.clamp(0.0, 1.0);
             let speed = c.speed()?;
-            let distribution = if version == MODIFIERS_BIN_VERSION_V1 { c.legacy_direction()? } else { c.distribution()? };
+            let distribution = c.distribution()?;
             let n_types = c.u8()? as usize;
             let mut channel_types = Vec::with_capacity(n_types);
             for _ in 0..n_types {
@@ -376,22 +389,22 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Effects (0x17) ───────────────────────────────
 
 /// Parses effects (motion + texture layers of the effect editor):
-/// `u8 version(6); u16 count; { u32 key; u8 nTypes; u8[] types;
-/// u16 maskBytes; u8[] mask; timing motion; timing texture;
+/// `u8 version(7); u32 count; { u32 key; u8 nTypes; u8[] types;
+/// u32 maskBytes; u8[] mask; timing motion; timing texture;
 /// u16 nSegments; segment[]; u16 nTextures; texture[] }` with
 /// `timing = speed; u8 playback; f32 cycle`,
 /// `segment = f32 start, end; u8 view; u8 blend; u16 row; u8 kind; u8 front; f32 originX, originY,
 /// targetX, targetY, radius, width; f32 attack, hold, release, gap;
-/// u16 repeat; u8 easing; f32 strength; u8 order; u8 fold; u16 rankCount;
-/// u16 rankEntries; { u16 fixtureIndex; u16 head; u16 rank }` (ranks
-/// already resolved and folded in the host; head 0xFFFF = every head of
+/// u16 repeat; u8 easing; f32 strength; u8 order; u8 fold; u32 rankCount;
+/// u32 rankEntries; { u32 fixtureIndex; u32 head; u32 rank }` (ranks
+/// already resolved and folded in the host; head 0xFFFFFFFF = every head of
 /// the fixture) and `texture = f32 start, end; u8 view; u8 blend; u16 row; u8 kind;
 /// u8 anchor; f32 areaX, areaY, areaW, areaH; f32[32] strength LUT;
 /// f32[8] params`. `view` is the element's view face (`ViewFace::from_id`,
 /// unknown = top): a segment's origin / target / ranks and a texture's area
 /// are in that face's canvas coordinates. `blend` = `ElementBlend::from_id`,
 /// `row` = timeline row (0 = top); elements composite bottom → top. Only
-/// version 6 is accepted. See
+/// version 7 is accepted. See
 /// architecture/binary-protocol.md.
 pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn segment(c: &mut Cursor) -> Option<Segment> {
@@ -415,28 +428,29 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         // and folds the ranks); s = rank / rankCount.
         let _order = c.u8()?;
         let _fold = c.u8()?;
-        let rank_count = c.u16()? as u32;
-        let entries = c.u16()? as usize;
+        let rank_count = c.u32()?;
+        let entries = c.count(12)?;
         let mut ranks: Vec<i32> = Vec::new();
         let mut head_ranks: Vec<Vec<i32>> = Vec::new();
         for _ in 0..entries {
-            let index = c.u16()? as usize;
-            let head = c.u16()?;
-            let rank = c.u16()? as i32;
+            let index = rank_index(c.u32()?)?;
+            let head = c.u32()?;
+            let rank = rank_index(c.u32()?)? as i32;
             if head == ALL_HEADS {
                 if ranks.len() <= index {
                     ranks.resize(index + 1, -1);
                 }
                 ranks[index] = rank;
             } else {
+                let head = rank_index(head)?;
                 if head_ranks.len() <= index {
                     head_ranks.resize(index + 1, Vec::new());
                 }
                 let heads = &mut head_ranks[index];
-                if heads.len() <= head as usize {
-                    heads.resize(head as usize + 1, -1);
+                if heads.len() <= head {
+                    heads.resize(head + 1, -1);
                 }
-                heads[head as usize] = rank;
+                heads[head] = rank;
             }
         }
         let distribution = Segment::distribution_for(kind, origin, target, radius, ranks, rank_count);
@@ -467,7 +481,7 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         if c.u8()? != EFFECTS_BIN_VERSION {
             return None;
         }
-        let count = c.u16()? as usize;
+        let count = c.count(1)?;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let key = c.u32()?;
@@ -510,3 +524,9 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         _ => -1,
     }
 }
+
+// ── Tests ────────────────────────────────────────
+
+#[cfg(test)]
+#[path = "bin_protocol_tests.rs"]
+mod tests;

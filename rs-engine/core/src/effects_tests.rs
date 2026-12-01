@@ -30,14 +30,17 @@ struct Speed(u8, f32, f32, f32);
 /// Beat speed of `beats` with `offset`.
 fn beats(beats: f32, offset: f32) -> Speed { Speed(1, 500.0, beats, offset) }
 
+/// u32 "none" sentinel of the layout fine bytes and the rank-entry head (every head).
+const NF: u32 = 0xFFFF_FFFF;
+
 /// Fixtures with one channel list each: (dmx, type) at x = `xs[i]`, y = 0.5.
 fn layout(fixtures: &[(f32, Vec<(u16, u8)>)]) -> Vec<u8> {
     let mut w = W::default();
-    w.f32(12.0).u16(fixtures.len() as u16);
+    w.f32(12.0).u32(fixtures.len() as u32);
     for (g, (x, chs)) in fixtures.iter().enumerate() {
-        w.u16(g as u16).u32(1000 + g as u32).u16(chs.len() as u16);
+        w.u32(g as u32).u32(1000 + g as u32).u32(chs.len() as u32);
         for &(dmx, ty) in chs {
-            w.u16(dmx).u8(ty).f32(*x).f32(0.5).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(0);
+            w.u32(dmx.into()).u8(ty).f32(*x).f32(0.5).f32(0.0).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(0);
         }
     }
     w.0
@@ -59,12 +62,12 @@ fn fixed(v: f32) -> Chaser {
     Chaser { values: vec![v], playing: false, step: beats(1.0, 0.0), fade: beats(0.0, 0.0), playback: 0, cycle: 0.0, lengths: vec![] }
 }
 
-/// Channels packet (v2): every `(dmx, chaser)` its own entry.
+/// Channels packet (v3): every `(dmx, chaser)` its own entry.
 fn channels(entries: &[(u16, &Chaser)]) -> Vec<u8> {
     let mut w = W::default();
-    w.u16(entries.len() as u16);
+    w.u32(entries.len() as u32);
     for (dmx, c) in entries {
-        w.u16(1).u16(*dmx);
+        w.u32(1).u32((*dmx).into());
         w.u8(c.values.len() as u8).u8(0).u8(c.playing as u8).speed(c.step).speed(c.fade);
         for &v in &c.values { w.f32(v); }
         w.u8(c.playback).f32(c.cycle).u8(c.lengths.len() as u8);
@@ -147,14 +150,14 @@ fn fx(segs: Vec<Seg>) -> Fx {
     Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![] }
 }
 
-/// Effects packet (0x17 v6: view, blend and row per segment and texture).
+/// Effects packet (0x17 v7: view, blend and row per segment and texture; u32 counts and ranks).
 fn effects(list: &[Fx]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(6).u16(list.len() as u16);
+    w.u8(7).u32(list.len() as u32);
     for (i, e) in list.iter().enumerate() {
         w.u32(0xabc0 + i as u32).u8(e.types.len() as u8);
         for &t in &e.types { w.u8(t); }
-        w.u16(e.mask.len() as u16);
+        w.u32(e.mask.len() as u32);
         for &m in &e.mask { w.u8(m); }
         for (speed, playback, cycle) in [e.motion, e.texture] {
             w.speed(speed).u8(playback).f32(cycle);
@@ -163,9 +166,9 @@ fn effects(list: &[Fx]) -> Vec<u8> {
         for s in &e.segs {
             w.f32(s.start).f32(s.end).u8(s.view).u8(s.blend).u16(s.row).u8(s.kind).u8(s.front).f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(s.radius).f32(s.width);
             for v in s.env { w.f32(v); }
-            w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u16(s.rank_count).u16((s.ranks.len() + s.head_ranks.len()) as u16);
-            for &(f, r) in &s.ranks { w.u16(f).u16(0xFFFF).u16(r); }
-            for &(f, h, r) in &s.head_ranks { w.u16(f).u16(h).u16(r); }
+            w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u32(s.rank_count.into()).u32((s.ranks.len() + s.head_ranks.len()) as u32);
+            for &(f, r) in &s.ranks { w.u32(f.into()).u32(NF).u32(r.into()); }
+            for &(f, h, r) in &s.head_ranks { w.u32(f.into()).u32(h.into()).u32(r.into()); }
         }
         w.u16(e.texs.len() as u16);
         for t in &e.texs {
@@ -597,17 +600,17 @@ fn legacy_infinite_speed_is_static() {
 #[test]
 fn bad_effect_packets_are_rejected() {
     let mut e = dimmers(&[0.0]);
-    assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), -1); // old version 3 (no view byte)
-    assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), -1); // old version 4 (view byte per effect)
-    assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), -1); // old version 5 (no blend / row)
-    assert_eq!(e.dispatch_bin(0x17, &[7, 0, 0]), -1); // unknown version
+    // Former versions (u16 counts and ranks, older element layouts) and unknown ones.
+    for version in [3u8, 4, 5, 6, 8] {
+        assert_eq!(e.dispatch_bin(0x17, &[version, 0, 0, 0, 0]), -1, "version {version}");
+    }
     let mut good = effects(&[fx(vec![travel()])]);
     good.push(0); // trailing byte
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
     good.pop();
     good.pop(); // truncated
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
-    assert_eq!(e.dispatch_bin(0x17, &[6, 0, 0]), 0); // empty list
+    assert_eq!(e.dispatch_bin(0x17, &[7, 0, 0, 0, 0]), 0); // empty list
 }
 
 // ── Phase 5 ──────────────────────────────────────

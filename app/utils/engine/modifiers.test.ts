@@ -9,7 +9,7 @@ import { buildModifiersBin, TYPE_MODIFIERS_BIN } from '~/utils/connectors/binary
 import { getManifest } from '~/utils/plugins/plugin-store';
 import { Fixture } from '~/utils/engine/core/fixture';
 
-/** Decodes the view and distribution blocks of a v3 modifiers packet (test helper, mirrors bin_protocol.rs). */
+/** Decodes the view and distribution blocks of a v4 modifiers packet (test helper, mirrors bin_protocol.rs). */
 function decode(packet: Uint8Array) {
   const v = new DataView(packet.buffer, packet.byteOffset + 5);
   let o = 0;
@@ -18,7 +18,7 @@ function decode(packet: Uint8Array) {
   const u32 = () => { const x = v.getUint32(o, true); o += 4; return x; };
   const f32 = () => { const x = v.getFloat32(o, true); o += 4; return x; };
   const version = u8();
-  const count = u16();
+  const count = u32();
   const out = [];
   for (let i = 0; i < count; i++) {
     u32(); // key
@@ -29,11 +29,11 @@ function decode(packet: Uint8Array) {
       scope: u8(), mode: u8(), origin: [f32(), f32()], end: [f32(), f32()], reverse: u8(),
       grouping: u8(), n: u8(), seed: u32(), withinOffset: u8(), ranks: [] as [number, number][],
     };
-    const entries = u16();
-    for (let e = 0; e < entries; e++) dist.ranks.push([u16(), u16()]);
+    const entries = u32();
+    for (let e = 0; e < entries; e++) dist.ranks.push([u32(), u32()]);
     const nTypes = u8();
     o += nTypes;
-    const maskBytes = u16();
+    const maskBytes = u32();
     o += maskBytes;
     const nParams = u16();
     const params = Array.from({ length: nParams }, f32);
@@ -87,12 +87,13 @@ describe('buildModifiersBin', () => {
     ];
     const { packet, plugins } = buildModifiersBin(mods, [], getManifest);
     expect(plugins).toEqual([wave]);
-    expect(packet[0]).toBe(0xaa);
-    expect(packet[1]).toBe(0x55);
-    expect(packet[2]).toBe(TYPE_MODIFIERS_BIN);
-    // Payload: version 3, count 2.
-    expect(packet[5]).toBe(3);
-    expect(packet[6]! | (packet[7]! << 8)).toBe(2);
+    // Engine frame: u8 type, u32 payload length.
+    const view = new DataView(packet.buffer, packet.byteOffset, packet.length);
+    expect(view.getUint8(0)).toBe(TYPE_MODIFIERS_BIN);
+    expect(view.getUint32(1, true)).toBe(packet.length - 5);
+    // Payload: version 4, u32 count 2.
+    expect(packet[5]).toBe(4);
+    expect(view.getUint32(6, true)).toBe(2);
   });
 
   it('skips instances whose manifest is unknown', () => {
@@ -103,7 +104,7 @@ describe('buildModifiersBin', () => {
   });
 });
 
-describe('buildModifiersBin v3 distribution (M3.4)', () => {
+describe('buildModifiersBin v4 distribution (M3.4)', () => {
   it('round-trips the distribution block and the rank table', () => {
     const fixtures = rowOf(4);
     const m = createModifier(builtinHash(BUILTIN_ALIASES.waveform), {
@@ -115,7 +116,7 @@ describe('buildModifiersBin v3 distribution (M3.4)', () => {
       },
     });
     const { version, instances } = decode(buildModifiersBin([m], fixtures, getManifest).packet);
-    expect(version).toBe(3);
+    expect(version).toBe(4);
     expect(instances[0]!.view).toBe(0); // no view = top
     const d = instances[0]!.dist;
     expect(d).toMatchObject({ scope: 0, mode: 4, reverse: 1, grouping: 2, n: 3, seed: 9, withinOffset: 0 });
@@ -134,15 +135,15 @@ describe('buildModifiersBin v3 distribution (M3.4)', () => {
     expect(d.ranks).toEqual([]);
   });
 
-  it('stays far below the 64 KB frame budget for 200 fixtures', () => {
+  it('keeps 8 ordered instances on 200 fixtures small', () => {
     const fixtures = rowOf(200);
     const mods = Array.from({ length: 8 }, () => createModifier(builtinHash(BUILTIN_ALIASES.waveform), {
       targetChannels: ['DIMMER'], targetFixtureIds: fixtures.map(f => f.id), distribution: { mode: 'order' },
     }));
     const { size, instances } = decode(buildModifiersBin(mods, fixtures, getManifest).packet);
     expect(instances[0]!.dist.ranks.length).toBe(200);
-    // 8 ordered instances × (200 rank entries + mask + params) — documented budget: < 64 KB.
-    expect(size).toBeLessThan(16_000);
+    // 8 ordered instances × (200 rank entries of 8 bytes + mask + params).
+    expect(size).toBeLessThan(24_000);
   });
 });
 

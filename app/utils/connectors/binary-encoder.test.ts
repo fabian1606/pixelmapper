@@ -14,7 +14,7 @@ import type { ChannelChaserConfig, SpeedConfig } from '~/utils/engine/types';
 import type { Effect, MotionSegment, Texture } from '~/utils/effects/types';
 import {
   buildChannelsBin, buildEffectsBin, buildLayoutBin, categoryChannelTypeIds, CHANNEL_TYPE_ID,
-  EFFECTS_BIN_VERSION, fixtureIdHash, strengthLut, STRENGTH_LUT_SIZE, textureParams,
+  EFFECTS_BIN_VERSION, ENGINE_FRAME_HEADER, fixtureIdHash, strengthLut, STRENGTH_LUT_SIZE, textureParams,
   TYPE_CHAN_BIN, TYPE_EFFECTS_BIN,
 } from './binary-encoder';
 
@@ -36,11 +36,12 @@ class Reader {
   get done(): boolean { return this.pos === this.bytes.length; }
 }
 
-/** Payload of a framed packet after checking its header. */
+/** Payload of a framed packet after checking its engine header (`u8 type; u32 length`). */
 function payload(packet: Uint8Array, type: number): Uint8Array {
-  expect([packet[0], packet[1], packet[2]]).toEqual([0xaa, 0x55, type]);
-  expect(packet[3]! | (packet[4]! << 8)).toBe(packet.length - 5);
-  return packet.subarray(5);
+  const header = new DataView(packet.buffer, packet.byteOffset, ENGINE_FRAME_HEADER);
+  expect(header.getUint8(0)).toBe(type);
+  expect(header.getUint32(1, true)).toBe(packet.length - ENGINE_FRAME_HEADER);
+  return packet.subarray(ENGINE_FRAME_HEADER);
 }
 
 /** A beat speed. */
@@ -88,15 +89,15 @@ function effect(fixtureIds: string[], extra: Partial<Effect> = {}): Effect {
   };
 }
 
-// ── Channels packet 0x15 v2 ───────────────────────────────────────────────────
+// ── Channels packet 0x15 v3 ───────────────────────────────────────────────────
 
-describe('buildChannelsBin v2', () => {
+describe('buildChannelsBin v3', () => {
   it('appends playback, cycle and step lengths to every chaser', () => {
     const c = chaser([10, 20, 30], { playback: 'pingpong', cycle: 8, stepLengths: [1, 2, 1] });
     const r = new Reader(payload(buildChannelsBin([fixture('a', 1, 0, [['DIMMER', c]])]), TYPE_CHAN_BIN));
-    expect(r.u16()).toBe(1); // entries
-    expect(r.u16()).toBe(1); // dmx count
-    expect(r.u16()).toBe(0); // dmx index
+    expect(r.u32()).toBe(1); // entries
+    expect(r.u32()).toBe(1); // dmx count
+    expect(r.u32()).toBe(0); // dmx index
     expect([r.u8(), r.u8(), r.u8()]).toEqual([3, 0, 1]);
     r.speed();
     r.speed();
@@ -110,7 +111,7 @@ describe('buildChannelsBin v2', () => {
 
   it('defaults to loop, no cycle and no own lengths', () => {
     const r = new Reader(payload(buildChannelsBin([fixture('a', 1, 0, [['DIMMER', chaser([5])]])]), TYPE_CHAN_BIN));
-    r.u16(); r.u16(); r.u16(); r.u8(); r.u8(); r.u8(); r.speed(); r.speed(); r.f32();
+    r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.speed(); r.speed(); r.f32();
     expect([r.u8(), r.f32(), r.u8()]).toEqual([0, 0, 0]);
     expect(r.done).toBe(true);
   });
@@ -118,7 +119,7 @@ describe('buildChannelsBin v2', () => {
   it('groups only chasers with equal v2 fields', () => {
     const base = chaser([1, 2]);
     const count = (other: ChannelChaserConfig) =>
-      new Reader(payload(buildChannelsBin([fixture('a', 1, 0, [['DIMMER', base], ['RED', other]])]), TYPE_CHAN_BIN)).u16();
+      new Reader(payload(buildChannelsBin([fixture('a', 1, 0, [['DIMMER', base], ['RED', other]])]), TYPE_CHAN_BIN)).u32();
     expect(count({ ...base })).toBe(1);
     expect(count({ ...base, playback: 'once-hold' })).toBe(2);
     expect(count({ ...base, cycle: 4 })).toBe(2);
@@ -130,7 +131,7 @@ describe('buildChannelsBin v2', () => {
 
 describe('buildEffectsBin', () => {
   it('encodes an empty list as version + count', () => {
-    expect([...payload(buildEffectsBin([], []), TYPE_EFFECTS_BIN)]).toEqual([EFFECTS_BIN_VERSION, 0, 0]);
+    expect([...payload(buildEffectsBin([], []), TYPE_EFFECTS_BIN)]).toEqual([EFFECTS_BIN_VERSION, 0, 0, 0, 0]);
   });
 
   it('encodes every field of an effect, segment and texture', () => {
@@ -149,15 +150,15 @@ describe('buildEffectsBin', () => {
     const bytes = payload(buildEffectsBin([fx], fixtures), TYPE_EFFECTS_BIN);
     const types = categoryChannelTypeIds('intensity');
     expect(types).toEqual([CHANNEL_TYPE_ID.DIMMER]);
-    // 3 header + 47 per effect + types + 2 mask bytes + 67 per segment + 190 per texture.
-    expect(bytes.length).toBe(3 + 47 + types.length + 2 + 67 + 190);
+    // 5 header + 49 per effect + types + 2 mask bytes + 71 per segment + 190 per texture.
+    expect(bytes.length).toBe(5 + 49 + types.length + 2 + 71 + 190);
 
     const r = new Reader(bytes);
-    expect([r.u8(), r.u16()]).toEqual([6, 1]);
+    expect([r.u8(), r.u32()]).toEqual([7, 1]);
     expect(r.u32()).toBe(fixtureIdHash('fx-1'));
     expect(r.u8()).toBe(1);
     expect(r.u8()).toBe(13);
-    expect(r.u16()).toBe(2);
+    expect(r.u32()).toBe(2);
     expect([r.u8(), r.u8()]).toEqual([0b10, 0b10]); // f1 → bit 1, f9 → byte 1 bit 1
     // Motion timing: beat 8, offset 0.5, pingpong, cycle 8 (only beat layer with items).
     expect(r.speed()).toEqual([1, 500, 8, 0.5]);
@@ -175,7 +176,7 @@ describe('buildEffectsBin', () => {
     expect(r.f32()).toBe(0); // no spot width
     expect([r.f32(), r.f32(), r.f32(), r.f32(), r.u16(), r.u8()]).toEqual([1, 2, 3, 4, 3, 2]);
     expect(r.f32()).toBeCloseTo(0.7);
-    expect([r.u8(), r.u8(), r.u16(), r.u16()]).toEqual([0, 1, 0, 0]); // drawn order, fold 1, no ranks
+    expect([r.u8(), r.u8(), r.u32(), r.u32()]).toEqual([0, 1, 0, 0]); // drawn order, fold 1, no ranks
     // Texture.
     expect(r.u16()).toBe(1);
     expect([r.f32(), r.f32(), r.u8()]).toEqual([0.25, 0.75, 0]); // view top
@@ -199,7 +200,7 @@ describe('buildEffectsBin', () => {
     const fixtures = [fixture('a', 1, 0, [['DIMMER', steps]])];
     const fx = effect(['a'], { motion: { timing: { speed: beats(8), playback: 'loop' }, items: [segment()] } });
     const r = new Reader(payload(buildEffectsBin([fx], fixtures), TYPE_EFFECTS_BIN));
-    r.u8(); r.u16(); r.u32(); r.u8(); r.u8(); r.u16(); r.u8();
+    r.u8(); r.u32(); r.u32(); r.u8(); r.u8(); r.u32(); r.u8();
     r.speed();
     expect([r.u8(), r.f32()]).toEqual([0, 12]);
   });
@@ -214,15 +215,17 @@ describe('buildEffectsBin', () => {
     expect(textureParams(texture({ kind: 'strobe', params: { rate: 0.5, scatter: 1 } }))).toEqual([0.5, 0.3, 1, 0, 0, 0, 0, 0]);
   });
 
-  it('stays within the u16 frame for a large rig', () => {
+  it('frames a large rig above 64 KB with its u32 length', () => {
     const fixtures = Array.from({ length: 300 }, (_, i) => fixture(`f${i}`, 1 + i * 4, i / 300, [['RED', chaser([1])], ['GREEN', chaser([1])], ['BLUE', chaser([1])], ['DIMMER', chaser([1])]]));
     const fx = (i: number) => effect([`f${i}`], {
       id: `fx-${i}`, category: 'color',
       motion: { timing: { speed: beats(4), playback: 'loop' }, items: [segment(), segment()] },
       texture: { timing: { speed: beats(4), playback: 'loop' }, items: [texture()] },
     });
-    const packet = buildEffectsBin(Array.from({ length: 60 }, (_, i) => fx(i)), fixtures);
-    expect(packet.length).toBeLessThan(0xffff);
+    // 300 effects (2 segments + 1 noise each) on 300 fixtures: ~200 KB.
+    const packet = buildEffectsBin(Array.from({ length: 300 }, (_, i) => fx(i % 300)), fixtures);
+    expect(packet.length).toBeGreaterThan(0xffff);
+    expect(payload(packet, TYPE_EFFECTS_BIN).length).toBe(packet.length - ENGINE_FRAME_HEADER);
   });
 });
 
