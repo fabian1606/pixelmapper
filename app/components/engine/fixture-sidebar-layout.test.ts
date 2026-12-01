@@ -130,3 +130,18 @@ describe('windowIndices / windowEntries', () => {
     expect(entriesUnits(list, entries)).toBe(l.root.heights[1]! - ROW_UNITS - 2 * SUB_PAD_UNITS);
   });
 });
+
+// ── F2 rename order ─────────────────────────────────
+describe('postOrder (F2 rename order)', () => {
+  it('puts every group after its rows, as the former per-row listeners were mounted', async () => {
+    const { postOrder } = await import('./fixture-sidebar-tree');
+    const a = fx('a');
+    const b = fx('b');
+    const inner = grp('inner', [b]);
+    const outer = grp('outer', [a, inner]);
+    const c = fx('c');
+    const { visibleNodes } = buildSceneLayout([outer, c]);
+    expect(visibleNodes.map(n => n.id)).toEqual(['outer', 'a', 'inner', 'b', 'c']);
+    expect(postOrder(visibleNodes).map(n => n.id)).toEqual(['a', 'b', 'inner', 'outer', 'c']);
+  });
+});

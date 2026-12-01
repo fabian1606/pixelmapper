@@ -12,7 +12,7 @@ import { useKeepRowVisible } from './composables/use-keep-row-visible';
 import { useDragAutoscroll } from './composables/use-drag-autoscroll';
 import { useShortcuts } from './composables/use-shortcuts';
 import { spacerStyle } from './fixture-sidebar-layout';
-import { createSceneTree, rowSelector, useListWindow } from './fixture-sidebar-tree';
+import { createSceneTree, postOrder, rowSelector, useListWindow } from './fixture-sidebar-tree';
 import { initialTreeViewport, useTreeViewport } from './fixture-sidebar-viewport';
 import { useHoverScroll, usePruneRowState, useRevealOriginal } from './fixture-sidebar-row-effects';
 import { shortcutLabel } from '~/composables/use-shortcut-bindings';
@@ -107,7 +107,9 @@ useShortcuts([
     id: 'design.renameFixture',
     enabled: () => activeTab.value !== null && props.nodes.length > 0,
     handler: () => {
-      for (const node of tree.layout.value.visibleNodes) {
+      // Post-order (a group after its rows), the order the former per-row
+      // listeners were mounted in: the last started rename takes the focus.
+      for (const node of postOrder(tree.layout.value.visibleNodes)) {
         if (props.selectedIds.has(node.id)) tree.startEditing(node);
       }
     },

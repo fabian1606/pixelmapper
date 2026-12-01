@@ -105,6 +105,28 @@ export function rowSelector(id: string | number): string {
   return `[${SCENE_ROW_ATTR}="${CSS.escape(String(id))}"]`;
 }
 
+/**
+ * `preOrder` (rows in tree order) re-ordered so that every group follows
+ * the rows below it: the mount order of the former per-row components
+ * (children run `onMounted` before their parent), which F2 renames in.
+ */
+export function postOrder(preOrder: readonly SceneNode[]): SceneNode[] {
+  const out: SceneNode[] = [];
+  /** Open ancestors of the current row (innermost last). */
+  const stack: SceneNode[] = [];
+  /** True when `a` is an ancestor of `node`. */
+  const isAncestor = (a: SceneNode, node: SceneNode): boolean => {
+    for (let n = node.parent; n; n = n.parent) if (n === a) return true;
+    return false;
+  };
+  for (const node of preOrder) {
+    while (stack.length > 0 && !isAncestor(stack[stack.length - 1]!, node)) out.push(stack.pop()!);
+    stack.push(node);
+  }
+  while (stack.length > 0) out.push(stack.pop()!);
+  return out;
+}
+
 /** True when `node` still has a row: in the tree and all its ancestors expanded. */
 export function hasRow(node: SceneNode, roots: readonly SceneNode[]): boolean {
   for (let n: SceneNode | null = node; n; n = n.parent) {
