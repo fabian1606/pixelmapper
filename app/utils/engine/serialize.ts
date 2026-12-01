@@ -7,7 +7,6 @@ import { Beam } from './core/beam'
 import type { Preset } from './preset-types'
 import type { ModifierInstance } from './types'
 import type { LivePage, MovingHeadPosition } from '~/utils/live/types'
-import { reactive } from 'vue'
 import type { Effect } from '~/utils/effects/types'
 import { cloneEffects } from '~/utils/effects/defaults'
 import { dedupeEffects } from '~/utils/effects/effect-list'
@@ -278,7 +277,7 @@ export function deserializeChannel(data: SerializedChannel): Channel {
     rangeMin: data.rangeMin ?? 0,
     rangeMax: data.rangeMax ?? 255,
     beamId: data.beamId,
-    chaserConfig: reactive(JSON.parse(JSON.stringify(data.chaserConfig))),
+    chaserConfig: JSON.parse(JSON.stringify(data.chaserConfig)),
   }
 }
 
