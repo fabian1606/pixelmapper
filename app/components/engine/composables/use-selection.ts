@@ -8,7 +8,7 @@ import type { SceneNode } from '~/utils/engine/core/group';
 import type { FixtureRotationSnapshot } from '../commands/rotate-fixture-command';
 import { collectRotationTargets } from '~/utils/engine/group-rotation';
 import type { Vec3 } from '~/utils/geometry/fixture-world-3d';
-import { project, type ViewFace } from '~/utils/views/view-faces';
+import { project, projectUvInto, type ViewFace } from '~/utils/views/view-faces';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import {
   applyDragDelta,
@@ -149,6 +149,24 @@ export function useSelection(
   const currentFace = (): ViewFace => canvasView.face;
   /** Canvas position (world pixels) of a fixture in the current face. */
   const canvasPoint = (f: Fixture): Point => fixtureCanvasPoint(currentFace(), f, getWidth(), getHeight());
+  /**
+   * `canvasPoint` for a loop over every fixture: face and world size read
+   * once, the point written into one reused object (valid until the next
+   * call; same arithmetic as `fixtureCanvasPoint`).
+   */
+  const canvasPointPass = (): ((f: Fixture) => Point) => {
+    const face = currentFace();
+    const w = getWidth();
+    const h = getHeight();
+    const uv = { u: 0, v: 0 };
+    const out = { x: 0, y: 0 };
+    return (f) => {
+      projectUvInto(face, f.fixturePosition.x, f.fixturePosition.y, Number.isFinite(f.positionZ) ? f.positionZ : 0, uv);
+      out.x = uv.u * w;
+      out.y = uv.v * h;
+      return out;
+    };
+  };
   /** Click-cycling through overlapping fixtures (same spot → next one behind). */
   const stackCycler = createStackClickCycler();
   const selectedIds = externalSelectedIds ?? ref<Set<string | number>>(new Set());
@@ -213,8 +231,9 @@ export function useSelection(
     const topLeft = toWorld(0, 0);
     const bottomRight = toWorld(viewport.width, viewport.height);
     const visible = new Set<string | number>();
+    const pass = canvasPointPass();
     for (const f of getFixtures()) {
-      const p = canvasPoint(f);
+      const p = pass(f);
       if (p.x >= topLeft.x && p.x <= bottomRight.x && p.y >= topLeft.y && p.y <= bottomRight.y) visible.add(f.id);
     }
 
@@ -592,8 +611,9 @@ export function useSelection(
       const minY = Math.min(iv.start.y, iv.end.y), maxY = Math.max(iv.start.y, iv.end.y);
       const hit = new Set<string | number>();
       // Projected positions: the marquee selects everything inside, occluded fixtures included.
+      const pass = canvasPointPass();
       for (const f of getFixtures()) {
-        const { x: wx, y: wy } = canvasPoint(f);
+        const { x: wx, y: wy } = pass(f);
         if (wx >= minX && wx <= maxX && wy >= minY && wy <= maxY) {
           const path = buildAncestorPath(f as unknown as SceneNode);
           hit.add(path[0]!.id);
@@ -635,8 +655,9 @@ export function useSelection(
       } else {
         const threshold = LINE_SELECT_PICKUP_PX / (scale || 1);
         const hit = new Set<string | number>();
+        const pass = canvasPointPass();
         for (const f of getFixtures()) {
-          const { x: fx, y: fy } = canvasPoint(f);
+          const { x: fx, y: fy } = pass(f);
           if (distanceToSegment(fx, fy, ax, ay, bx, by) <= threshold) hit.add(f.id);
         }
         selectedIds.value = hit;

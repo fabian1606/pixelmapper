@@ -96,6 +96,16 @@ export function project(face: ViewFace, p: Vec3): Projected {
   return { u: a.cu + dot(a.U, p), v: a.cv + dot(a.V, p), d: dot(a.D, p) };
 }
 
+/**
+ * `project(face, { x, y, z })` canvas coordinates written into `out`
+ * (same arithmetic, no objects): for loops over every fixture (marquee).
+ */
+export function projectUvInto(face: ViewFace, x: number, y: number, z: number, out: { u: number; v: number }): void {
+  const a = FACE_AXES[face];
+  out.u = a.cu + (a.U.x * x + a.U.y * y + a.U.z * z);
+  out.v = a.cv + (a.V.x * x + a.V.y * y + a.V.z * z);
+}
+
 /** Projects a world direction (no offsets) onto a face's canvas axes. */
 export function projectDir(face: ViewFace, dir: Vec3): Vec2 {
   const a = FACE_AXES[face];
