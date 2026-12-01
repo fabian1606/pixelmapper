@@ -153,7 +153,8 @@ void main() {
         mat2 M = mat2(a_axes.xy, a_axes.zw) * s;
         vec2 ext;
         if (kind == 0) {
-            ext = ellipseExt(M);
+            // A mirrored fill fades out up to 1.5 px outside (femtovg's concave path).
+            ext = ellipseExt(M) + (determinant(M) < 0.0 ? 0.5 : 0.0);
             v_m = vec4(M[0], M[1]);
             // Small dots are rasterized from femtovg's triangles (fragment shader):
             // per point the inner and outer fringe vertex (miter offsets).

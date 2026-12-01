@@ -62,25 +62,25 @@ struct Photometry {
 
 fn photometry(r: &mut Reader) -> Result<Photometry, String> {
     let mut p = Photometry::default();
-    for _ in 0..r.u8()? {
+    for _ in 0..r.u16()? {
         let index = r.u32()? as usize;
         let (cr, cg, cb) = (r.u8()?, r.u8()?, r.u8()?);
         r.u8()?;
         p.colors.push(ColorChannel { index, r: cr, g: cg, b: cb });
     }
-    for _ in 0..r.u8()? {
+    for _ in 0..r.u16()? {
         let index = r.u32()? as usize;
         let len = r.u16()? as usize;
         p.luts.push(LutChannel { index, lut: r.take(len)?.to_vec() });
     }
-    for _ in 0..r.u8()? {
+    for _ in 0..r.u16()? {
         let index = r.u32()? as usize;
         let len = r.u16()? as usize;
         let mut freq = Vec::with_capacity(len);
         for _ in 0..len { freq.push(r.f32()?); }
         p.shutters.push(ShutterChannel { index, freq });
     }
-    for _ in 0..r.u8()? {
+    for _ in 0..r.u16()? {
         p.dimmers.push(r.u32()? as usize);
     }
     Ok(p)
@@ -141,17 +141,17 @@ pub mod tests {
         let mut out = Vec::new();
         out.extend_from_slice(&(json.len() as u32).to_le_bytes());
         out.extend_from_slice(json.as_bytes());
-        out.extend_from_slice(&[0, 0, 0, 0]); // empty fixture photometry
+        out.extend_from_slice(&[0; 8]); // empty fixture photometry (four u16 counts)
         out.extend_from_slice(&(beams.len() as u32).to_le_bytes());
         for (x, y, colors) in beams {
             out.extend_from_slice(&x.to_le_bytes());
             out.extend_from_slice(&y.to_le_bytes());
-            out.push(colors.len() as u8);
+            out.extend_from_slice(&(colors.len() as u16).to_le_bytes());
             for (idx, [r, g, b]) in colors.iter() {
                 out.extend_from_slice(&idx.to_le_bytes());
                 out.extend_from_slice(&[*r, *g, *b, 0]);
             }
-            out.extend_from_slice(&[0, 0, 0]); // no luts, shutters, dimmers
+            out.extend_from_slice(&[0; 6]); // no luts, shutters, dimmers
             out.extend_from_slice(&0u32.to_le_bytes()); // no emitters
             out.extend_from_slice(&0f32.to_le_bytes());
             out.extend_from_slice(&0xffffu16.to_le_bytes());

@@ -33,6 +33,8 @@ pub struct FixtureInfo {
     /// Start in `Scene::direct` of the per-beam R/G/B channel indices when
     /// every beam is a plain RGB pixel (u32::MAX otherwise).
     pub direct: u32,
+    /// Number of indices at `direct`.
+    pub direct_len: u32,
 }
 
 /// Entry of the draw-bounds tree.
@@ -116,16 +118,15 @@ impl Scene {
             let f = &fixtures[i];
             let (start, len) = (self.info[i].inst_start as usize, self.info[i].inst_len as usize);
             instances::write_fixture(&mut self.inst, start, f, world, MIN_HALF_EXTENT);
-            // Plain-RGB indices are appended (the old ones stay unused) unless they fit in place.
-            let old = self.info[i].direct;
+            // Plain-RGB indices are appended (the old ones stay unused) unless
+            // they fit into the fixture's old slot.
+            let (old, old_len) = (self.info[i].direct, self.info[i].direct_len);
             let mut info = fixture_info(f, world, start, len, &mut self.direct);
-            if old != u32::MAX && info.direct != u32::MAX {
-                let n = self.direct.len() - info.direct as usize;
-                if (old as usize) + n <= info.direct as usize {
-                    self.direct.copy_within(info.direct as usize.., old as usize);
-                    self.direct.truncate(info.direct as usize);
-                    info.direct = old;
-                }
+            if old != u32::MAX && info.direct != u32::MAX && info.direct_len <= old_len {
+                let at = info.direct as usize;
+                self.direct.copy_within(at.., old as usize);
+                self.direct.truncate(at);
+                info.direct = old;
             }
             self.info[i] = info;
             grow(&mut self.geom_dirty, start, start + len);
@@ -210,6 +211,16 @@ fn fixture_info(f: &FixtureCanvasData, world: (f32, f32), start: usize, len: usi
         body_instanced: body_segs.is_some(),
         body_segs: body_segs.unwrap_or(0) as u32,
         direct: push_direct(direct, f),
+        direct_len: 0,
+    }
+    .with_direct_len(direct)
+}
+
+impl FixtureInfo {
+    /// Fills `direct_len` (the indices run to the end of `direct` when just pushed).
+    fn with_direct_len(mut self, direct: &[u32]) -> Self {
+        self.direct_len = if self.direct == u32::MAX { 0 } else { (direct.len() - self.direct as usize) as u32 };
+        self
     }
 }
 
@@ -383,4 +394,48 @@ pub fn label_anchor_world(fixture: &FixtureCanvasData, world: (f32, f32)) -> (f3
         affine::ellipse_half_extent_y(&m, 16.0 * fixture.width, 16.0 * fixture.height)
     };
     (wx, wy + half_extent_y)
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kind fixture at x with RGB beams (base address `ch`), each with `per` emitters.
+    fn kind(id: &str, x: f32, ch: u32, beams: usize, per: usize) -> FixtureCanvasData {
+        let beams: Vec<String> = (0..beams).map(|b| {
+            let c = ch + b as u32 * 3;
+            let em: Vec<String> = (0..per).map(|e| format!("[{},{}]", x + (b * per + e) as f32 * 4.0, 100.0)).collect();
+            format!(r#"{{"id":"{b}","localX":0,"localY":0,"emitters":[{}],"emitterRadius":1,
+                "colorChannels":[{{"index":{c},"r":255,"g":0,"b":0}},{{"index":{},"r":0,"g":255,"b":0}},{{"index":{},"r":0,"g":0,"b":255}}]}}"#,
+                em.join(","), c + 1, c + 2)
+        }).collect();
+        serde_json::from_str(&format!(r#"{{"id":"{id}","name":"","worldX":{},"worldY":0.1,"width":1,"height":1,"svg":null,"channelStart":0,"beams":[{}]}}"#,
+            x / 1000.0, beams.join(","))).unwrap()
+    }
+
+    /// Direct indices of fixture `i`.
+    fn direct_of(s: &Scene, i: usize) -> Vec<u32> {
+        let info = &s.info[i];
+        s.direct[info.direct as usize..(info.direct + info.direct_len) as usize].to_vec()
+    }
+
+    #[test]
+    fn in_place_update_never_overwrites_other_fixtures_direct_indices() {
+        // a: 1 beam × 4 emitters; b follows. Then a regroups into 4 beams × 1 emitter
+        // (same instance count, longer index list).
+        let mut fixtures = vec![kind("a", 100.0, 0, 1, 4), kind("b", 400.0, 100, 2, 1)];
+        let mut scene = Scene::build(&fixtures, (1000.0, 1000.0));
+        assert_eq!(direct_of(&scene, 1), vec![100, 101, 102, 103, 104, 105]);
+        fixtures[0] = kind("a", 100.0, 0, 4, 1);
+        assert!(scene.update(&fixtures, &[0], (1000.0, 1000.0)));
+        assert_eq!(direct_of(&scene, 0), (0..12).collect::<Vec<u32>>());
+        assert_eq!(direct_of(&scene, 1), vec![100, 101, 102, 103, 104, 105]);
+        // Shrinking again reuses a's slot.
+        fixtures[0] = kind("a", 100.0, 50, 1, 4);
+        assert!(scene.update(&fixtures, &[0], (1000.0, 1000.0)));
+        assert_eq!(direct_of(&scene, 0), vec![50, 51, 52]);
+        assert_eq!(direct_of(&scene, 1), vec![100, 101, 102, 103, 104, 105]);
+    }
 }

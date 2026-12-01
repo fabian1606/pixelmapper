@@ -16,10 +16,10 @@
  *   record  := jsonLength (u32), json (utf-8), photometry, beamCount (u32), beam*
  *   beam    := localX, localY (f32), photometry, emitterCount (u32),
  *              { x, y (f32) }*, emitterRadius (f32), svgElementId (u16 length, 0xFFFF = none, utf-8)
- *   photometry := colorCount (u8) { index (u32), r, g, b, 0 (u8) }*,
- *                 lutCount (u8) { index (u32), length (u16), bytes }*,
- *                 shutterCount (u8) { index (u32), length (u16), f32* }*,
- *                 dimmerCount (u8) { index (u32) }*
+ *   photometry := colorCount (u16) { index (u32), r, g, b, 0 (u8) }*,
+ *                 lutCount (u16) { index (u32), length (u16), bytes }*,
+ *                 shutterCount (u16) { index (u32), length (u16), f32* }*,
+ *                 dimmerCount (u16) { index (u32) }*
  */
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { BeamPhotometry } from '~/utils/engine/core/photometry';
@@ -90,23 +90,23 @@ class Writer {
   }
 }
 
-/** Writes a photometry block (counts are capped at 255 per kind). */
+/** Writes a photometry block (counts are capped at 65535 per kind). */
 function writePhotometry(w: Writer, p: BeamPhotometry): void {
-  const colors = p.colorAdd.slice(0, 255);
-  w.u8(colors.length);
+  const colors = p.colorAdd.slice(0, 0xffff);
+  w.u16(colors.length);
   for (const c of colors) { w.u32(c.idx); w.u8(c.r); w.u8(c.g); w.u8(c.b); w.u8(0); }
-  const luts = p.colorLuts.slice(0, 255);
-  w.u8(luts.length);
+  const luts = p.colorLuts.slice(0, 0xffff);
+  w.u16(luts.length);
   for (const c of luts) { w.u32(c.idx); w.u16(c.lut.length); w.bytes(c.lut); }
-  const shutters = p.shutters.slice(0, 255);
-  w.u8(shutters.length);
+  const shutters = p.shutters.slice(0, 0xffff);
+  w.u16(shutters.length);
   for (const c of shutters) {
     w.u32(c.idx);
     w.u16(c.lut.length);
     for (const v of c.lut) w.f32(v);
   }
-  const dimmers = p.dimmers.slice(0, 255);
-  w.u8(dimmers.length);
+  const dimmers = p.dimmers.slice(0, 0xffff);
+  w.u16(dimmers.length);
   for (const d of dimmers) w.u32(d);
 }
 

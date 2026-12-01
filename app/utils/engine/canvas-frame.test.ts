@@ -27,10 +27,12 @@ describe('drawCanvasFrame', () => {
     expect(drawn).toEqual([42]);
   });
 
-  it('skips the copy without visible channels', () => {
+  it('skips the copy without visible channels but still sizes the input', () => {
     const { target, input } = fakeCanvas(0, 0);
+    const spy = vi.spyOn(target, 'dmx_input');
     drawCanvasFrame(target, new Uint8Array(16).fill(9), 0);
     expect(input.every(v => v === 0)).toBe(true);
+    expect(spy).toHaveBeenCalledWith(16);
   });
 });
 

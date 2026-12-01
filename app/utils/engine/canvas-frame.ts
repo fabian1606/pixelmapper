@@ -23,8 +23,10 @@ export function drawCanvasFrame(canvas: CanvasFrameTarget, dmx: Uint8Array, elap
   const range = canvas.prepare_frame();
   const lo = range[0] ?? 0;
   const hi = Math.min(range[1] ?? 0, dmx.length);
-  // Re-fetched every frame: a WASM memory growth detaches older views.
-  if (hi > lo) canvas.dmx_input(dmx.length).set(dmx.subarray(lo, hi), lo);
+  // Re-fetched every frame (a WASM memory growth detaches older views) and
+  // always sized to the buffer, so channels past a shrunk buffer read 0.
+  const input = canvas.dmx_input(dmx.length);
+  if (hi > lo) input.set(dmx.subarray(lo, hi), lo);
   canvas.render_prepared(elapsedMs);
 }
 
