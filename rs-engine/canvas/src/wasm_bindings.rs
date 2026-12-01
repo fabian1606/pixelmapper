@@ -327,6 +327,10 @@ impl WasmCanvas {
         Ok(())
     }
 
+    /// In-place updates of more than 1/`BULK_UPDATE_DIVISOR` of the fixtures
+    /// rebuild the spatial index and occlusion in bulk (same result).
+    const BULK_UPDATE_DIVISOR: usize = 8;
+
     /// True when fixture `i` can be replaced by `f` in place: same depth,
     /// id and SVG keep the draw order and the SVG cache valid.
     fn fits_in_place(&self, i: usize, f: &FixtureCanvasData) -> bool {
@@ -350,7 +354,13 @@ impl WasmCanvas {
             previous.push((i, std::mem::replace(&mut self.fixtures[i], f)));
             changed.push(i);
         }
-        let occlusion_changed = match self.spatial_index.replace(&previous, &self.fixtures, ww, wh) {
+        // Many changed fixtures (e.g. a select-all): one bulk rebuild and a
+        // full occlusion pass beat per-node tree updates and envelope queries.
+        let bulk = changed.len().saturating_mul(Self::BULK_UPDATE_DIVISOR) > self.fixtures.len();
+        let occlusion_changed = if bulk {
+            self.spatial_index.rebuild(&self.fixtures, ww, wh);
+            self.update_occlusion()
+        } else { match self.spatial_index.replace(&previous, &self.fixtures, ww, wh) {
             Some(envelopes) => {
                 // A flag can only change for the changed fixtures and for
                 // fixtures whose center lies in an old or new envelope of a
@@ -369,7 +379,7 @@ impl WasmCanvas {
                 self.spatial_index.rebuild(&self.fixtures, ww, wh);
                 self.update_occlusion()
             }
-        };
+        } };
         if self.scene_stale {
             // Nothing built yet (no frame since the last rebuild): stays stale.
         } else if self.scene.update(&self.fixtures, &changed, self.render_state.world()) {
