@@ -12,6 +12,7 @@ import { cloneEffects } from '~/utils/effects/defaults'
 import { dedupeEffects } from '~/utils/effects/effect-list'
 import { cloneJson, rebuildKindFixture } from '~/utils/kinds/kind-host'
 import type { ProjectRequirement } from '~/utils/extensions/requires'
+import { shareChaserTimings } from './timing-intern'
 
 // ─── Schema version ───────────────────────────────────────────────────────────
 
@@ -306,6 +307,9 @@ export function deserializeChannel(data: SerializedChannel): Channel {
  */
 function channelOf(data: SerializedChannel, owned: boolean): Channel {
   const migrated = migrateLegacyChannel(data)
+  const chaserConfig = owned ? data.chaserConfig : JSON.parse(JSON.stringify(data.chaserConfig))
+  // Equal step / fade timings share one frozen object (never mutated in place).
+  shareChaserTimings(chaserConfig)
   return {
     type: data.type,
     addressOffset: data.addressOffset,
@@ -320,7 +324,7 @@ function channelOf(data: SerializedChannel, owned: boolean): Channel {
     rangeMin: data.rangeMin ?? 0,
     rangeMax: data.rangeMax ?? 255,
     beamId: data.beamId,
-    chaserConfig: owned ? data.chaserConfig : JSON.parse(JSON.stringify(data.chaserConfig)),
+    chaserConfig,
   }
 }
 

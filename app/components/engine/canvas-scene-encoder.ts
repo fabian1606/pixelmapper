@@ -20,8 +20,11 @@
  * the selection change, not a re-encode of every covered record. A
  * position-only change of a non-kind fixture (a drag) is sent as a move
  * (`takeMoves` → `WasmCanvas.move_scene`: key, version, worldX, worldY)
- * instead of a re-encoded record; the cached record bytes are rebuilt
- * (same version) only when a complete payload needs them. After a layout
+ * instead of a re-encoded record. Record bytes are not kept per fixture
+ * (at 333k fixtures they were ~160 MB of heap): a record is encoded for the
+ * payload that sends it and dropped; a complete payload for a new consumer
+ * re-encodes every record under its version (the version names the inputs
+ * the deps hold, so the bytes are the same). After a layout
  * change a consumer that holds the previous layout gets a payload whose
  * unchanged records are references (length 0xFFFFFFFF, no bytes).
  *
@@ -74,22 +77,21 @@ interface Entry {
   fixture: Fixture;
   /** Stable record key of the fixture object. */
   key: number;
-  /** Version of `record` (new on every re-encode). */
+  /** Version of the record (new whenever its inputs changed). */
   version: number;
   /** Inputs the record was built from (compared with `Object.is`). */
   deps: unknown[];
-  record: Uint8Array;
+  /** Record bytes until a payload sent them (then null: rebuilt from the fixture when needed again). */
+  record: Uint8Array | null;
   /** Encoded depth (a move must keep it: draw order). */
   depth: number;
-  /** `record` predates moves sent since (rebuilt with the same version when its bytes are needed). */
-  stale: boolean;
   /** Layout mark (reference payloads: was in the layout the consumer holds). */
   mark: number;
 }
 
 const textEncoder = new TextEncoder();
 
-/** Growable little-endian byte writer. */
+/** Growable little-endian byte writer (one shared instance: `reset` per record). */
 class Writer {
   private buf = new Uint8Array(1024);
   private view = new DataView(this.buf.buffer);
@@ -116,7 +118,15 @@ class Writer {
   result(): Uint8Array {
     return this.buf.slice(0, this.length);
   }
+
+  /** Starts a new record (the buffer is kept). */
+  reset(): void {
+    this.length = 0;
+  }
 }
+
+/** The writer of `encodeRecord` (records are copied out, the buffer is reused). */
+const sharedWriter = new Writer();
 
 /** Writes a photometry block (counts are capped at 65535 per kind). */
 function writePhotometry(w: Writer, p: BeamPhotometry): void {
@@ -148,11 +158,18 @@ function writeOptString(w: Writer, s: string | null | undefined): void {
 
 /**
  * Writes `entries` as a payload (header + records in the given order);
- * entries for which `isReference` holds are written as references.
+ * entries for which `isReference` holds are written as references. Records
+ * without bytes are encoded from their fixture (`state`); every entry's
+ * bytes are dropped afterwards.
  */
-function writePayload(entries: readonly Entry[], isReference?: (e: Entry) => boolean): Uint8Array {
+function writePayload(entries: readonly Entry[], state: CanvasSceneState | null, isReference?: (e: Entry) => boolean): Uint8Array {
   let size = 8;
-  for (const e of entries) size += 12 + (isReference?.(e) ? 0 : e.record.length);
+  for (const e of entries) {
+    if (isReference?.(e)) { size += 12; continue; }
+    // Same inputs as at `version` (deps current): the same bytes.
+    if (!e.record) e.record = encodeRecord(e.fixture, state!);
+    size += 12 + e.record.length;
+  }
   const out = new Uint8Array(size);
   const view = new DataView(out.buffer);
   view.setUint32(0, CANVAS_SCENE_MAGIC, true);
@@ -166,9 +183,11 @@ function writePayload(entries: readonly Entry[], isReference?: (e: Entry) => boo
       at += 12;
       continue;
     }
-    view.setUint32(at + 8, e.record.length, true);
-    out.set(e.record, at + 12);
-    at += 12 + e.record.length;
+    const record = e.record!;
+    view.setUint32(at + 8, record.length, true);
+    out.set(record, at + 12);
+    at += 12 + record.length;
+    e.record = null;
   }
   return out;
 }
@@ -290,7 +309,7 @@ export class CanvasSceneEncoder {
         if (e !== prev[i]) { prev[i] = e; changed.push(e); }
       }
       if (known) {
-        return writePayload(changed);
+        return writePayload(changed, state);
       }
       // Unknown fixture: the full compare below handles the rest (moves found so far stay pending).
     }
@@ -308,7 +327,7 @@ export class CanvasSceneEncoder {
       }
       if (same) {
         for (let k = 0; k < changed.length; k++) prev[changedAt[k]!] = changed[k]!;
-        return writePayload(changed);
+        return writePayload(changed, state);
       }
     }
     // The consumer holds `prev` (all of it was handed out): its records can be referenced.
@@ -325,7 +344,7 @@ export class CanvasSceneEncoder {
     return null;
   }
 
-  /** Forgets unsent moves: their records go out as bytes (`payload` rebuilds stale ones). */
+  /** Forgets unsent moves: their records go out as bytes (rebuilt from the fixture). */
   private dropMoves(): void {
     for (const e of this.moved) e.mark = 0;
     this.moved = [];
@@ -367,9 +386,9 @@ export class CanvasSceneEncoder {
       if (this.scrubAt >= n) this.scrubAt = 0;
       visit(this.scrubAt++);
     }
-    if (changedAt.length === 0) return writePayload([]);
+    if (changedAt.length === 0) return writePayload([], state);
     changedAt.sort((a, b) => a - b);
-    return writePayload(changedAt.map(i => prev[i]!));
+    return writePayload(changedAt.map(i => prev[i]!), state);
   }
 
   /** Complete payload of the current scene (all records, in payload order). */
@@ -382,14 +401,7 @@ export class CanvasSceneEncoder {
     this.dropMoves();
     const mark = this.heldMark;
     const isReference = this.referable ? (e: Entry) => e.mark === mark : undefined;
-    for (const e of this.layout) {
-      if (e.stale && !isReference?.(e)) {
-        // Moved since its record was built: same content as the consumer's, same version.
-        e.record = encodeRecord(e.fixture, this.lastState!);
-        e.stale = false;
-      }
-    }
-    const out = writePayload(this.layout, isReference);
+    const out = writePayload(this.layout, this.lastState, isReference);
     this.sent = true;
     this.referable = false;
     return out;
@@ -428,7 +440,7 @@ export class CanvasSceneEncoder {
         d[11] = f.fixturePosition.y;
         d[12] = f.positionZ;
         cached.version = nextVersion++;
-        cached.stale = true;
+        cached.record = null;
         const at = this.moved.length;
         if (this.movedXy.length < (at + 1) * 2) {
           const grown = new Float64Array(this.movedXy.length * 2);
@@ -452,7 +464,7 @@ export class CanvasSceneEncoder {
     deps[PHOTOMETRY_DEP] = f.photometryCache;
     const entry: Entry = {
       fixture: f, key: cached?.key ?? this.keyOf(f), version: nextVersion++, deps, record,
-      depth: f.kind ? NaN : canvasOrigin(f, state.face).depth, stale: false, mark: 0,
+      depth: f.kind ? NaN : canvasOrigin(f, state.face).depth, mark: 0,
     };
     this.entries.set(f, entry);
     return entry;
@@ -622,7 +634,8 @@ function encodeRecord(f: Fixture, s: CanvasSceneState): Uint8Array {
           body: kind.body, handles: kind.handles, editMode: kind.editMode, focusedHandle: kind.focusedHandle }
       : {}),
   };
-  const w = new Writer();
+  const w = sharedWriter;
+  w.reset();
   const json = textEncoder.encode(JSON.stringify(head));
   w.u32(json.length);
   w.bytes(json);
