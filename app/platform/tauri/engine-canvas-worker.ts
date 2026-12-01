@@ -102,7 +102,8 @@ interface CanvasMessage {
   worldW?: number; worldH?: number;
   faceId?: number;
   marqueeActive?: boolean; marqueeSx?: number; marqueeSy?: number; marqueeEx?: number; marqueeEy?: number;
-  ids?: Array<string | number>;
+  /** Selection change by record key (`canvas.set_selected_keys`). */
+  added?: Uint32Array; removed?: Uint32Array; reset?: boolean;
   requestId?: number;
 }
 
@@ -166,8 +167,14 @@ function handleMessage(e: MessageEvent): void {
     case 'canvas.set_marquee':
       canvas.set_marquee(m.marqueeActive!, m.marqueeSx!, m.marqueeSy!, m.marqueeEx!, m.marqueeEy!);
       break;
-    case 'canvas.set_selected':
-      if (m.ids) canvas.set_selected(m.ids);
+    case 'canvas.move_scene':
+      if (m.payload) {
+        try { canvas.move_scene(m.payload); }
+        catch (err) { console.error('[canvas-worker] move_scene:', err); }
+      }
+      break;
+    case 'canvas.set_selected_keys':
+      if (m.added && m.removed) canvas.set_selected_keys(m.added, m.removed, !!m.reset);
       break;
     case 'canvas.set_remote_selections':
       if (m.json !== undefined) canvas.set_remote_selections(m.json);

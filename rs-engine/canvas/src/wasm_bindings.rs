@@ -120,6 +120,29 @@ pub struct WasmCanvas {
     /// updates keep every index.
     #[wasm_bindgen(skip)]
     pub key_index: HashMap<u32, usize>,
+    /// Record keys of the selected fixtures (`set_selected_keys`); applied
+    /// to every record decoded from a scene payload.
+    #[wasm_bindgen(skip)]
+    pub selected_keys: std::collections::HashSet<u32>,
+    /// Hit-test mirror that never draws (`set_hit_test_only`): no occlusion
+    /// flags, spatial index updates deferred until the next query.
+    #[wasm_bindgen(skip)]
+    pub hit_test_only: bool,
+    /// Deferred spatial updates (hit-test-only): the tree nodes of fixtures
+    /// changed since the last query, as they are in the tree.
+    #[wasm_bindgen(skip)]
+    pub spatial_pending: Vec<crate::spatial::FixtureNode>,
+    #[wasm_bindgen(skip)]
+    pub spatial_pending_at: std::collections::HashSet<usize>,
+    /// The spatial index must be rebuilt before the next query (hit-test-only).
+    #[wasm_bindgen(skip)]
+    pub spatial_stale: bool,
+    /// Draw indices of fixtures with handles / with more than one beam
+    /// (handle and rotation-corner hit tests visit only these), ascending.
+    #[wasm_bindgen(skip)]
+    pub handle_idx: Vec<usize>,
+    #[wasm_bindgen(skip)]
+    pub multi_beam_idx: Vec<usize>,
     /// DMX input buffer the host fills in place (`dmx_input`).
     #[wasm_bindgen(skip)]
     pub dmx_in: Vec<u8>,
@@ -151,6 +174,13 @@ impl WasmCanvas {
             records: HashMap::new(),
             payload_keys: Vec::new(),
             key_index: HashMap::new(),
+            selected_keys: std::collections::HashSet::new(),
+            hit_test_only: false,
+            spatial_pending: Vec::new(),
+            spatial_pending_at: std::collections::HashSet::new(),
+            spatial_stale: false,
+            handle_idx: Vec::new(),
+            multi_beam_idx: Vec::new(),
             dmx_in: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             gpu: None,
@@ -210,6 +240,7 @@ impl WasmCanvas {
             .map_err(|e| JsValue::from_str(&format!("Failed to parse fixtures: {}", e)))?;
         self.records.clear();
         self.payload_keys.clear();
+        self.selected_keys.clear();
         self.load_fixtures(fixtures);
         Ok(())
     }
@@ -233,6 +264,35 @@ impl WasmCanvas {
     pub fn patch_scene(&mut self, payload: &[u8]) -> Result<(), JsValue> {
         self.apply_patch(payload).map_err(|e| JsValue::from_str(&e))
     }
+
+    /// Moves records of the current scene: 'PMM1', count, {key, version,
+    /// worldX, worldY}* (`scene_codec::split_moves`). Each record becomes
+    /// its current one with only the world position replaced, known as the
+    /// new version from now on — exactly what a `patch_scene` with the
+    /// re-encoded records would leave. Errors (scene unchanged) on a
+    /// malformed payload or an unknown or repeated key.
+    #[wasm_bindgen]
+    pub fn move_scene(&mut self, payload: &[u8]) -> Result<(), JsValue> {
+        self.apply_moves(payload).map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Selection by record key (scenes of `sync_scene`): `reset` clears the
+    /// whole selection first, then `removed` keys are deselected and
+    /// `added` keys selected. Costs O(keys given + selection cleared);
+    /// only the ring paint of the fixtures whose flag changed is rewritten.
+    #[wasm_bindgen]
+    pub fn set_selected_keys(&mut self, added: &[u32], removed: &[u32], reset: bool) {
+        self.apply_selected_keys(added, removed, reset);
+    }
+
+    /// Marks this canvas as a hit-test mirror that never draws: occlusion
+    /// flags (drawing only) are not computed and spatial index updates wait
+    /// for the next hit test / marquee (a drag moves without queries).
+    #[wasm_bindgen]
+    pub fn set_hit_test_only(&mut self, on: bool) {
+        self.hit_test_only = on;
+        self.flush_spatial();
+    }
 }
 
 // ── Pure (non-wasm) helpers, also used by native unit tests ────────────────
@@ -246,9 +306,13 @@ impl WasmCanvas {
         let mut decoded: Vec<Option<FixtureCanvasData>> = Vec::with_capacity(parts.len());
         for p in &parts {
             let known = self.records.get(&p.key) == Some(&p.version);
+            if p.reference && !known {
+                return Err(format!("sync_scene: reference to unknown record {}", p.key));
+            }
             decoded.push(if known { None } else {
                 let mut f = crate::scene_codec::decode_record(p.bytes)?;
                 f.key = p.key;
+                f.selected = self.selected_keys.contains(&p.key);
                 Some(f)
             });
         }
@@ -308,8 +372,10 @@ impl WasmCanvas {
             if !seen.insert(p.key) { return Err(format!("patch_scene: key {} repeated", p.key)); }
             // Same version = same content: reused, exactly like `apply_scene`.
             if self.records.get(&p.key) == Some(&p.version) { continue; }
+            if p.reference { return Err(format!("patch_scene: reference to unknown record {}", p.key)); }
             let mut f = crate::scene_codec::decode_record(p.bytes)?;
             f.key = p.key;
+            f.selected = self.selected_keys.contains(&p.key);
             changes.push((i, f));
         }
         for p in &parts { self.records.insert(p.key, p.version); }
@@ -351,9 +417,127 @@ impl WasmCanvas {
         for (i, mut f) in changes {
             f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
             f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
-            previous.push((i, std::mem::replace(&mut self.fixtures[i], f)));
+            previous.push(crate::spatial::FixtureNode::of(i, &self.fixtures[i], ww, wh));
+            self.fixtures[i] = f;
             changed.push(i);
         }
+        self.refresh_changed(changed, previous);
+    }
+
+    /// Applies a move payload (see `move_scene`): positions written in
+    /// place, then the derived data of the moved fixtures is updated like
+    /// `update_in_place` does. Validates everything first.
+    pub fn apply_moves(&mut self, payload: &[u8]) -> Result<(), String> {
+        let moves = crate::scene_codec::split_moves(payload)?;
+        if self.key_index.len() != self.payload_keys.len() || self.fixtures.len() != self.payload_keys.len() {
+            return Err("move_scene needs a scene loaded by sync_scene with unique keys".into());
+        }
+        let mut targets = Vec::with_capacity(moves.len());
+        let mut seen = std::collections::HashSet::with_capacity(moves.len());
+        for m in &moves {
+            let Some(&i) = self.key_index.get(&m.key) else {
+                return Err(format!("move_scene: unknown key {}", m.key));
+            };
+            if !seen.insert(m.key) { return Err(format!("move_scene: key {} repeated", m.key)); }
+            targets.push(i);
+        }
+        if moves.is_empty() { return Ok(()); }
+        let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
+        let mut previous = Vec::with_capacity(moves.len());
+        for (m, &i) in moves.iter().zip(&targets) {
+            self.records.insert(m.key, m.version);
+            previous.push(crate::spatial::FixtureNode::of(i, &self.fixtures[i], ww, wh));
+            let f = &mut self.fixtures[i];
+            f.world_x = m.world_x;
+            f.world_y = m.world_y;
+        }
+        self.refresh_changed(targets, previous);
+        Ok(())
+    }
+
+    /// Before a query of the hit-test mirror: rebuilds a stale tree, and
+    /// folds deferred updates into it once they exceed 1/`BULK_UPDATE_DIVISOR`
+    /// of the fixtures (fewer are answered from their current nodes).
+    pub fn prepare_queries(&mut self) {
+        if self.spatial_stale || self.spatial_pending.len().saturating_mul(Self::BULK_UPDATE_DIVISOR) > self.fixtures.len() {
+            self.flush_spatial();
+        }
+    }
+
+    /// Applies deferred spatial updates (hit-test-only mirror): one bulk
+    /// rebuild when stale or many fixtures changed, else per-node replace.
+    pub fn flush_spatial(&mut self) {
+        let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
+        let many = self.spatial_pending.len().saturating_mul(Self::BULK_UPDATE_DIVISOR) > self.fixtures.len();
+        if self.spatial_stale || many
+            || (!self.spatial_pending.is_empty() && self.spatial_index.replace(&self.spatial_pending, &self.fixtures, ww, wh).is_none()) {
+            self.spatial_index.rebuild(&self.fixtures, ww, wh);
+        }
+        self.spatial_stale = false;
+        self.spatial_pending.clear();
+        self.spatial_pending_at.clear();
+    }
+
+    /// Keeps `handle_idx` / `multi_beam_idx` in step after in-place changes
+    /// (a full recount only when a changed fixture joins or leaves one).
+    fn update_query_indices(&mut self, changed: &[usize]) {
+        let stale = changed.iter().any(|&i| {
+            let f = &self.fixtures[i];
+            (self.handle_idx.binary_search(&i).is_ok() != !f.handles.is_empty())
+                || (self.multi_beam_idx.binary_search(&i).is_ok() != (f.beams.len() > 1))
+        });
+        if stale { self.rebuild_query_indices(); }
+    }
+
+    /// Recounts `handle_idx` / `multi_beam_idx` over all fixtures.
+    fn rebuild_query_indices(&mut self) {
+        self.handle_idx = (0..self.fixtures.len()).filter(|&i| !self.fixtures[i].handles.is_empty()).collect();
+        self.multi_beam_idx = (0..self.fixtures.len()).filter(|&i| self.fixtures[i].beams.len() > 1).collect();
+    }
+
+    /// Selection by record key (see `set_selected_keys`).
+    pub fn apply_selected_keys(&mut self, added: &[u32], removed: &[u32], reset: bool) {
+        let mut touched = Vec::new();
+        let mut set = |fixtures: &mut Vec<FixtureCanvasData>, key_index: &HashMap<u32, usize>, k: u32, on: bool| {
+            if let Some(&i) = key_index.get(&k) {
+                if fixtures[i].selected != on {
+                    fixtures[i].selected = on;
+                    touched.push(i);
+                }
+            }
+        };
+        if reset {
+            for k in std::mem::take(&mut self.selected_keys) { set(&mut self.fixtures, &self.key_index, k, false); }
+        }
+        for &k in removed {
+            if self.selected_keys.remove(&k) { set(&mut self.fixtures, &self.key_index, k, false); }
+        }
+        for &k in added {
+            if self.selected_keys.insert(k) { set(&mut self.fixtures, &self.key_index, k, true); }
+        }
+        if !self.scene_stale && !touched.is_empty() {
+            self.scene.refresh_rings_of(&self.fixtures, &touched);
+        }
+    }
+
+    /// Updates the derived data of fixtures replaced or moved in place
+    /// (`changed` draw indices, `previous` their former spatial nodes):
+    /// spatial index entries, the occlusion flags that can change, their
+    /// instances and the scene layout. O(changed · log n) plus the
+    /// fixtures near the changed ones.
+    fn refresh_changed(&mut self, changed: Vec<usize>, previous: Vec<crate::spatial::FixtureNode>) {
+        self.update_query_indices(&changed);
+        if self.hit_test_only {
+            // Mirror: the tree catches up at the next query; no occlusion, no scene.
+            if !self.spatial_stale {
+                for (i, node) in changed.into_iter().zip(previous) {
+                    if self.spatial_pending_at.insert(i) { self.spatial_pending.push(node); }
+                }
+            }
+            self.prepared = None;
+            return;
+        }
+        let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
         // Many changed fixtures (e.g. a select-all): one bulk rebuild and a
         // full occlusion pass beat per-node tree updates and envelope queries.
         let bulk = changed.len().saturating_mul(Self::BULK_UPDATE_DIVISOR) > self.fixtures.len();
@@ -394,7 +578,6 @@ impl WasmCanvas {
             self.rebuild_scene();
         }
         self.prepared = None;
-        drop(previous);
     }
 
     /// Writes the frame's colours and draws it (WebGL only).
@@ -444,12 +627,20 @@ impl WasmCanvas {
             f.remote_selection_color = self.remote_selection_colors.get(&f.id).copied();
             f.effect_role = self.effect_roles.get(&f.id).copied().unwrap_or_default();
         }
-        self.spatial_index.rebuild(
-            &self.fixtures,
-            self.render_state.world_w,
-            self.render_state.world_h,
-        );
-        let _ = self.update_occlusion();
+        self.rebuild_query_indices();
+        self.spatial_pending.clear();
+        self.spatial_pending_at.clear();
+        if self.hit_test_only {
+            // Mirror: rebuilt at the next query, no occlusion (drawing only).
+            self.spatial_stale = true;
+        } else {
+            self.spatial_index.rebuild(
+                &self.fixtures,
+                self.render_state.world_w,
+                self.render_state.world_h,
+            );
+            let _ = self.update_occlusion();
+        }
         self.rebuild_scene();
     }
 
@@ -511,19 +702,39 @@ impl WasmCanvas {
         let wx = (vx - self.render_state.cam_x) / scale;
         let wy = (vy - self.render_state.cam_y) / scale;
         let hit_dist = (8.0 / scale).max(2.0);
+        let keep = |i: usize| {
+            let f = &self.fixtures[i];
+            !f.is_kind() || kind_hit(f, wx, wy, hit_dist)
+        };
+        if !self.spatial_pending_at.is_empty() {
+            // Deferred updates (hit-test mirror): stale tree nodes replaced by the current ones.
+            let fresh = self.pending_nodes();
+            return self.spatial_index.hits_at_with(wx, wy, &self.spatial_pending_at, &fresh).into_iter()
+                .filter(|n| keep(n.index))
+                .map(|n| self.fixtures[n.index].id.clone())
+                .collect();
+        }
         self.spatial_index.hits_at(wx, wy).into_iter()
-            .filter(|n| {
-                let f = &self.fixtures[n.index];
-                !f.is_kind() || kind_hit(f, wx, wy, hit_dist)
-            })
+            .filter(|n| keep(n.index))
             .map(|n| self.fixtures[n.index].id.clone())
             .collect()
+    }
+
+    /// Current tree nodes of the fixtures with deferred spatial updates.
+    fn pending_nodes(&self) -> Vec<crate::spatial::FixtureNode> {
+        let (ww, wh) = (self.render_state.world_w, self.render_state.world_h);
+        self.spatial_pending_at.iter().map(|&i| crate::spatial::FixtureNode::of(i, &self.fixtures[i], ww, wh)).collect()
     }
 
     /// Ids of the fixtures whose transformed bounds intersect the world
     /// rectangle, in draw order (see `marquee_select`).
     pub fn marquee_ids(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> Vec<String> {
-        self.spatial_index.marquee_select(start_x, start_y, end_x, end_y).into_iter()
+        let indices = if self.spatial_pending_at.is_empty() {
+            self.spatial_index.marquee_select(start_x, start_y, end_x, end_y)
+        } else {
+            self.spatial_index.marquee_select_with(start_x, start_y, end_x, end_y, &self.spatial_pending_at, &self.pending_nodes())
+        };
+        indices.into_iter()
             .map(|i| self.fixtures[i].id.clone())
             .collect()
     }
@@ -540,9 +751,8 @@ impl WasmCanvas {
         let hit_r = 8.0 / scale;
         let margin = 6.0 / scale;
 
-        // Nearest fixtures first (the list is drawn far → near).
-        for fixture in self.fixtures.iter().rev() {
-            if fixture.beams.len() <= 1 { continue; }
+        // Nearest fixtures first (the list is drawn far → near); only multi-beam fixtures have corners.
+        for fixture in self.multi_beam_idx.iter().rev().map(|&i| &self.fixtures[i]) {
             // Kind fixtures expose their own handles instead of rotation corners.
             if fixture.is_kind() { continue; }
 
@@ -592,6 +802,8 @@ impl WasmCanvas {
         for f in &mut self.fixtures {
             f.selected = id_set.contains(&f.id);
         }
+        // Keyed scenes keep the key set in step (decoded records read it).
+        self.selected_keys = self.fixtures.iter().filter(|f| f.selected && f.key != 0).map(|f| f.key).collect();
         self.scene.refresh_rings(&self.fixtures);
     }
 
@@ -655,8 +867,14 @@ impl WasmCanvas {
         self.render_state.world_w = w;
         self.render_state.world_h = h;
         if !self.fixtures.is_empty() {
-            self.spatial_index.rebuild(&self.fixtures, w, h);
-            let _ = self.update_occlusion();
+            if self.hit_test_only {
+                self.spatial_pending.clear();
+                self.spatial_pending_at.clear();
+                self.spatial_stale = true;
+            } else {
+                self.spatial_index.rebuild(&self.fixtures, w, h);
+                let _ = self.update_occlusion();
+            }
             self.rebuild_scene();
         }
     }
@@ -727,7 +945,8 @@ impl WasmCanvas {
     /// Hit test in viewport space: the nearest fixture under the point
     /// (smallest depth), or undefined.
     #[wasm_bindgen]
-    pub fn hit_test(&self, vx: f32, vy: f32) -> Option<String> {
+    pub fn hit_test(&mut self, vx: f32, vy: f32) -> Option<String> {
+        self.prepare_queries();
         self.hit_stack(vx, vy).into_iter().next()
     }
 
@@ -735,7 +954,8 @@ impl WasmCanvas {
     /// depth first; equal depths: the one drawn on top first). Used to click
     /// through overlapping fixtures.
     #[wasm_bindgen]
-    pub fn hit_test_stack(&self, vx: f32, vy: f32) -> js_sys::Array {
+    pub fn hit_test_stack(&mut self, vx: f32, vy: f32) -> js_sys::Array {
+        self.prepare_queries();
         let arr = js_sys::Array::new();
         for id in self.hit_stack(vx, vy) {
             arr.push(&JsValue::from_str(&id));
@@ -761,7 +981,8 @@ impl WasmCanvas {
         let wx = (vx - self.render_state.cam_x) / scale;
         let wy = (vy - self.render_state.cam_y) / scale;
         let mut best: Option<(u8, f32, String)> = None;
-        for f in &self.fixtures {
+        // Only fixtures with handles (draw order, as a scan of all fixtures).
+        for f in self.handle_idx.iter().map(|&i| &self.fixtures[i]) {
             for h in f.handles.iter().filter(|h| h.active(f.selected, f.edit_mode)) {
                 let (prio, r) = if h.role == "midpoint" { (1u8, 8.0 / scale) } else { (0u8, 10.0 / scale) };
                 let d = (wx - h.x).powi(2) + (wy - h.y).powi(2);
@@ -777,7 +998,8 @@ impl WasmCanvas {
     }
 
     #[wasm_bindgen]
-    pub fn marquee_select(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> js_sys::Array {
+    pub fn marquee_select(&mut self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> js_sys::Array {
+        self.prepare_queries();
         let arr = js_sys::Array::new();
         for id in self.marquee_ids(start_x, start_y, end_x, end_y) {
             arr.push(&JsValue::from_str(&id));

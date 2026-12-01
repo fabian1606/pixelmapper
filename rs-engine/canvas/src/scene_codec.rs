@@ -9,6 +9,13 @@ use crate::types::{ColorChannel, FixtureBeam, FixtureCanvasData, LutChannel, Shu
 /// Payload magic ('PMC1', little endian).
 pub const MAGIC: u32 = 0x3143_4d50;
 
+/// Move payload magic ('PMM1', little endian), see `split_moves`.
+pub const MOVE_MAGIC: u32 = 0x314d_4d50;
+
+/// Record length of a reference part: the record is the one the canvas
+/// already holds for (key, version); no bytes follow.
+pub const REFERENCE_LEN: u32 = 0xffff_ffff;
+
 /// Little-endian reader over a byte slice; every read fails cleanly at the end.
 struct Reader<'a> {
     buf: &'a [u8],
@@ -34,6 +41,31 @@ pub struct Part<'a> {
     pub key: u32,
     pub version: u32,
     pub bytes: &'a [u8],
+    /// A reference to the record the canvas holds for (key, version)
+    /// (`REFERENCE_LEN`): `bytes` is empty.
+    pub reference: bool,
+}
+
+/// One item of a move payload: the record of `key` with only its world
+/// position changed, now known as `version`.
+pub struct Move {
+    pub key: u32,
+    pub version: u32,
+    pub world_x: f32,
+    pub world_y: f32,
+}
+
+/// Splits a move payload: 'PMM1' (u32), count (u32), { key (u32),
+/// version (u32), worldX (f32), worldY (f32) }*.
+pub fn split_moves(payload: &[u8]) -> Result<Vec<Move>, String> {
+    let mut r = Reader { buf: payload, at: 0 };
+    if r.u32()? != MOVE_MAGIC { return Err("not a canvas move payload".into()); }
+    let count = r.u32()? as usize;
+    let mut out = Vec::with_capacity(count.min(payload.len() / 16));
+    for _ in 0..count {
+        out.push(Move { key: r.u32()?, version: r.u32()?, world_x: r.f32()?, world_y: r.f32()? });
+    }
+    Ok(out)
 }
 
 /// Splits a payload into its records, in payload order.
@@ -45,8 +77,12 @@ pub fn split(payload: &[u8]) -> Result<Vec<Part<'_>>, String> {
     for _ in 0..count {
         let key = r.u32()?;
         let version = r.u32()?;
-        let len = r.u32()? as usize;
-        out.push(Part { key, version, bytes: r.take(len)? });
+        let len = r.u32()?;
+        if len == REFERENCE_LEN {
+            out.push(Part { key, version, bytes: &[], reference: true });
+        } else {
+            out.push(Part { key, version, bytes: r.take(len as usize)?, reference: false });
+        }
     }
     Ok(out)
 }
@@ -161,6 +197,44 @@ pub mod tests {
 
     /// Wraps records into a payload (version = a hash of the bytes, like a
     /// fresh version per distinct content).
+    /// Version of a record in these tests (FNV-1a of its bytes).
+    pub fn version_of(rec: &[u8]) -> u32 {
+        rec.iter().fold(2166136261u32, |h, &b| (h ^ b as u32).wrapping_mul(16777619))
+    }
+
+    /// Payload whose `refs` keys are references (the canvas holds their
+    /// record already); the others carry their bytes.
+    pub fn payload_with_refs(records: &[(u32, Vec<u8>)], refs: &std::collections::HashSet<u32>) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC.to_le_bytes());
+        out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        for (key, rec) in records {
+            out.extend_from_slice(&key.to_le_bytes());
+            out.extend_from_slice(&version_of(rec).to_le_bytes());
+            if refs.contains(key) {
+                out.extend_from_slice(&REFERENCE_LEN.to_le_bytes());
+            } else {
+                out.extend_from_slice(&(rec.len() as u32).to_le_bytes());
+                out.extend_from_slice(rec);
+            }
+        }
+        out
+    }
+
+    /// Move payload of (key, new record bytes, worldX, worldY).
+    pub fn moves(items: &[(u32, &[u8], f32, f32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&MOVE_MAGIC.to_le_bytes());
+        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+        for (key, rec, x, y) in items {
+            out.extend_from_slice(&key.to_le_bytes());
+            out.extend_from_slice(&version_of(rec).to_le_bytes());
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+        }
+        out
+    }
+
     pub fn payload(records: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&MAGIC.to_le_bytes());

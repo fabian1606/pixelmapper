@@ -9,14 +9,27 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { enginePkgDir } from '~~/scripts/engine-packages';
 import { makeBarFixture } from '~/utils/operations/test-utils';
-import { CANVAS_SCENE_MAGIC, CanvasSceneEncoder, type CanvasSceneState } from './canvas-scene-encoder';
+import { CANVAS_MOVE_MAGIC, CANVAS_REFERENCE_LEN, CANVAS_SCENE_MAGIC, CanvasSceneEncoder, type CanvasSceneState } from './canvas-scene-encoder';
 
-/** Default view state: top face, nothing selected. */
+/** Default view state: top face, nothing in edit mode. */
 const state = (over: Partial<CanvasSceneState> = {}): CanvasSceneState => ({
-  selectedIds: new Set(), editingId: null, focusedHandle: null, face: 'top', ...over,
+  editingId: null, focusedHandle: null, face: 'top', ...over,
 });
 
-/** (key, version, length) of every record of a payload. */
+/** (key, version, worldX, worldY) of every item of a move payload. */
+function moveItems(payload: Uint8Array | null): Array<[number, number, number, number]> {
+  if (!payload) return [];
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  expect(view.getUint32(0, true)).toBe(CANVAS_MOVE_MAGIC);
+  const n = view.getUint32(4, true);
+  expect(payload.length).toBe(8 + n * 16);
+  return Array.from({ length: n }, (_, i) => [
+    view.getUint32(8 + i * 16, true), view.getUint32(12 + i * 16, true),
+    view.getFloat32(16 + i * 16, true), view.getFloat32(20 + i * 16, true),
+  ]);
+}
+
+/** (key, version, length) of every record of a payload (length 0xFFFFFFFF = reference). */
 function headers(payload: Uint8Array): Array<[number, number, number]> {
   const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   expect(view.getUint32(0, true)).toBe(CANVAS_SCENE_MAGIC);
@@ -25,7 +38,7 @@ function headers(payload: Uint8Array): Array<[number, number, number]> {
   for (let i = 0; i < view.getUint32(4, true); i++) {
     const rec: [number, number, number] = [view.getUint32(at, true), view.getUint32(at + 4, true), view.getUint32(at + 8, true)];
     out.push(rec);
-    at += 12 + rec[2];
+    at += 12 + (rec[2] === CANVAS_REFERENCE_LEN ? 0 : rec[2]);
   }
   expect(at).toBe(payload.length);
   return out;
@@ -43,11 +56,45 @@ describe('CanvasSceneEncoder', () => {
     expect(moved[0]).toEqual(first[0]);
     expect(moved[1]![0]).toBe(first[1]![0]);
     expect(moved[1]![1]).not.toBe(first[1]![1]);
-    // Selection is part of the record.
-    const selected = headers(enc.encode([a, b], state({ selectedIds: new Set(['a']) })));
-    expect(selected[0]![1]).not.toBe(first[0]![1]);
-    expect(selected[1]).toEqual(moved[1]);
   });
+
+  it('keeps the selection out of the records: key deltas proportional to the change', () => {
+    const fixtures = Array.from({ length: 10 }, (_, i) => makeBarFixture(`f${i}`, i / 10, 0.5));
+    const enc = new CanvasSceneEncoder();
+    const before = headers(enc.encode(fixtures, state()));
+    const key = (i: number) => before[i]![0];
+    // A new consumer gets the whole selection (reset).
+    let d = enc.selectionDelta([fixtures[1]!, fixtures[2]!])!;
+    expect([Array.from(d.added), Array.from(d.removed), d.reset]).toEqual([[key(1), key(2)], [], true]);
+    expect(enc.selectionDelta([fixtures[1]!, fixtures[2]!].slice())).toBeNull();
+    d = enc.selectionDelta([fixtures[2]!, fixtures[3]!])!;
+    expect([Array.from(d.added), Array.from(d.removed), d.reset]).toEqual([[key(3)], [key(1)], false]);
+    d = enc.selectionDelta([])!;
+    expect([Array.from(d.added), Array.from(d.removed)]).toEqual([[], [key(2), key(3)]]);
+    // Records do not change with the selection.
+    expect(headers(enc.update(fixtures, state())!)).toEqual([]);
+    enc.invalidate();
+    d = enc.selectionDelta([fixtures[4]!])!;
+    expect([Array.from(d.added), Array.from(d.removed), d.reset]).toEqual([[key(4)], [], true]);
+  });
+
+  it('selection deltas cost the change, not the scene (300k keys)', () => {
+    const fixtures = Array.from({ length: 300_000 }, (_, i) => makeBarFixture(`f${i}`, (i % 600) / 600, Math.floor(i / 600) / 500));
+    const enc = new CanvasSceneEncoder();
+    for (const f of fixtures) enc.keyOf(f);
+    let t = performance.now();
+    enc.selectionDelta(fixtures);
+    const all = performance.now() - t;
+    enc.selectionDelta([]);
+    let best = Infinity;
+    for (let r = 0; r < 5; r++) {
+      t = performance.now();
+      const d = enc.selectionDelta([fixtures[r * 1000]!])!;
+      best = Math.min(best, performance.now() - t);
+      expect(d.added).toHaveLength(1);
+    }
+    expect(best).toBeLessThan(Math.max(all / 20, 1));
+  }, 60_000);
 
   it('never reuses a version across encoders', () => {
     const a = makeBarFixture('a', 0.2, 0.5);
@@ -63,7 +110,7 @@ describe('CanvasSceneEncoder', () => {
     expect(enc.update([a, b], state())).toBeNull();
     const before = headers(enc.payload());
     expect(headers(enc.update([a, b], state())!)).toEqual([]);
-    b.fixturePosition = { x: 0.7, y: 0.5 };
+    b.name = 'b moved'; // a record change (positions go as moves)
     const patch = headers(enc.update([a, b], state())!);
     // The complete payload follows the patch.
     const after = headers(enc.payload());
@@ -89,18 +136,18 @@ describe('CanvasSceneEncoder', () => {
     const enc = new CanvasSceneEncoder();
     enc.update(list, s);
     enc.payload();
-    b.fixturePosition = { x: 0.7, y: 0.5 };
-    a.fixturePosition = { x: 0.1, y: 0.5 };
+    b.name = 'b2';
+    a.name = 'a2';
     // Only b is hinted: a's change waits for the next full comparison.
     expect(headers(enc.update(list, s, [b])!)).toHaveLength(1);
     expect(headers(enc.update(list, s)!)).toHaveLength(1);
     // Another view state object: the hint is not trusted, everything is compared.
-    a.fixturePosition = { x: 0.15, y: 0.5 };
-    expect(headers(enc.update(list, state(), [b])!)).toHaveLength(1);
+    a.name = 'a3';
+    expect(headers(enc.update(list, state({ mutedIds: new Set() }), [b])!)).toHaveLength(1);
     // An unknown hinted fixture falls back to the full comparison.
     const s2 = state();
     enc.update(list, s2);
-    a.fixturePosition = { x: 0.3, y: 0.5 };
+    a.name = 'a4';
     expect(headers(enc.update(list, s2, [makeBarFixture('x', 0, 0)])!)).toHaveLength(1);
     // The complete payload holds every hinted change.
     const full = headers(enc.payload());
@@ -116,7 +163,7 @@ describe('CanvasSceneEncoder', () => {
     const fullMs = performance.now() - t;
     let best = Infinity;
     for (let r = 0; r < 5; r++) {
-      fixtures[7]!.fixturePosition = { x: 0.5 + r / 100, y: 0.5 };
+      fixtures[7]!.name = `n${r}`;
       t = performance.now();
       const patch = enc.update(fixtures, state());
       best = Math.min(best, performance.now() - t);
@@ -128,7 +175,7 @@ describe('CanvasSceneEncoder', () => {
     enc.update(fixtures, s);
     let hinted = Infinity;
     for (let r = 0; r < 5; r++) {
-      fixtures[7]!.fixturePosition = { x: 0.6 + r / 100, y: 0.5 };
+      fixtures[7]!.name = `m${r}`;
       t = performance.now();
       expect(headers(enc.update(fixtures, s, [fixtures[7]!])!).length).toBe(1);
       hinted = Math.min(hinted, performance.now() - t);
@@ -148,16 +195,18 @@ describe('CanvasSceneEncoder', () => {
     for (let r = 0; r < 20; r++) {
       const touched = [fixtures[(r * 37) % 2000]!, fixtures[(r * 91) % 2000]!];
       for (const f of touched) f.fixturePosition = { x: f.fixturePosition.x + 0.001, y: f.fixturePosition.y };
-      // Every other round: a new array of the same list, and a selection change.
+      // Every other round: a new array of the same list; every third a new (empty) muted set.
       const list = r % 2 ? fixtures.slice() : fixtures;
-      if (r % 3 === 0) s = state({ selectedIds: new Set([`f${r}`]) });
+      if (r % 3 === 0) s = state({ mutedIds: new Set() });
       const changed = new Set(touched);
-      // The selection's fixtures (old and new) are named by the caller.
-      for (const f of fixtures) if (f.id === `f${r}` || f.id === `f${r - 3}` || f.id === `f${r - 2}` || f.id === `f${r - 1}`) changed.add(f);
+      // Every fifth round a rename (a record change) besides the moves.
+      if (r % 5 === 0) { touched[0]!.name = `renamed ${r}`; }
       expect(records(inc.updateChanged(list, s, changed)!)).toEqual(records(plain.update(list, s)!));
+      // Position-only changes go as moves, the same ones on both paths.
+      expect(moveItems(inc.takeMoves()).map(m => [m[0], m[2], m[3]])).toEqual(moveItems(plain.takeMoves()).map(m => [m[0], m[2], m[3]]));
     }
     // A change nobody named is found by the rotating window within n / 512 updates.
-    fixtures[1500]!.fixturePosition = { x: 0.99, y: 0.99 };
+    fixtures[1500]!.name = 'missed';
     let found = false;
     for (let k = 0; k < 4 && !found; k++) found = headers(inc.updateChanged(fixtures, s, [])!).length > 0;
     expect(found).toBe(true);
@@ -177,7 +226,7 @@ describe('CanvasSceneEncoder', () => {
     let best = Infinity;
     for (let r = 0; r < 5; r++) {
       const f = fixtures[r * 1000]!;
-      f.fixturePosition = { x: 0.5, y: r / 10 };
+      f.name = `r${r}`;
       const list = fixtures.slice();
       t = performance.now();
       expect(headers(enc.updateChanged(list, s, [f])!).length).toBeGreaterThanOrEqual(1);
@@ -208,14 +257,63 @@ describe('CanvasSceneEncoder', () => {
     expect(canvas.hit_test(2400, 1500)).toBe('b');
     // The needed DMX range covers both bars (12 channels from address 1).
     expect(Array.from(canvas.prepare_frame())).toEqual([0, 12]);
-    // A patch (only b's record) moves it like a complete payload.
+    // A move (no record, only b's position) moves it like a complete payload.
     b.fixturePosition = { x: 0.2, y: 0.8 };
     const patch = enc.update([a, b], state());
-    expect(headers(patch!)).toHaveLength(1);
+    expect(headers(patch!)).toHaveLength(0);
     canvas.patch_scene(patch);
+    canvas.move_scene(enc.takeMoves());
     expect(canvas.hit_test(2400, 1500)).toBeUndefined();
     expect(canvas.hit_test(600, 2400)).toBe('b');
     expect(canvas.hit_test(600, 1500)).toBe('a');
+    // A reorder references the records the canvas holds (no bytes) and draws b first.
+    const c = makeBarFixture('c', 0.2, 0.8);
+    expect(enc.update([b, a, c], state())).toBeNull();
+    expect(enc.referencing).toBe(true);
+    const reordered = enc.payload();
+    expect(headers(reordered).map(h => h[2] === CANVAS_REFERENCE_LEN)).toEqual([true, true, false]);
+    canvas.sync_scene(reordered);
+    // A fresh canvas with the complete payload (b's moved record rebuilt) answers the same.
+    const fresh = new mod.WasmCanvas();
+    fresh.set_world(3000, 3000);
+    fresh.set_viewport(3000, 3000);
+    fresh.set_camera(0, 0, 1);
+    enc.invalidate();
+    expect(enc.update([b, a, c], state())).toBeNull();
+    expect(enc.referencing).toBe(false);
+    fresh.sync_scene(enc.payload());
+    for (const [x, y] of [[600, 2400], [600, 1500], [2400, 1500], [650, 2400]]) {
+      expect(fresh.hit_test_stack(x, y)).toEqual(canvas.hit_test_stack(x, y));
+    }
+    // Selection by key: the anchor handle of a selected fixture is hit-testable only on selected kinds,
+    // so check the flag through a second selection round instead: no errors, idempotent.
+    const sel = enc.selectionDelta([a]);
+    canvas.set_selected_keys(sel!.added, sel!.removed, sel!.reset);
     canvas.free();
+    fresh.free();
   });
+
+  it('a drag frame of 40k fixtures costs a tight loop of moves, not record encodes', () => {
+    const fixtures = Array.from({ length: 120_000 }, (_, i) => makeBarFixture(`f${i}`, (i % 400) / 400, Math.floor(i / 400) / 300));
+    const enc = new CanvasSceneEncoder();
+    const s = state();
+    enc.encode(fixtures, s);
+    const moved = fixtures.slice(0, 40_000);
+    let best = Infinity;
+    for (let r = 1; r <= 5; r++) {
+      for (const f of moved) f.fixturePosition = { x: f.fixturePosition.x + 0.0001, y: f.fixturePosition.y };
+      const t = performance.now();
+      const patch = enc.update(fixtures, s, moved)!;
+      const moves = enc.takeMoves();
+      best = Math.min(best, performance.now() - t);
+      expect(headers(patch)).toHaveLength(0);
+      expect(moveItems(moves)).toHaveLength(40_000);
+    }
+    // Reference: re-encoding the same records (what a drag frame did before).
+    const t = performance.now();
+    for (const f of moved) f.name = `${f.name}!`;
+    enc.update(fixtures, s, moved);
+    const encode = performance.now() - t;
+    expect(best).toBeLessThan(encode / 5);
+  }, 120_000);
 });

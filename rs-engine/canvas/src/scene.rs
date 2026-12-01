@@ -241,6 +241,19 @@ impl Scene {
         }
     }
 
+    /// `refresh_rings` for the fixtures at `indices` only (selection by key).
+    pub fn refresh_rings_of(&mut self, fixtures: &[FixtureCanvasData], indices: &[usize]) {
+        for &i in indices {
+            let (Some(f), Some(info)) = (fixtures.get(i), self.info.get(i)) else { continue };
+            if info.inst_len == 0 { continue; }
+            let min_half = if info.built_widening > 0.0 { info.built_widening } else { MIN_HALF_EXTENT };
+            if let Some((lo, hi)) = instances::write_ring_paint(&mut self.inst, info.inst_start as usize, f, min_half) {
+                grow(&mut self.geom_dirty, lo, hi);
+                grow(&mut self.color_dirty, lo, hi);
+            }
+        }
+    }
+
     /// Rebuilds the geometry of a collapsed fixture for the current zoom
     /// when its widening changed (no-op for all other fixtures).
     pub fn rewiden(&mut self, i: usize, f: &FixtureCanvasData, world: (f32, f32), scale: f32) {

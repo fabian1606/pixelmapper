@@ -114,19 +114,19 @@ impl SpatialIndex {
     /// then inconsistent and the caller must `rebuild` it.
     pub fn replace(
         &mut self,
-        previous: &[(usize, FixtureCanvasData)],
+        previous: &[FixtureNode],
         fixtures: &[FixtureCanvasData],
         world_w: f32,
         world_h: f32,
     ) -> Option<Vec<AABB<[f32; 2]>>> {
         let mut envelopes = Vec::with_capacity(previous.len() * 2);
-        for (index, old) in previous {
-            let node = FixtureNode::of(*index, old, world_w, world_h);
+        for node in previous {
             envelopes.push(node.envelope());
-            self.tree.remove(&node)?;
+            self.tree.remove(node)?;
         }
-        for (index, _) in previous {
-            let node = FixtureNode::of(*index, &fixtures[*index], world_w, world_h);
+        for old in previous {
+            let index = old.index;
+            let node = FixtureNode::of(index, &fixtures[index], world_w, world_h);
             let env = node.envelope();
             // A non-finite envelope would poison the inner envelopes of its
             // insertion path differently than a bulk load does: rebuild instead.
@@ -165,6 +165,38 @@ impl SpatialIndex {
             else { std::cmp::Ordering::Equal }
         });
         hits
+    }
+
+    /// `hits_at` with deferred updates: nodes of `skip` indices in the tree
+    /// are stale and ignored, `extra` holds their current nodes. Same order
+    /// as `hits_at` over a tree holding the current nodes (the order is a
+    /// function of the hit set).
+    pub fn hits_at_with(&self, wx: f32, wy: f32, skip: &std::collections::HashSet<usize>, extra: &[FixtureNode]) -> Vec<FixtureNode> {
+        let mut hits: Vec<FixtureNode> = self.tree.locate_all_at_point(&[wx, wy])
+            .filter(|n| !skip.contains(&n.index) && n.contains(wx, wy))
+            .cloned()
+            .collect();
+        hits.extend(extra.iter().filter(|n| n.envelope().contains_point(&[wx, wy]) && n.contains(wx, wy)).cloned());
+        hits.sort_unstable_by_key(|n| n.index);
+        hits.sort_by(|a, b| {
+            if a.nearer_than(b) { std::cmp::Ordering::Less }
+            else if b.nearer_than(a) { std::cmp::Ordering::Greater }
+            else { std::cmp::Ordering::Equal }
+        });
+        hits
+    }
+
+    /// `marquee_select` with deferred updates (see `hits_at_with`).
+    pub fn marquee_select_with(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32,
+        skip: &std::collections::HashSet<usize>, extra: &[FixtureNode]) -> Vec<usize> {
+        let env = AABB::from_corners([start_x.min(end_x), start_y.min(end_y)], [start_x.max(end_x), start_y.max(end_y)]);
+        let mut out: Vec<usize> = self.tree.locate_in_envelope_intersecting(&env)
+            .filter(|n| !skip.contains(&n.index))
+            .map(|node| node.index)
+            .collect();
+        out.extend(extra.iter().filter(|n| n.envelope().intersects(&env)).map(|n| n.index));
+        out.sort_unstable();
+        out
     }
 
     /// Draw index of the nearest fixture at a world point.

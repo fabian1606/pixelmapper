@@ -113,9 +113,6 @@ const modelCursor = engineStore.subscribeModelChanges();
 /** View state of the last complete or incremental scene sync (copies of the id sets). */
 interface SyncedView {
   list: readonly Fixture[];
-  selectedIds: Set<string | number>;
-  /** Fixtures the selection covered then. */
-  covered: readonly Fixture[];
   muted: Set<string | number>;
   highlight: Set<string | number>;
   marks: Map<string | number, string>;
@@ -130,11 +127,9 @@ function isStoreList(fixtures: readonly Fixture[]): boolean {
 }
 
 /** The view state to remember after a sync. */
-function viewOf(list: readonly Fixture[], covered: readonly Fixture[] | null): SyncedView {
+function viewOf(list: readonly Fixture[]): SyncedView {
   return {
     list,
-    selectedIds: props.selectedIds,
-    covered: covered ?? engineStore.coveredBy(props.selectedIds),
     muted: new Set(props.mutedIds ?? []),
     highlight: new Set(props.highlightIds ?? []),
     marks: new Map(props.marks ?? []),
@@ -153,8 +148,8 @@ function idDiff(a: ReadonlySet<string | number>, b: ReadonlySet<string | number>
 
 /**
  * Fixtures whose record may differ from the last sync: model changes of
- * the change feed plus fixtures whose view state (selection cover, muted,
- * highlighted, mark, edit mode, focused handle) changed. Null when unknown
+ * the change feed plus fixtures whose view state (muted, highlighted,
+ * mark, edit mode, focused handle) changed. Null when unknown
  * (first sync, unknown model change, another fixture list): compare all.
  */
 function changedSinceSync(changes: Set<Fixture> | null): Set<Fixture> | null {
@@ -162,11 +157,7 @@ function changedSinceSync(changes: Set<Fixture> | null): Set<Fixture> | null {
   if (!changes || !last || !isStoreList(props.fixtures)) return null;
   const out = changes;
   const addIds = (ids: Iterable<string | number>) => { for (const f of engineStore.fixturesWithIds(ids)) out.add(f); };
-  // Selection cover: the selection or the tree (groups, links) may have changed.
-  if (props.selectedIds !== last.selectedIds || props.fixtures !== last.list) {
-    for (const f of last.covered) out.add(f);
-    for (const f of engineStore.coveredBy(props.selectedIds)) out.add(f);
-  }
+  // (The selection is not part of the records: `syncSelected`.)
   addIds(idDiff(last.muted, new Set(props.mutedIds ?? [])));
   addIds(idDiff(last.highlight, new Set(props.highlightIds ?? [])));
   const marks = props.marks ?? new Map();
@@ -188,7 +179,6 @@ function syncScene(hint: Iterable<Fixture> | undefined) {
   // Only the changed records while the record layout stays (drag, selection);
   // the complete payload when it changed or a canvas is new (`invalidate`).
   const state = {
-    selectedIds: props.selectedIds,
     editingId: props.editingId,
     focusedHandle: props.focusedHandle,
     mutedIds: props.mutedIds,
@@ -202,39 +192,57 @@ function syncScene(hint: Iterable<Fixture> | undefined) {
     // Drag frames leave their changes in the feed: the next full sync re-checks them.
     const changed = changedSinceSync(modelCursor.take());
     patch = changed ? sceneEncoder.updateChanged(props.fixtures, state, changed) : sceneEncoder.update(props.fixtures, state);
-    syncedView = isStoreList(props.fixtures) ? viewOf(props.fixtures, null) : null;
+    syncedView = isStoreList(props.fixtures) ? viewOf(props.fixtures) : null;
   }
   if (patch) {
-    // Nothing changed: both canvases already show this scene.
-    if (patch.length <= 8) return;
+    // An empty patch: nothing but (maybe) moves changed.
+    if (patch.length > 8) {
+      if (localCanvas) {
+        try { localCanvas.patch_scene(patch); } catch (err) {
+          console.error('rs-engine-canvas (local) patch_scene failed:', err);
+        }
+      }
+      if (!local) effectEngine?.patchCanvasScene(patch);
+    }
+    sendMoves();
+  } else {
+    const references = sceneEncoder.referencing;
+    const payload = sceneEncoder.payload();
+    // The local mirror first: the worker message copies the payload anyway.
     if (localCanvas) {
-      try { localCanvas.patch_scene(patch); } catch (err) {
-        console.error('rs-engine-canvas (local) patch_scene failed:', err);
+      try { localCanvas.sync_scene(payload); } catch (err) {
+        console.error('rs-engine-canvas (local) sync_scene failed:', err);
       }
     }
-    if (!local) effectEngine?.patchCanvasScene(patch);
-    return;
+    if (!local) effectEngine?.syncCanvasScene(payload, references);
   }
-  const payload = sceneEncoder.payload();
-  // The local mirror first: the worker message copies the payload anyway.
-  if (localCanvas) {
-    try { localCanvas.sync_scene(payload); } catch (err) {
-      console.error('rs-engine-canvas (local) sync_scene failed:', err);
-    }
-  }
-  if (!local) effectEngine?.syncCanvasScene(payload);
+  // The tree (groups, links) or a new canvas may change what the selection covers.
+  if (!hint || !patch) syncSelected();
 }
 
-// ─── Sync: Selection state only (CHEAP — no JSON, no R-Tree rebuild) ──────────────────────────
+/** Sends the position-only record changes of the last encoder update (drag frames). */
+function sendMoves() {
+  const moves = sceneEncoder.takeMoves();
+  if (!moves) return;
+  if (localCanvas) {
+    try { localCanvas.move_scene(moves); } catch (err) {
+      console.error('rs-engine-canvas (local) move_scene failed:', err);
+    }
+  }
+  if (!local) effectEngine?.moveCanvasScene(moves);
+}
+
+// ─── Sync: Selection by record key (the change only — no records, no R-Tree rebuild) ──────────
 function syncSelected() {
   if (!effectEngine && !local) return;
   // The store's list: covered fixtures from the selected nodes (same list, same order).
   const covered = isStoreList(props.fixtures)
     ? engineStore.coveredBy(props.selectedIds)
     : props.fixtures.filter(f => isCoveredBySelection(f, props.selectedIds));
-  const arr = covered.map(f => String(f.id));
-  if (!local) effectEngine?.setCanvasSelected(arr);
-  if (localCanvas) localCanvas.set_selected(arr);
+  const delta = sceneEncoder.selectionDelta(covered);
+  if (!delta) return;
+  if (!local) effectEngine?.setCanvasSelectedKeys(delta.added, delta.removed, delta.reset);
+  if (localCanvas) localCanvas.set_selected_keys(delta.added, delta.removed, delta.reset);
 }
 
 // ─── Sync: View face (ground line in side faces; replayed by the engine on respawn) ──────────
@@ -292,6 +300,9 @@ async function initAndDraw() {
   if (!canvasEl.value || (!effectEngine && !local)) return;
 
   localCanvas = new WasmCanvas();
+  // Worker mode: the main-thread canvas only answers hit tests (no
+  // occlusion, spatial updates deferred to the next query).
+  if (!local) localCanvas.set_hit_test_only(true);
   // A fresh canvas needs the complete scene.
   sceneEncoder.invalidate();
 

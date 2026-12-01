@@ -3,7 +3,7 @@
 //! `sync_scene` does (fixtures, occlusion, records, hit tests, marquee,
 //! scene layout), and a one-fixture patch must not cost O(all fixtures).
 
-use crate::scene_codec::tests::{payload, record};
+use crate::scene_codec::tests::{moves, payload, payload_with_refs, record};
 use crate::wasm_bindings::WasmCanvas;
 
 // ── Random scene model ──────────────────────────────────────────────────────
@@ -85,8 +85,8 @@ impl Spec {
             String::new()
         };
         let svg = if self.svg { format!("\"{SVG}\"") } else { "null".into() };
-        format!(r#"{{"id":"{}","name":"N","worldX":{},"worldY":{},"width":{},"height":{},"transform":[{},{},{},{}],"depth":{},"selected":{},"svg":{svg},"channelStart":0{kind}}}"#,
-            self.id, self.x, self.y, self.w, self.h, t[0], t[1], t[2], t[3], self.depth, self.selected)
+        format!(r#"{{"id":"{}","name":"N","worldX":{},"worldY":{},"width":{},"height":{},"transform":[{},{},{},{}],"depth":{},"svg":{svg},"channelStart":0{kind}}}"#,
+            self.id, self.x, self.y, self.w, self.h, t[0], t[1], t[2], t[3], self.depth)
     }
 
     /// Record bytes (beams = RGB pixels at distinct addresses).
@@ -120,6 +120,11 @@ impl Spec {
 /// Records of all specs (keys 1…n, payload order = spec order).
 fn records(specs: &[Spec]) -> Vec<(u32, Vec<u8>)> {
     specs.iter().enumerate().map(|(i, s)| (i as u32 + 1, s.record(i as u32 * 16))).collect()
+}
+
+/// Keys (1…n) of the selected specs.
+fn selected_keys(specs: &[Spec]) -> Vec<u32> {
+    specs.iter().enumerate().filter(|(_, s)| s.selected).map(|(i, _)| i as u32 + 1).collect()
 }
 
 /// Canvas with world 1000 × 1000 and an identity camera.
@@ -159,6 +164,31 @@ fn assert_same(a: &WasmCanvas, b: &WasmCanvas, r: &mut Rng, ctx: &str) {
     if !a.scene_stale { assert_same_scene(&a.scene, &b.scene, r, ctx); }
 }
 
+/// Asserts a hit-test-only mirror (after its deferred spatial updates)
+/// answers every query like the full canvas: fixtures, records, hit
+/// stacks, handles, rotation corners and marquee (no occlusion, no scene).
+fn assert_same_hits(mirror: &mut WasmCanvas, full: &WasmCanvas, r: &mut Rng, ctx: &str) {
+    // As the wasm queries do: few deferred updates stay deferred (answered from current nodes).
+    mirror.prepare_queries();
+    assert_eq!(mirror.fixtures.len(), full.fixtures.len(), "{ctx}: fixture count");
+    for (i, (fa, fb)) in mirror.fixtures.iter().zip(&full.fixtures).enumerate() {
+        assert_eq!(serde_json::to_string(fa).unwrap(), serde_json::to_string(fb).unwrap(), "{ctx}: fixture {i}");
+        assert_eq!(fa.key, fb.key, "{ctx}: key of {i}");
+    }
+    assert_eq!(mirror.records, full.records, "{ctx}: records");
+    let mut points: Vec<(f32, f32)> = full.fixtures.iter().map(|f| (f.world_x * 1000.0, f.world_y * 1000.0)).collect();
+    points.extend((0..200).map(|_| (r.f(150.0, 850.0), r.f(150.0, 850.0))));
+    for &(x, y) in &points {
+        assert_eq!(mirror.hit_stack(x, y), full.hit_stack(x, y), "{ctx}: hit stack at {x},{y}");
+        assert_eq!(mirror.rotation_zone_at(x, y), full.rotation_zone_at(x, y), "{ctx}: rotation zone at {x},{y}");
+        assert_eq!(mirror.hit_test_handle(x, y), full.hit_test_handle(x, y), "{ctx}: handle at {x},{y}");
+    }
+    for _ in 0..30 {
+        let (x0, y0, x1, y1) = (r.f(100.0, 900.0), r.f(100.0, 900.0), r.f(100.0, 900.0), r.f(100.0, 900.0));
+        assert_eq!(mirror.marquee_ids(x0, y0, x1, y1), full.marquee_ids(x0, y0, x1, y1), "{ctx}: marquee");
+    }
+}
+
 /// Asserts two built scenes derive the same layout and instances.
 fn assert_same_scene(a: &crate::scene::Scene, b: &crate::scene::Scene, r: &mut Rng, ctx: &str) {
     assert_eq!(a.info.len(), b.info.len(), "{ctx}: scene size");
@@ -190,8 +220,10 @@ fn assert_same_scene(a: &crate::scene::Scene, b: &crate::scene::Scene, r: &mut R
 
 // ── Equivalence ─────────────────────────────────────────────────────────────
 
-/// Random scenes, random patches: `patch_scene` and the `sync_scene` fast
-/// path match a fresh canvas that got the complete payload.
+/// Random scenes, random patches: `patch_scene` (records, selection by
+/// key, position-only moves) and `sync_scene` (fast path, and with
+/// reference parts after a reorder) match a fresh canvas that got the
+/// complete payload and the selection.
 #[test]
 fn patches_match_a_full_sync() {
     for seed in 1..=6u64 {
@@ -202,33 +234,112 @@ fn patches_match_a_full_sync() {
         let draws = seed % 2 == 1;
         let mut patched = canvas();
         let mut synced = canvas();
+        // The main-thread hit-test mirror gets what `patched` gets.
+        let mut mirror = canvas();
+        mirror.hit_test_only = true;
+        // Payload order of `synced` (reordered by reference payloads).
+        let mut order: Vec<usize> = (0..n).collect();
         let full = payload(&records(&specs));
         patched.apply_scene(&full).unwrap();
         synced.apply_scene(&full).unwrap();
+        mirror.apply_scene(&full).unwrap();
+        mirror.apply_selected_keys(&selected_keys(&specs), &[], true);
+        patched.apply_selected_keys(&selected_keys(&specs), &[], true);
+        synced.apply_selected_keys(&selected_keys(&specs), &[], true);
         if draws { patched.ensure_scene(); synced.ensure_scene(); }
         for step in 0..25 {
             // Mostly in-place edits; every few steps one that forces the fallback.
             let allow_fallback = step % 6 == 5;
+            let before: Vec<Spec> = specs.clone();
             let mut touched: Vec<usize> = (0..1 + r.below(5)).map(|_| r.below(n)).collect();
             touched.sort_unstable();
             touched.dedup();
             for &i in &touched { specs[i].mutate(&mut r, allow_fallback); }
             let all = records(&specs);
-            let patch: Vec<(u32, Vec<u8>)> = touched.iter().map(|&i| all[i].clone()).collect();
+            // Records of changed content; position-only changes go as moves on odd steps.
+            let mut patch: Vec<(u32, Vec<u8>)> = Vec::new();
+            let mut moved: Vec<(u32, &[u8], f32, f32)> = Vec::new();
+            for &i in &touched {
+                let (a, b) = (&before[i], &specs[i]);
+                let only_moved = (a.x, a.y) != (b.x, b.y) && a.angle == b.angle && a.w == b.w && a.h == b.h
+                    && a.beams == b.beams && a.depth == b.depth && a.svg == b.svg && !a.kind && !b.kind;
+                if only_moved && step % 2 == 1 {
+                    moved.push((all[i].0, &all[i].1, b.x, b.y));
+                } else if all[i].1 != a.record(i as u32 * 16) {
+                    patch.push(all[i].clone());
+                }
+            }
             patched.apply_patch(&payload(&patch)).unwrap();
-            synced.apply_scene(&payload(&all)).unwrap();
+            patched.apply_moves(&moves(&moved)).unwrap();
+            mirror.apply_patch(&payload(&patch)).unwrap();
+            mirror.apply_moves(&moves(&moved)).unwrap();
+            // Selection changes as key diffs.
+            let (sel_before, sel_after) = (selected_keys(&before), selected_keys(&specs));
+            let added: Vec<u32> = sel_after.iter().copied().filter(|k| !sel_before.contains(k)).collect();
+            let removed: Vec<u32> = sel_before.iter().copied().filter(|k| !sel_after.contains(k)).collect();
+            patched.apply_selected_keys(&added, &removed, false);
+            synced.apply_selected_keys(&added, &removed, false);
+            mirror.apply_selected_keys(&added, &removed, false);
+            // `synced`: every fourth step a reorder whose unchanged records are references.
+            if step % 4 == 3 {
+                for k in (1..order.len()).rev() { order.swap(k, r.below(k + 1)); }
+                let changed: std::collections::HashSet<u32> = touched.iter().map(|&i| i as u32 + 1).collect();
+                let refs: std::collections::HashSet<u32> = (1..=n as u32).filter(|k| !changed.contains(k)).collect();
+                let reordered: Vec<(u32, Vec<u8>)> = order.iter().map(|&i| all[i].clone()).collect();
+                synced.apply_scene(&payload_with_refs(&reordered, &refs)).unwrap();
+            } else {
+                let current: Vec<(u32, Vec<u8>)> = order.iter().map(|&i| all[i].clone()).collect();
+                synced.apply_scene(&payload(&current)).unwrap();
+            }
             let mut fresh = canvas();
             fresh.apply_scene(&payload(&all)).unwrap();
+            fresh.apply_selected_keys(&sel_after, &[], true);
+            let mut fresh_ordered = canvas();
+            fresh_ordered.apply_scene(&payload(&order.iter().map(|&i| all[i].clone()).collect::<Vec<_>>())).unwrap();
+            fresh_ordered.apply_selected_keys(&sel_after, &[], true);
             if draws {
                 patched.ensure_scene();
                 synced.ensure_scene();
                 fresh.ensure_scene();
+                fresh_ordered.ensure_scene();
             }
             let ctx = format!("seed {seed} step {step}");
             assert_same(&patched, &fresh, &mut r, &format!("{ctx} patch"));
-            assert_same(&synced, &fresh, &mut r, &format!("{ctx} sync"));
+            // Every other step the mirror is queried (deferred updates pile up in between).
+            if step % 2 == 0 { assert_same_hits(&mut mirror, &fresh, &mut r, &format!("{ctx} mirror")); }
+            assert_same(&synced, &fresh_ordered, &mut r, &format!("{ctx} sync"));
         }
     }
+}
+
+/// References to records the canvas does not hold, unknown or repeated
+/// move keys and reference parts in a patch fail and leave the scene as it was.
+#[test]
+fn bad_references_and_moves_leave_the_scene_unchanged() {
+    let mut r = Rng(7);
+    let specs: Vec<Spec> = (0..30).map(|i| Spec::random(&mut r, i)).collect();
+    let all = records(&specs);
+    let mut c = canvas();
+    c.apply_scene(&payload(&all)).unwrap();
+    c.ensure_scene();
+    let mut reference = canvas();
+    reference.apply_scene(&payload(&all)).unwrap();
+    reference.ensure_scene();
+    // A reference whose version the canvas does not hold.
+    let mut changed = all.clone();
+    changed[2].1.push(0);
+    let refs: std::collections::HashSet<u32> = [3u32].into_iter().collect();
+    assert!(c.apply_scene(&payload_with_refs(&changed, &refs)).is_err());
+    assert_same(&c, &reference, &mut r, "unknown reference");
+    assert!(c.apply_patch(&payload_with_refs(&all[..1], &[1u32].into_iter().collect())).is_ok(), "known reference in a patch is a no-op");
+    assert_same(&c, &reference, &mut r, "known reference in a patch");
+    assert!(c.apply_moves(&moves(&[(5, &all[4].1, 0.5, 0.5), (999, &all[4].1, 0.5, 0.5)])).is_err());
+    assert_same(&c, &reference, &mut r, "unknown move key");
+    assert!(c.apply_moves(&moves(&[(5, &all[4].1, 0.5, 0.5), (5, &all[4].1, 0.5, 0.5)])).is_err());
+    assert_same(&c, &reference, &mut r, "repeated move key");
+    // Selection keys of fixtures not in the scene are kept for later records only.
+    c.apply_selected_keys(&[777], &[], false);
+    assert!(c.fixtures.iter().all(|f| !f.selected));
 }
 
 /// A patch with an unknown or repeated key, or a broken payload, fails and

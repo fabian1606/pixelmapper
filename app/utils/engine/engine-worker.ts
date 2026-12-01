@@ -54,7 +54,7 @@ let lastHeartbeat = 0;
  * announced to the watchdog (`announced`); `dispatch` only from
  * `LONG_PACKET_BYTES` on (small packets are fast and frequent).
  */
-const LONG_MESSAGES = new Set(['dispatch', 'reset', 'canvas.init', 'canvas.sync_scene', 'canvas.patch_scene', 'canvas.set_world']);
+const LONG_MESSAGES = new Set(['dispatch', 'reset', 'canvas.init', 'canvas.sync_scene', 'canvas.patch_scene', 'canvas.move_scene', 'canvas.set_world']);
 const LONG_PACKET_BYTES = 256 * 1024;
 
 /**
@@ -323,7 +323,8 @@ function handleMessage(e: MessageEvent) {
     /** View face id (`canvas.set_face`). */
     faceId?: number;
     marqueeActive?: boolean; marqueeSx?: number; marqueeSy?: number; marqueeEx?: number; marqueeEy?: number;
-    ids?: Array<string | number>;
+    /** Selection change by record key (`canvas.set_selected_keys`). */
+    added?: Uint32Array; removed?: Uint32Array; reset?: boolean;
     requestId?: number;
   };
   if (OUTPUT_CHANGING_MESSAGES.has(m.type)) frameStale = true;
@@ -478,10 +479,13 @@ function handleMessage(e: MessageEvent) {
         canvas.set_marquee(m.marqueeActive!, m.marqueeSx!, m.marqueeSy!, m.marqueeEx!, m.marqueeEy!);
       }
       break;
-    case 'canvas.set_selected':
-      if (canvas && m.ids) {
-        canvas.set_selected(m.ids);
+    case 'canvas.move_scene':
+      if (canvas && m.payload) {
+        try { canvas.move_scene(m.payload); } catch (e) { console.error('[worker] move_scene:', e); }
       }
+      break;
+    case 'canvas.set_selected_keys':
+      if (canvas && m.added && m.removed) canvas.set_selected_keys(m.added, m.removed, !!m.reset);
       break;
     case 'canvas.capture':
       captureCanvas(m.requestId ?? 0);

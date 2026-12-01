@@ -15,8 +15,20 @@
  * canvases then neither copy nor walk the whole scene per sync, and the
  * complete payload is not even built.
  *
+ * Selection is not part of the records: the canvas keeps it by record key
+ * (`selectionDelta` → `WasmCanvas.set_selected_keys`), so selecting costs
+ * the selection change, not a re-encode of every covered record. A
+ * position-only change of a non-kind fixture (a drag) is sent as a move
+ * (`takeMoves` → `WasmCanvas.move_scene`: key, version, worldX, worldY)
+ * instead of a re-encoded record; the cached record bytes are rebuilt
+ * (same version) only when a complete payload needs them. After a layout
+ * change a consumer that holds the previous layout gets a payload whose
+ * unchanged records are references (length 0xFFFFFFFF, no bytes).
+ *
  * Layout (little endian):
  *   payload := 'PMC1' (u32), count (u32), { key (u32), version (u32), length (u32), record }*
+ *              (length 0xFFFFFFFF: reference to the record the consumer holds for (key, version))
+ *   moves   := 'PMM1' (u32), count (u32), { key (u32), version (u32), worldX (f32), worldY (f32) }*
  *   record  := jsonLength (u32), json (utf-8), photometry, beamCount (u32), beam*
  *   beam    := localX, localY (f32), photometry, emitterCount (u32),
  *              { x, y (f32) }*, emitterRadius (f32), svgElementId (u16 length, 0xFFFF = none, utf-8)
@@ -27,7 +39,6 @@
  */
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { BeamPhotometry } from '~/utils/engine/core/photometry';
-import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import { kindCanvasFields } from '~/utils/kinds/kind-canvas';
 import { canvasOrigin, canvasTransform } from '~/utils/views/canvas-projection';
 import type { ViewFace } from '~/utils/views/view-faces';
@@ -35,9 +46,14 @@ import type { ViewFace } from '~/utils/views/view-faces';
 /** Payload magic ('PMC1', little endian). */
 export const CANVAS_SCENE_MAGIC = 0x31434d50;
 
+/** Move payload magic ('PMM1', little endian). */
+export const CANVAS_MOVE_MAGIC = 0x314d4d50;
+
+/** Record length of a reference part (the consumer holds the record already). */
+export const CANVAS_REFERENCE_LEN = 0xffffffff;
+
 /** View state that shapes the records (besides the fixtures themselves). */
 export interface CanvasSceneState {
-  selectedIds: Set<string | number>;
   editingId: string | number | null;
   focusedHandle: { fixtureId: string | number; handleId: string } | null;
   mutedIds?: ReadonlySet<string | number>;
@@ -63,6 +79,12 @@ interface Entry {
   /** Inputs the record was built from (compared with `Object.is`). */
   deps: unknown[];
   record: Uint8Array;
+  /** Encoded depth (a move must keep it: draw order). */
+  depth: number;
+  /** `record` predates moves sent since (rebuilt with the same version when its bytes are needed). */
+  stale: boolean;
+  /** Layout mark (reference payloads: was in the layout the consumer holds). */
+  mark: number;
 }
 
 const textEncoder = new TextEncoder();
@@ -124,10 +146,13 @@ function writeOptString(w: Writer, s: string | null | undefined): void {
   w.bytes(b.subarray(0, 0xfffe));
 }
 
-/** Writes `entries` as a payload (header + records in the given order). */
-function writePayload(entries: readonly Entry[]): Uint8Array {
+/**
+ * Writes `entries` as a payload (header + records in the given order);
+ * entries for which `isReference` holds are written as references.
+ */
+function writePayload(entries: readonly Entry[], isReference?: (e: Entry) => boolean): Uint8Array {
   let size = 8;
-  for (const e of entries) size += 12 + e.record.length;
+  for (const e of entries) size += 12 + (isReference?.(e) ? 0 : e.record.length);
   const out = new Uint8Array(size);
   const view = new DataView(out.buffer);
   view.setUint32(0, CANVAS_SCENE_MAGIC, true);
@@ -136,9 +161,29 @@ function writePayload(entries: readonly Entry[]): Uint8Array {
   for (const e of entries) {
     view.setUint32(at, e.key, true);
     view.setUint32(at + 4, e.version, true);
+    if (isReference?.(e)) {
+      view.setUint32(at + 8, CANVAS_REFERENCE_LEN, true);
+      at += 12;
+      continue;
+    }
     view.setUint32(at + 8, e.record.length, true);
     out.set(e.record, at + 12);
     at += 12 + e.record.length;
+  }
+  return out;
+}
+
+/** Writes a move payload of `entries` (key, version, worldX, worldY from `xy`). */
+function writeMoves(entries: readonly Entry[], xy: Float64Array): Uint8Array {
+  const out = new Uint8Array(8 + entries.length * 16);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, CANVAS_MOVE_MAGIC, true);
+  view.setUint32(4, entries.length, true);
+  for (let i = 0, at = 8; i < entries.length; i++, at += 16) {
+    view.setUint32(at, entries[i]!.key, true);
+    view.setUint32(at + 4, entries[i]!.version, true);
+    view.setFloat32(at + 8, xy[i * 2]!, true);
+    view.setFloat32(at + 12, xy[i * 2 + 1]!, true);
   }
   return out;
 }
@@ -149,8 +194,19 @@ function writePayload(entries: readonly Entry[]): Uint8Array {
  */
 export class CanvasSceneEncoder {
   private entries = new WeakMap<Fixture, Entry>();
+  /** Record key per fixture object (assigned before its first record when selected first). */
+  private keys = new WeakMap<Fixture, number>();
   /** Keys are only unique per encoder; versions make (key, version) unique per page. */
   private nextKey = 1;
+  /** Selection the consumers hold (by key), see `selectionDelta`. */
+  private selection = new KeySelection();
+  /** Entries moved since the last `takeMoves` and their new canvas positions. */
+  private moved: Entry[] = [];
+  private movedXy = new Float64Array(256);
+  /** The next complete payload may reference the records of the layout the consumer holds. */
+  private referable = false;
+  /** Mark of the layout the consumer holds (reference payloads). */
+  private heldMark = 0;
 
   /** Entries of the current scene in payload order. */
   private layout: Entry[] = [];
@@ -170,6 +226,41 @@ export class CanvasSceneEncoder {
    */
   invalidate(): void {
     this.sent = false;
+    this.referable = false;
+    this.moved = [];
+    this.selection.reset();
+  }
+
+  /** Record key of `f` (a new one on first use; kept for the fixture object). */
+  keyOf(f: Fixture): number {
+    let key = this.keys.get(f);
+    if (key === undefined) {
+      key = this.nextKey++;
+      this.keys.set(f, key);
+    }
+    return key;
+  }
+
+  /**
+   * Selection change for the consumers: the record keys of `covered` (the
+   * fixtures drawn selected) against what they hold. Null when nothing
+   * changed; `reset` after `invalidate` (a new consumer: all keys added).
+   * Costs O(previous + current selection).
+   */
+  selectionDelta(covered: readonly Fixture[]): SelectionDelta | null {
+    return this.selection.update(covered, f => this.keyOf(f));
+  }
+
+  /**
+   * Move payload (`WasmCanvas.move_scene`) of the position-only changes the
+   * last `update` / `updateChanged` calls found, or null when there were
+   * none. Send it after the patch those calls returned.
+   */
+  takeMoves(): Uint8Array | null {
+    if (this.moved.length === 0) return null;
+    const out = writeMoves(this.moved, this.movedXy);
+    this.moved = [];
+    return out;
   }
 
   /**
@@ -195,12 +286,13 @@ export class CanvasSceneEncoder {
       for (const f of hint) {
         const i = this.indexOf.get(f);
         if (i === undefined) { known = false; break; }
-        const e = this.refresh(prev[i]!, f, state);
+        const e = this.refresh(prev[i]!, f, state, true);
         if (e !== prev[i]) { prev[i] = e; changed.push(e); }
       }
       if (known) {
         return writePayload(changed);
       }
+      // Unknown fixture: the full compare below handles the rest (moves found so far stay pending).
     }
     if (this.sent && fixtures.length === prev.length) {
       // Same layout so far: compare in place (no per-sync array of all records).
@@ -210,7 +302,7 @@ export class CanvasSceneEncoder {
       for (let i = 0; i < fixtures.length; i++) {
         const old = prev[i]!;
         const f = fixtures[i]!;
-        const e = old.fixture === f ? this.refresh(old, f, state) : this.entry(f, state);
+        const e = old.fixture === f ? this.refresh(old, f, state, true) : this.entry(f, state);
         if (e.key !== old.key) { same = false; break; }
         if (e !== old) { changed.push(e); changedAt.push(i); }
       }
@@ -219,10 +311,24 @@ export class CanvasSceneEncoder {
         return writePayload(changed);
       }
     }
+    // The consumer holds `prev` (all of it was handed out): its records can be referenced.
+    this.referable = this.sent;
+    const mark = ++markSeq;
+    if (this.referable) for (const e of prev) e.mark = mark;
+    this.heldMark = mark;
+    // Moves found above were never sent: the complete payload carries those
+    // records as bytes (their versions are new to the consumer).
+    this.dropMoves();
     this.layout = fixtures.map(f => this.entry(f, state));
     this.indexOf = new Map(this.layout.map((e, i) => [e.fixture, i]));
     this.sent = false;
     return null;
+  }
+
+  /** Forgets unsent moves: their records go out as bytes (`payload` rebuilds stale ones). */
+  private dropMoves(): void {
+    for (const e of this.moved) e.mark = 0;
+    this.moved = [];
   }
 
   /**
@@ -246,7 +352,7 @@ export class CanvasSceneEncoder {
     this.lastState = state;
     const changedAt: number[] = [];
     const visit = (i: number) => {
-      const e = this.refresh(prev[i]!, prev[i]!.fixture, state);
+      const e = this.refresh(prev[i]!, prev[i]!.fixture, state, true);
       if (e !== prev[i]) {
         prev[i] = e;
         changedAt.push(i);
@@ -270,9 +376,28 @@ export class CanvasSceneEncoder {
   payload(): Uint8Array {
     // Built per call, not kept: at 333k fixtures it is a second copy of
     // every record (~100 MB), and it is only needed again for a new consumer.
-    const out = writePayload(this.layout);
+    // A consumer that holds the previous layout gets references for the
+    // records it has (a reorder sends keys, not every record again).
+    // Pending moves are carried by this payload (their records as bytes).
+    this.dropMoves();
+    const mark = this.heldMark;
+    const isReference = this.referable ? (e: Entry) => e.mark === mark : undefined;
+    for (const e of this.layout) {
+      if (e.stale && !isReference?.(e)) {
+        // Moved since its record was built: same content as the consumer's, same version.
+        e.record = encodeRecord(e.fixture, this.lastState!);
+        e.stale = false;
+      }
+    }
+    const out = writePayload(this.layout, isReference);
     this.sent = true;
+    this.referable = false;
     return out;
+  }
+
+  /** True when the next `payload()` references records the consumer holds (send it unkept). */
+  get referencing(): boolean {
+    return this.referable;
   }
 
   /** `update` + `payload`: the complete payload of the scene. */
@@ -287,9 +412,36 @@ export class CanvasSceneEncoder {
     return cached ? this.refresh(cached, f, state) : this.build(f, state, undefined);
   }
 
-  /** `cached` while its inputs are unchanged, else a rebuilt entry (same key). */
-  private refresh(cached: Entry, f: Fixture, state: CanvasSceneState): Entry {
-    return sameDeps(cached.deps, f, state) ? cached : this.build(f, state, cached);
+  /**
+   * `cached` while its inputs are unchanged, else a rebuilt entry (same
+   * key). With `allowMove`, a position-only change of a non-kind fixture
+   * at the same depth updates `cached` in place as a move (new version,
+   * record bytes rebuilt later) instead.
+   */
+  private refresh(cached: Entry, f: Fixture, state: CanvasSceneState, allowMove = false): Entry {
+    if (sameDeps(cached.deps, f, state)) return cached;
+    if (allowMove && !f.kind && this.sent && onlyMoved(cached.deps, f, state)) {
+      const origin = canvasOrigin(f, state.face);
+      if (origin.depth === cached.depth) {
+        const d = cached.deps;
+        d[10] = f.fixturePosition.x;
+        d[11] = f.fixturePosition.y;
+        d[12] = f.positionZ;
+        cached.version = nextVersion++;
+        cached.stale = true;
+        const at = this.moved.length;
+        if (this.movedXy.length < (at + 1) * 2) {
+          const grown = new Float64Array(this.movedXy.length * 2);
+          grown.set(this.movedXy);
+          this.movedXy = grown;
+        }
+        this.movedXy[at * 2] = origin.worldX;
+        this.movedXy[at * 2 + 1] = origin.worldY;
+        this.moved.push(cached);
+        return cached;
+      }
+    }
+    return this.build(f, state, cached);
   }
 
   /** Encodes a fixture's record into a new entry (keeping the key of `cached`). */
@@ -298,15 +450,83 @@ export class CanvasSceneEncoder {
     const record = encodeRecord(f, state);
     // The photometry cache is created lazily while encoding: depend on the one used.
     deps[PHOTOMETRY_DEP] = f.photometryCache;
-    const entry: Entry = { fixture: f, key: cached?.key ?? this.nextKey++, version: nextVersion++, deps, record };
+    const entry: Entry = {
+      fixture: f, key: cached?.key ?? this.keyOf(f), version: nextVersion++, deps, record,
+      depth: f.kind ? NaN : canvasOrigin(f, state.face).depth, stale: false, mark: 0,
+    };
     this.entries.set(f, entry);
     return entry;
   }
 }
 
+/** Layout marks of reference payloads (unique per page). */
+let markSeq = 0;
+
+/** A selection change for the canvases (`WasmCanvas.set_selected_keys`). */
+export interface SelectionDelta {
+  added: Uint32Array;
+  removed: Uint32Array;
+  /** Clear the whole selection first (a new consumer). */
+  reset: boolean;
+}
+
+/**
+ * The selection the consumers hold, by record key: a flag per key plus the
+ * list of selected keys, so a change costs the old and new selection.
+ */
+class KeySelection {
+  private flags = new Uint8Array(1024);
+  private keys = new Uint32Array(0);
+  private lastCovered: readonly Fixture[] | null = null;
+  private resetNext = true;
+
+  /** A new consumer: the next update sends the whole selection. */
+  reset(): void {
+    this.flags.fill(0);
+    this.keys = new Uint32Array(0);
+    this.lastCovered = null;
+    this.resetNext = true;
+  }
+
+  /** Delta from the held selection to `covered` (see `CanvasSceneEncoder.selectionDelta`). */
+  update(covered: readonly Fixture[], keyOf: (f: Fixture) => number): SelectionDelta | null {
+    if (covered === this.lastCovered && !this.resetNext) return null;
+    this.lastCovered = covered;
+    const next = new Uint32Array(covered.length);
+    const added: number[] = [];
+    let n = 0;
+    for (const f of covered) {
+      const k = keyOf(f);
+      if (k >= this.flags.length) {
+        let size = this.flags.length * 2;
+        while (size <= k) size *= 2;
+        const grown = new Uint8Array(size);
+        grown.set(this.flags);
+        this.flags = grown;
+      }
+      // 1 = held, 2 = held and still selected, 3 = newly selected.
+      const flag = this.flags[k]!;
+      if (flag === 2 || flag === 3) continue; // listed twice
+      if (flag === 1) this.flags[k] = 2;
+      else { this.flags[k] = 3; added.push(k); }
+      next[n++] = k;
+    }
+    const removed: number[] = [];
+    for (const k of this.keys) {
+      if (this.flags[k] === 1) { removed.push(k); this.flags[k] = 0; }
+    }
+    for (let i = 0; i < n; i++) this.flags[next[i]!] = 1;
+    this.keys = next.subarray(0, n);
+    const reset = this.resetNext;
+    this.resetNext = false;
+    if (!reset && added.length === 0 && removed.length === 0) return null;
+    return { added: Uint32Array.from(added), removed: Uint32Array.from(removed), reset };
+  }
+}
+
 /** True when both view states hold the same values / objects. */
 function sameState(a: CanvasSceneState, b: CanvasSceneState | null): boolean {
-  return !!b && a.selectedIds === b.selectedIds && a.editingId === b.editingId && a.focusedHandle === b.focusedHandle
+  return !!b && a.editingId === b.editingId && a.focusedHandle === b.focusedHandle
     && a.mutedIds === b.mutedIds && a.highlightIds === b.highlightIds && a.marks === b.marks && a.face === b.face;
 }
 
@@ -332,7 +552,7 @@ function recordDeps(f: Fixture, s: CanvasSceneState): unknown[] {
     svg?.enabled, svg?.data, svg?.headToElement, f.kind?.compiled,
     f.fixturePosition.x, f.fixturePosition.y, f.positionZ, f.rotation, f.tiltX, f.rollZ,
     f.fixtureSize?.x, f.fixtureSize?.y,
-    isCoveredBySelection(f, s.selectedIds), !!s.mutedIds?.has(f.id), !!s.highlightIds?.has(f.id),
+    !!s.mutedIds?.has(f.id), !!s.highlightIds?.has(f.id),
     s.marks?.get(f.id) ?? 'none', editing, focused, s.face,
   ];
 }
@@ -342,17 +562,28 @@ function recordDeps(f: Fixture, s: CanvasSceneState): unknown[] {
  * building the array (runs for every fixture on every sync).
  */
 function sameDeps(d: unknown[], f: Fixture, s: CanvasSceneState): boolean {
+  return Object.is(d[10], f.fixturePosition.x) && Object.is(d[11], f.fixturePosition.y) && Object.is(d[12], f.positionZ)
+    && sameExceptPosition(d, f, s);
+}
+
+/** `recordDeps(f, s)` equal to `deps` except the position (x, y, z) — which differs. */
+function onlyMoved(d: unknown[], f: Fixture, s: CanvasSceneState): boolean {
+  return !(Object.is(d[10], f.fixturePosition.x) && Object.is(d[11], f.fixturePosition.y) && Object.is(d[12], f.positionZ))
+    && sameExceptPosition(d, f, s);
+}
+
+/** Every record input but the position (x, y, z) unchanged. */
+function sameExceptPosition(d: unknown[], f: Fixture, s: CanvasSceneState): boolean {
   if (!Object.is(d[0], f.name) || !Object.is(d[1], f.startAddress) || d[2] !== f.channels || d[3] !== f.beams
     || d[4] !== f.photometryCache || d[5] !== f.definition) return false;
   const svg = f.definition?.pixelmapper?.customSvg;
   if (!Object.is(d[6], svg?.enabled) || !Object.is(d[7], svg?.data) || d[8] !== svg?.headToElement || d[9] !== f.kind?.compiled) return false;
-  if (!Object.is(d[10], f.fixturePosition.x) || !Object.is(d[11], f.fixturePosition.y) || !Object.is(d[12], f.positionZ)
-    || !Object.is(d[13], f.rotation) || !Object.is(d[14], f.tiltX) || !Object.is(d[15], f.rollZ)
+  if (!Object.is(d[13], f.rotation) || !Object.is(d[14], f.tiltX) || !Object.is(d[15], f.rollZ)
     || !Object.is(d[16], f.fixtureSize?.x) || !Object.is(d[17], f.fixtureSize?.y)) return false;
-  if (d[18] !== isCoveredBySelection(f, s.selectedIds) || d[19] !== !!s.mutedIds?.has(f.id) || d[20] !== !!s.highlightIds?.has(f.id)) return false;
+  if (d[18] !== !!s.mutedIds?.has(f.id) || d[19] !== !!s.highlightIds?.has(f.id)) return false;
   const editing = s.editingId != null && f.id === s.editingId;
   const focused = s.focusedHandle?.fixtureId === f.id ? s.focusedHandle.handleId : null;
-  return Object.is(d[21], s.marks?.get(f.id) ?? 'none') && d[22] === editing && Object.is(d[23], focused) && d[24] === s.face;
+  return Object.is(d[20], s.marks?.get(f.id) ?? 'none') && d[21] === editing && Object.is(d[22], focused) && d[23] === s.face;
 }
 
 /** Encodes one fixture record (same fields as the former JSON payload). */
@@ -379,7 +610,6 @@ function encodeRecord(f: Fixture, s: CanvasSceneState): Uint8Array {
     height: f.fixtureSize?.y ?? 1,
     transform: canvasTransform(f, face),
     depth: origin.depth,
-    selected: isCoveredBySelection(f, s.selectedIds),
     muted: !!s.mutedIds?.has(f.id),
     highlighted: !!s.highlightIds?.has(f.id),
     mark: s.marks?.get(f.id) ?? 'none',
