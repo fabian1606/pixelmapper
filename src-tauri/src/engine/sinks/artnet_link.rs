@@ -12,7 +12,16 @@
 //! non-fatal `sink.error` and reopened after [`RECONNECT_DELAY`]; the table
 //! is re-sent on the new session. Dropping the output closes the slot, and
 //! the task closes its session (the bridge stops sending for it).
+//!
+//! **Buffer recycling.** The bridge takes each frame set as an owned
+//! `Bytes` (zero-copy from the `Vec`) and keeps slices of it (`DmxRouter`:
+//! last/pending data per route) until newer data replaces them. The task
+//! keeps a handle to the last few frame sets it handed over; once the bridge
+//! has released one (its handle is the only one left), the ~1 MB buffer goes
+//! back to the slot and the engine thread writes the next frame set into it
+//! instead of allocating a new one.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -20,6 +29,7 @@ use std::time::Duration;
 
 use pmnet_bridge::backend::NetBackend;
 use pmnet_bridge::bridge::{Bridge, ClientInfo, Outgoing, OutgoingRx};
+use pmnet_bridge::protocol::frame::{decode_frame_set, FrameError, FrameSet};
 use serde_json::Value;
 
 use super::artnet::FrameSlot;
@@ -31,6 +41,14 @@ use crate::engine::events::EngineEvent;
 pub const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Contract version the sink speaks (`hello.protocol`).
 pub const BRIDGE_PROTOCOL: &str = "1.0.0";
+/// Frame sets the task watches for release by the bridge; older ones are
+/// left to the bridge (freed there, not recycled).
+pub const RETIRED_FRAMES: usize = 4;
+
+/// Fixes an inferred value to the bridge's byte buffer type (`bytes::Bytes`,
+/// which this crate does not depend on directly): `decode_frame_set` takes
+/// `&Bytes`, so passing it here pins `T`. No code runs.
+fn bridge_bytes<T>(_value: &T, _anchor: fn(&T) -> Result<FrameSet, FrameError>) {}
 
 /// Starts bridge sessions for Art-Net outputs (injectable for tests).
 pub trait ArtNetLink: Send + Sync {
@@ -94,6 +112,8 @@ async fn run<B: NetBackend>(bridge: Bridge<B>, slot: Arc<FrameSlot>, emit: Emit)
         // Every session starts with an empty table.
         slot.mark_routes_dirty();
         let mut next_id: u64 = 2;
+        // Handles of frame sets handed to the bridge, oldest first (recycling, see module comment).
+        let mut retired = VecDeque::new();
         while open {
             let work = slot.take();
             if work.closed {
@@ -108,9 +128,27 @@ async fn run<B: NetBackend>(bridge: Bridge<B>, slot: Arc<FrameSlot>, emit: Emit)
                 open = session.handle_text(&cmd).await.is_ok();
             }
             if let (true, Some(frame)) = (open, work.frame) {
-                open = session.handle_binary(frame).await.is_ok();
+                // Vec → Bytes takes the allocation over without copying.
+                let shared = frame.into();
+                bridge_bytes(&shared, decode_frame_set);
+                if retired.len() == RETIRED_FRAMES {
+                    retired.pop_front();
+                }
+                retired.push_back(shared.clone());
+                open = session.handle_binary(shared).await.is_ok();
                 if open {
                     slot.record_send(system_now_ms());
+                }
+            }
+            // Buffers the bridge has released (only our handle left) go back to the engine thread.
+            let mut i = 0;
+            while i < retired.len() {
+                if retired[i].is_unique() {
+                    if let Some(Ok(buffer)) = retired.remove(i).map(|b| b.try_into_mut()) {
+                        slot.recycle(buffer.into());
+                    }
+                } else {
+                    i += 1;
                 }
             }
             if open && idle {

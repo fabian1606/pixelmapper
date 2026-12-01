@@ -5,3 +5,5 @@ mod fixtures;
 mod runner_tests;
 mod artnet_e2e;
 mod serial_e2e;
+mod output_bench;
+mod artnet_recycle;

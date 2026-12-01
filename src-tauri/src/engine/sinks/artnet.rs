@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pmnet_bridge::protocol::frame::encode_frame_set;
+use pmnet_bridge::protocol::frame::{ENTRY_HEADER_BYTES, FLAG_SYNC, FRAME_MAGIC, HEADER_BYTES, KIND_DMX_SET};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Notify;
@@ -123,12 +123,36 @@ pub struct Route {
     pub universe: u32,
 }
 
-/// Stable route ids for targets (ids survive spec updates while the target stays).
+/// Words of the route id bitset (one bit per u16 id).
+const ID_WORDS: usize = (u16::MAX as usize + 1) / 64;
+
+/// Per-frame layout of a frame set for one DMX length: which routes are
+/// included and where their slots come from. Rebuilt only when the routes or
+/// the length of the rendered frame change, never per tick.
 #[derive(Debug, Default)]
+struct FramePlan {
+    /// DMX length the plan was built for (`None` = stale).
+    dmx_len: Option<usize>,
+    /// Included routes in id order: route id and the offset of its universe
+    /// in the frame (`None` = an incomplete universe, sent as zeros).
+    entries: Vec<(u16, Option<usize>)>,
+}
+
+/// Stable route ids for targets (ids survive spec updates while the target stays).
+#[derive(Debug)]
 pub struct RouteTable {
     ids: HashMap<TargetKey, u16>,
+    /// Ids in use (bitset over all u16), mirror of `ids`' values.
+    used: Vec<u64>,
     next: u16,
     routes: Vec<Route>,
+    plan: FramePlan,
+}
+
+impl Default for RouteTable {
+    fn default() -> Self {
+        Self { ids: HashMap::new(), used: vec![0; ID_WORDS], next: 0, routes: Vec::new(), plan: FramePlan::default() }
+    }
 }
 
 impl RouteTable {
@@ -140,10 +164,12 @@ impl RouteTable {
     /// Rebuilds the table from `(connector, spec)` pairs; returns whether it
     /// changed (ids or destinations) and the connectors' problems. A target
     /// listed twice carries the universe of its last listing (last write wins,
-    /// as the TS router per frame).
+    /// as the TS router per frame). Linear in the number of routes.
     pub fn rebuild(&mut self, specs: &[(String, ArtNetSinkSpec)]) -> (bool, Vec<(String, String)>) {
         let mut problems = Vec::new();
+        // Distinct targets in first-listing order, with the universe of their last listing.
         let mut wanted: Vec<(TargetKey, u32)> = Vec::new();
+        let mut index: HashMap<TargetKey, usize> = HashMap::new();
         for (connector, spec) in specs {
             for r in &spec.routes {
                 if r.universe == 0 {
@@ -151,16 +177,26 @@ impl RouteTable {
                     continue;
                 }
                 match r.target.key() {
-                    Ok(key) => match wanted.iter_mut().find(|(k, _)| *k == key) {
-                        Some(w) => w.1 = r.universe,
-                        None => wanted.push((key, r.universe)),
+                    Ok(key) => match index.get(&key) {
+                        Some(&i) => wanted[i].1 = r.universe,
+                        None => {
+                            index.insert(key.clone(), wanted.len());
+                            wanted.push((key, r.universe));
+                        }
                     },
                     Err(e) => problems.push((connector.clone(), e)),
                 }
             }
         }
         // Keep ids of targets that stay; new targets get fresh ids.
-        self.ids.retain(|k, _| wanted.iter().any(|(w, _)| w == k));
+        let used = &mut self.used;
+        self.ids.retain(|k, id| {
+            let keep = index.contains_key(k);
+            if !keep {
+                used[usize::from(*id) / 64] &= !(1u64 << (*id % 64));
+            }
+            keep
+        });
         let mut routes = Vec::with_capacity(wanted.len());
         for (key, universe) in wanted {
             let route = match self.ids.get(&key) {
@@ -176,6 +212,8 @@ impl RouteTable {
         routes.sort_by_key(|r| r.route);
         let changed = routes.iter().map(|r| (r.route, &r.key)).ne(self.routes.iter().map(|r| (r.route, &r.key)));
         self.routes = routes;
+        // Universes may have moved even when ids did not: re-plan on the next frame.
+        self.plan.dmx_len = None;
         (changed, problems)
     }
 
@@ -192,29 +230,64 @@ impl RouteTable {
         serde_json::Value::Array(list).to_string()
     }
 
-    /// Encodes one frame set for `dmx` (the flat engine buffer).
-    pub fn frame_set(&self, dmx: &[u8], sync: bool) -> Vec<u8> {
-        let total = (dmx.len() / UNIVERSE_SIZE).max(1) as u32;
-        let zeros = [0u8; UNIVERSE_SIZE];
-        let entries: Vec<(u16, &[u8])> = self
-            .routes
-            .iter()
-            .filter(|r| r.universe >= 1 && r.universe <= total)
-            .map(|r| {
-                let start = (r.universe as usize - 1) * UNIVERSE_SIZE;
+    /// Writes the frame set for `dmx` (the flat engine buffer) into `out`,
+    /// byte for byte what `encode_frame_set` produces (contract §7): each
+    /// route whose universe lies within the rendered frame carries its 512
+    /// slots. A buffer that already has the right length is overwritten in
+    /// place (no clearing, no allocation); otherwise it is resized once.
+    pub fn write_frame_set(&mut self, dmx: &[u8], sync: bool, out: &mut Vec<u8>) {
+        self.plan_for(dmx.len());
+        let entries = &self.plan.entries;
+        let size = HEADER_BYTES + entries.len() * (ENTRY_HEADER_BYTES + UNIVERSE_SIZE);
+        if out.len() != size {
+            if out.capacity() >= size {
+                out.clear();
+                out.resize(size, 0);
+            } else {
+                // Fresh (zeroed) allocation; every byte is overwritten below.
+                *out = vec![0; size];
+            }
+        }
+        out[0..2].copy_from_slice(&FRAME_MAGIC);
+        out[2] = KIND_DMX_SET;
+        out[3] = if sync { FLAG_SYNC } else { 0 };
+        out[4..6].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        let body = &mut out[HEADER_BYTES..];
+        for (chunk, &(route, src)) in body.chunks_exact_mut(ENTRY_HEADER_BYTES + UNIVERSE_SIZE).zip(entries) {
+            let (head, data) = chunk.split_at_mut(ENTRY_HEADER_BYTES);
+            head[0..2].copy_from_slice(&route.to_le_bytes());
+            head[2..4].copy_from_slice(&(UNIVERSE_SIZE as u16).to_le_bytes());
+            match src {
+                Some(start) => data.copy_from_slice(&dmx[start..start + UNIVERSE_SIZE]),
                 // An incomplete last universe is sent as zeros (`universeSlice`).
-                let slice = dmx.get(start..start + UNIVERSE_SIZE).unwrap_or(&zeros);
-                (r.route, slice)
-            })
-            .collect();
-        encode_frame_set(&entries, sync)
+                None => data.fill(0),
+            }
+        }
     }
 
-    /// Next unused id (1–65535, wrapping).
+    /// Builds the frame plan for a frame of `dmx_len` bytes (cached).
+    fn plan_for(&mut self, dmx_len: usize) {
+        if self.plan.dmx_len == Some(dmx_len) {
+            return;
+        }
+        // Universes past the rendered frame are skipped (`connections-store.sendFrame`).
+        let total = (dmx_len / UNIVERSE_SIZE).max(1) as u32;
+        self.plan.entries.clear();
+        self.plan.entries.extend(self.routes.iter().filter(|r| r.universe >= 1 && r.universe <= total).map(|r| {
+            let start = (r.universe as usize - 1) * UNIVERSE_SIZE;
+            (r.route, (start + UNIVERSE_SIZE <= dmx_len).then_some(start))
+        }));
+        self.plan.dmx_len = Some(dmx_len);
+    }
+
+    /// Next unused id (1–65535, wrapping), as before: the first free id after
+    /// the last one handed out (O(1) per id with the bitset).
     fn allocate(&mut self) -> u16 {
         loop {
             self.next = if self.next == u16::MAX { 1 } else { self.next + 1 };
-            if !self.ids.values().any(|id| *id == self.next) {
+            let (word, bit) = (usize::from(self.next) / 64, self.next % 64);
+            if self.used[word] & (1u64 << bit) == 0 {
+                self.used[word] |= 1u64 << bit;
                 return self.next;
             }
         }
@@ -232,9 +305,15 @@ struct SlotState {
     routes_dirty: bool,
     /// Latest frame set not yet sent.
     frame: Option<Vec<u8>>,
+    /// Frame-set buffers ready for reuse by the engine thread (replaced
+    /// frames, buffers the bridge released), at most [`SPARE_BUFFERS`].
+    spare: Vec<Vec<u8>>,
     /// The output was dropped: the task ends its session.
     closed: bool,
 }
+
+/// Frame-set buffers kept for reuse (more would only hold memory).
+pub const SPARE_BUFFERS: usize = 2;
 
 /// Work taken from the slot.
 #[derive(Debug, Default, PartialEq)]
@@ -258,6 +337,8 @@ pub struct FrameSlot {
     pub sent: AtomicU64,
     /// Frame sets replaced before the task took them.
     pub dropped: AtomicU64,
+    /// Buffers the session task returned after the bridge released them.
+    pub recycled: AtomicU64,
     /// Wall clock (f64 bits) of the last send.
     pub last_send_at: AtomicU64,
 }
@@ -268,12 +349,32 @@ impl FrameSlot {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Engine thread: replaces the pending frame set (never waits for the task).
+    /// Engine thread: replaces the pending frame set (never waits for the
+    /// task). A replaced frame set counts as a drop; its buffer is kept for reuse.
     pub fn put_frame(&self, frame: Vec<u8>) {
-        if self.lock().frame.replace(frame).is_some() {
+        let mut s = self.lock();
+        if let Some(old) = s.frame.replace(frame) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
+            if s.spare.len() < SPARE_BUFFERS {
+                s.spare.push(old);
+            }
         }
+        drop(s);
         self.notify.notify_one();
+    }
+
+    /// Engine thread: a buffer to write the next frame set into (empty when none is spare).
+    pub fn take_spare(&self) -> Vec<u8> {
+        self.lock().spare.pop().unwrap_or_default()
+    }
+
+    /// Session task: returns a frame-set buffer the bridge no longer uses.
+    pub fn recycle(&self, buffer: Vec<u8>) {
+        self.recycled.fetch_add(1, Ordering::Relaxed);
+        let mut s = self.lock();
+        if s.spare.len() < SPARE_BUFFERS {
+            s.spare.push(buffer);
+        }
     }
 
     /// Engine thread: a new route table.
@@ -376,12 +477,14 @@ impl ArtNetOutput {
         (self.connectors.clone(), problems)
     }
 
-    /// Encodes the frame and hands it to the session task.
+    /// Encodes the frame into a recycled buffer and hands it to the session task.
     pub fn submit(&mut self, dmx: &[u8]) {
         if self.table.routes().is_empty() {
             return;
         }
-        self.slot.put_frame(self.table.frame_set(dmx, self.sync));
+        let mut buffer = self.slot.take_spare();
+        self.table.write_frame_set(dmx, self.sync, &mut buffer);
+        self.slot.put_frame(buffer);
     }
 
     /// Counters since the previous call, over `dt`.
@@ -412,7 +515,7 @@ impl Drop for ArtNetOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pmnet_bridge::protocol::frame::decode_frame_set;
+    use pmnet_bridge::protocol::frame::{decode_frame_set, encode_frame_set};
 
     /// Spec with `(universe, nodeId or ip, portAddress)` routes.
     fn spec(routes: &[(u32, &str, u32)], sync: bool) -> ArtNetSinkSpec {
@@ -471,7 +574,8 @@ mod tests {
         dmx[0] = 11;
         dmx[512] = 22;
         dmx[1023] = 33;
-        let bytes = t.frame_set(&dmx, true);
+        let mut bytes = Vec::new();
+        t.write_frame_set(&dmx, true, &mut bytes);
         let set = decode_frame_set(&bytes.into()).unwrap();
         assert!(set.sync);
         // Universe 5 is past the rendered frame: skipped.
@@ -480,6 +584,119 @@ mod tests {
         assert_eq!((set.entries[1].route, set.entries[1].data[0], set.entries[1].data[511]), (2, 22, 33));
         assert_eq!((set.entries[2].route, set.entries[2].data[0]), (4, 22), "a second connector's port on universe 2");
         assert!(set.entries.iter().all(|e| e.data.len() == UNIVERSE_SIZE));
+    }
+
+    /// The frame set as the previous per-tick encoder built it (reference).
+    fn reference_frame_set(t: &RouteTable, dmx: &[u8], sync: bool) -> Vec<u8> {
+        let total = (dmx.len() / UNIVERSE_SIZE).max(1) as u32;
+        let zeros = [0u8; UNIVERSE_SIZE];
+        let entries: Vec<(u16, &[u8])> = t
+            .routes()
+            .iter()
+            .filter(|r| r.universe >= 1 && r.universe <= total)
+            .map(|r| {
+                let start = (r.universe as usize - 1) * UNIVERSE_SIZE;
+                (r.route, dmx.get(start..start + UNIVERSE_SIZE).unwrap_or(&zeros))
+            })
+            .collect();
+        encode_frame_set(&entries, sync)
+    }
+
+    #[test]
+    fn written_frame_sets_match_the_reference_encoder_with_reused_buffers() {
+        let mut t = RouteTable::default();
+        let mut buffer = Vec::new();
+        let specs = [
+            spec(&[(1, "N", 1), (2, "N", 2), (3, "10.0.0.7", 0), (9, "M", 5)], true),
+            spec(&[(2, "N", 1), (1, "N", 2), (4, "M", 5)], false),
+            spec(&[(1, "N", 9)], true),
+        ];
+        // DMX lengths: below one universe, exact, incomplete last universe, larger than every route.
+        for (i, spec) in specs.iter().enumerate() {
+            t.rebuild(&[("c".into(), spec.clone())]);
+            for len in [0usize, 100, 512, 1000, 1536, 2000, 5120] {
+                for sync in [false, true] {
+                    let dmx: Vec<u8> = (0..len).map(|b| (b * 7 + i) as u8).collect();
+                    t.write_frame_set(&dmx, sync, &mut buffer);
+                    assert_eq!(buffer, reference_frame_set(&t, &dmx, sync), "spec {i}, len {len}, sync {sync}");
+                }
+            }
+        }
+    }
+
+    /// Route ids as the previous quadratic `rebuild` assigned them (reference).
+    #[derive(Default)]
+    struct ReferenceIds {
+        ids: HashMap<TargetKey, u16>,
+        next: u16,
+    }
+
+    impl ReferenceIds {
+        fn rebuild(&mut self, specs: &[(String, ArtNetSinkSpec)]) -> Vec<(u16, TargetKey, u32)> {
+            let mut wanted: Vec<(TargetKey, u32)> = Vec::new();
+            for (_, spec) in specs {
+                for r in &spec.routes {
+                    let Ok(key) = r.target.key() else { continue };
+                    if r.universe == 0 {
+                        continue;
+                    }
+                    match wanted.iter_mut().find(|(k, _)| *k == key) {
+                        Some(w) => w.1 = r.universe,
+                        None => wanted.push((key, r.universe)),
+                    }
+                }
+            }
+            self.ids.retain(|k, _| wanted.iter().any(|(w, _)| w == k));
+            let mut out = Vec::new();
+            for (key, universe) in wanted {
+                let id = match self.ids.get(&key) {
+                    Some(id) => *id,
+                    None => loop {
+                        self.next = if self.next == u16::MAX { 1 } else { self.next + 1 };
+                        if !self.ids.values().any(|id| *id == self.next) {
+                            self.ids.insert(key.clone(), self.next);
+                            break self.next;
+                        }
+                    },
+                };
+                out.push((id, key, universe));
+            }
+            out.sort_by_key(|r| r.0);
+            out
+        }
+    }
+
+    #[test]
+    fn route_ids_match_the_previous_allocation_over_many_updates() {
+        let mut t = RouteTable::default();
+        let mut reference = ReferenceIds::default();
+        // Deterministic pseudo-random specs: targets come and go, ids wrap past 65535.
+        let mut seed = 0x2545_f491u32;
+        let mut rnd = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let mut wrapped = false;
+        for step in 0..1000 {
+            let before = t.next;
+            let count = 1 + rnd(300) as usize;
+            let routes: Vec<(u32, String, u32)> = (0..count)
+                .map(|_| {
+                    let pa = rnd(400);
+                    let target = if rnd(2) == 0 { format!("N{}", rnd(3)) } else { format!("10.0.0.{}", rnd(4)) };
+                    (rnd(8), target, pa)
+                })
+                .collect();
+            let refs: Vec<(u32, &str, u32)> = routes.iter().map(|(u, t, p)| (*u, t.as_str(), *p)).collect();
+            let specs = [("a".to_string(), spec(&refs, false))];
+            t.rebuild(&specs);
+            let got: Vec<(u16, TargetKey, u32)> = t.routes().iter().map(|r| (r.route, r.key.clone(), r.universe)).collect();
+            assert_eq!(got, reference.rebuild(&specs), "step {step}");
+            wrapped |= t.next < before;
+        }
+        assert!(wrapped, "ids wrapped past 65535 at least once");
     }
 
     /// Link that only keeps the slot (no bridge session).
@@ -517,6 +734,8 @@ mod tests {
         slot.put_frame(vec![1]);
         slot.put_frame(vec![2]);
         assert_eq!(slot.dropped.load(Ordering::Relaxed), 1);
+        assert_eq!(slot.take_spare(), vec![1], "the replaced buffer is reused");
+        assert_eq!(slot.take_spare(), Vec::<u8>::new());
         assert_eq!(slot.take(), SlotWork { routes: Some("[]".into()), frame: Some(vec![2]), closed: false });
         assert_eq!(slot.take(), SlotWork::default());
         slot.mark_routes_dirty();
