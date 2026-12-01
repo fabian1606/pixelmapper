@@ -94,7 +94,12 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 
 | Module | Role |
 |--------|------|
-| `engine.rs` | `EffectEngine`: targets, heads, instances, `render`, blending, signature readback |
+| `engine.rs` | `EffectEngine`: targets, heads, instances, `render`, blending, signature readback; declares the render internals below |
+| `chasers.rs` | Compact chaser store: distinct timings (deduplicated by bits) evaluated once per frame, step values in a flat arena, per-target slots |
+| `layout.rs` | `LayoutIndex`: per-target tables (DMX slot, range, fine slot), clusters (coarse channels of one head at one position), slot-disjointness flags; `build_heads` |
+| `modifiers.rs` | `SampleCache` per modifier instance: samples with their static fields, per-frame BASE / PHASE fill, blend (one loop per output × mode) |
+| `par.rs` | Chunked loops on the rayon pool (native only; wasm32 runs one chunk), `Scatter` for disjoint scattered writes, `join`, `drop_later` |
+| `effect_cache.rs` | Per-cluster caches of the effects stage: segment spatial / reach / spot falloff, texture seeds / points, noise step pairs and Perlin slices |
 | `bin_protocol.rs` | Payload parsers for 0x14 / 0x15 / 0x16 / 0x17 / 0x18 (see [binary-protocol.md](binary-protocol.md)) |
 | `timing.rs` | Layer timing of the effect editor: clock, common cycle, playback, per-step positions (§ Effect timing); mirrored in `app/utils/effects/timing.ts`, parity-tested on `timing_vectors.json` |
 | `effects.rs` | Effects stage: targets of an effect, mask + textures on intensity channels |
@@ -115,6 +120,14 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 ### Render pipeline (`EffectEngine::render`)
 
 Benchmark and baseline numbers at 10k–1M channels: [performance-baseline.md](performance-baseline.md).
+
+**Data layout and threading (million-channels work).** The steps below describe *what* is computed; *how* is laid out for 1M channels, with output bit-identical to the plain per-channel loops (golden frames, `tests/threads.rs`, `examples/render_bench_digest.rs`):
+
+- *Syncs.* `sync_layout` builds `targets`, `heads` (`layout::build_heads`, no per-head allocation; a stable sort only when the layout is not already in (fixture, head) order), the room and the `LayoutIndex` (SoA per target: DMX slot, range, fine slot; clusters; `unique_dmx` / `coarse_disjoint` flags) partly side by side (`par::join`), bumps the layout revision (drops effect plans and sample caches) and frees the packet's entries on a pool thread (`par::drop_later`). Chaser configs survive a layout sync per DMX slot as before. `sync_channels` stores configs in `chasers.rs`: one timing per distinct (playing, step count, active step, value count, durations, resolved step lengths, playback, cycle) by exact bits, one value range per `ChannelEntry`; replaced configs are compacted once the arena is more than twice its live size.
+- *Step 1* evaluates every distinct timing once (step position, fade factor), then every target reads its own step values: `step(prev) + (step(index) − step(prev)) × factor`, as in `chaser_value`.
+- *Step 2* computes the factor (mask × texture stack) once per **cluster** (consecutive coarse channels of one head at bit-identical positions, e.g. an RGB pixel) and applies it to every channel of the cluster the effect scales. Per effect a plan (scaled targets, their clusters) is cached until its channel types / fixture mask or the layout change; per segment the spatial position, pattern reach and spot falloff, per texture the head seeds and face points, for noise the jitter, the shaped step pair (refreshed when the step changes) and the two Perlin slices (shifted by one slice when the patch time advances by one). Sparkle scans from the newest slot backwards and stops at the newest started flash (the same maximum as the full scan). Effects whose segments use random grouping run the original per-sample path serially (its permutation cache is shared over the frame).
+- *Step 3* keeps a `SampleCache` per instance key: refs and every sample field except BASE0..2 and PHASE, rebuilt when the layout revision, key, signature, fixture mask, channel types, distribution or view face differ (checked every frame). Per frame only BASE (from `render_buffer`) and `PHASE = timePhase − spatial` are written; the plugin still gets all samples in one `ModifierRuntime::render` call per instance.
+- *Threads.* On native builds the per-target, per-cluster and per-sample loops run in chunks on the rayon global pool (`par.rs`; `EffectEngine::set_parallel(false)` or the wasm32 build run them in one chunk). Values never depend on the chunking. Loops that write scattered slots run in parallel only when the slots of different items are pairwise distinct (`unique_dmx` for chasers / output, `coarse_disjoint` for effects, a per-instance check for modifiers, a per-call check for intensity), else serially in the original order. Plugin calls are never split or run concurrently.
 
 1. **Base values** — every target's chaser value (0–255) into `base_buffer` and `render_buffer` (step at the layer clock, see Effect timing; a step fades in from the previous step in play order over `fadeDuration`).
 2. **Effects** (packet 0x17, `effects.rs`) — for each effect, every coarse channel of its category types on its fixtures that is an *intensity* channel (color types RED…INDIGO and DIMMER, ids 0–13; others pass through, plan D7) is multiplied by:

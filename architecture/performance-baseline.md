@@ -75,3 +75,64 @@ Every performance change must keep these green without regenerating anything:
 - Effects scale linearly and are expensive (segment ~50 ms, heavy ~510–575 ms at 1M); the stand-in modifier cost (scalar ~100 ms, 4 scalar ~320 ms at 1M) is engine overhead (sample building, distribution, blend), not plugin work.
 - Real plugins cannot run at all above ~200k samples per instance until the memory cap / per-call sample count changes.
 - `sync_channels` with one entry per channel costs ~0.3 s at 1M (2 s under load); `sync_layout` ~0.14 s.
+
+## After the million-channels engine work
+
+Same benchmark after the render changes of `perf/million-channels` (compact chaser store, layout index with clusters, cached effect / modifier data, chunked parallel loops on native; see [engine.md](engine.md) → *Render pipeline*). Output is bit-identical to the baseline engine: golden frames and parity unchanged, `tests/threads.rs` (parallel == single thread), and `examples/render_bench_digest.rs` digests at 100k and 1M equal on the pre-work checkout and now.
+
+New cases:
+
+| id | scenario |
+|---|---|
+| `chasers-own-timing` | every channel its own 4 steps **and its own step length** (≈1M distinct timings); its sync row is a second `sync_channels` over the built engine |
+| `realistic` | `chasers-own` + 2 effects (travel segment + noise, travel segment + sparkle) + one scalar and one rgb modifier on the stand-in plugin |
+| `realistic first frame` | the first render after the syncs (builds effect plans / caches and modifier sample caches), ms once |
+
+Environment: same machine, 2026-12-01, branch at `a4586d7` + bench edits; load average 11–14 from other agents during the runs (lower than the baseline's run, still not idle). `--serial` = `set_parallel(false)`, the code path of the wasm32 build (measured natively).
+
+### Native, multi-threaded (rayon pool, 8 threads)
+
+| case | 10k | 65k | 250k | 1M |
+|---|---|---|---|---|
+| sync_layout | 0.2 | 0.9 | 5.4 | 22.7 |
+| sync_channels (own) | 0.2 | 0.6 | 3.1 | 11.2 |
+| sync_channels (shared) | 0.0 | 0.1 | 0.5 | 2.1 |
+| sync_channels (own timing) | 0.9 | 6.2 | 29.3 | 128.2 |
+| static-own | 0.05 / 0.05 / 0.08 / 0.09 | 0.13 / 0.12 / 0.26 / 0.27 | 0.32 / 0.30 / 0.54 / 0.55 | 1.23 / 1.19 / 1.62 / 1.68 |
+| chasers-own | 0.05 / 0.05 / 0.07 / 0.07 | 0.12 / 0.12 / 0.21 / 0.26 | 0.37 / 0.37 / 0.56 / 0.58 | 1.30 / 1.30 / 1.73 / 1.89 |
+| chasers-own-timing | 0.10 / 0.09 / 0.18 / 0.19 | 0.36 / 0.34 / 0.66 / 0.69 | 0.96 / 0.94 / 1.25 / 1.38 | 3.62 / 3.45 / 6.06 / 6.10 |
+| chasers-shared | 0.05 / 0.05 / 0.08 / 0.19 | 0.24 / 0.18 / 1.77 / 1.95 | 0.41 / 0.37 / 1.21 / 1.48 | 1.92 / 1.51 / 5.26 / 6.63 |
+| effect-segment | 0.09 / 0.08 / 0.15 / 0.17 | 0.28 / 0.26 / 0.49 / 0.88 | 0.68 / 0.67 / 0.87 / 0.91 | 2.95 / 2.65 / 9.19 / 17.37 |
+| effect-segment-noise | 0.11 / 0.10 / 0.18 / 0.21 | 0.32 / 0.29 / 0.57 / 0.60 | 0.84 / 0.81 / 1.30 / 1.42 | 2.88 / 2.77 / 4.34 / 4.50 |
+| effects-heavy-3 | 0.29 / 0.28 / 0.54 / 0.59 | 0.99 / 0.93 / 1.92 / 1.92 | 3.05 / 3.01 / 4.78 / 5.06 | 11.35 / 10.99 / 26.51 / 37.84 |
+| mod-scalar-1 | 0.12 / 0.11 / 0.19 / 0.21 | 0.39 / 0.37 / 0.83 / 0.85 | 1.41 / 1.40 / 1.77 / 1.80 | 6.49 / 6.18 / 12.37 / 13.62 |
+| mod-scalar-4 | 0.37 / 0.37 / 0.46 / 0.47 | 1.45 / 1.41 / 2.16 / 2.33 | 5.10 / 5.02 / 6.06 / 6.25 | 21.66 / 20.45 / 61.45 / 61.45 |
+| mod-rgb-1 | 0.11 / 0.10 / 0.17 / 0.19 | 0.38 / 0.31 / 0.82 / 0.96 | 1.09 / 1.05 / 1.44 / 1.47 | 4.89 / 4.64 / 7.25 / 14.47 |
+| realistic first frame | 0.7 | 3.0 | 10.2 | 45.5 |
+| realistic | 0.28 / 0.27 / 0.39 / 0.47 | 1.39 / 1.15 / 3.25 / 5.87 | 3.50 / 3.54 / 4.31 / 4.41 | 13.18 / 12.97 / 18.12 / 19.06 |
+| plugin-waveform | 0.30 / 0.28 / 0.45 / 0.53 | 1.67 / 1.48 / 9.53 / 10.33 | 5.19 / 5.00 / 6.45 / 6.48 | 21.48 / 20.96 / 24.75 / 25.66 |
+| plugin-noise | 0.61 / 0.60 / 0.70 / 0.71 | 3.29 / 3.26 / 3.62 / 3.63 | 12.76 / 12.74 / 13.31 / 13.53 | 51.84 / 51.39 / 58.92 / 58.92 |
+| plugin-sequencer | 0.33 / 0.32 / 0.48 / 0.53 | 1.66 / 1.63 / 1.98 / 2.00 | 6.39 / 6.36 / 6.90 / 6.96 | 26.94 / 26.29 / 46.92 / 46.92 |
+| plugin-mirror-runner | 0.24 / 0.23 / 0.34 / 0.39 | 1.07 / 1.05 / 1.27 / 1.31 | 4.79 / 4.17 / 10.31 / 11.93 | 17.61 / 16.91 / 30.43 / 47.58 |
+| plugin-color-adjust | 0.25 / 0.24 / 0.39 / 1.12 | 1.13 / 1.12 / 1.41 / 1.47 | 4.09 / 3.99 / 4.92 / 5.13 | 17.12 / 16.31 / 25.11 / 53.81 |
+| plugin-corner-wave | 0.39 / 0.38 / 0.55 / 0.92 | 2.02 / 2.00 / 2.35 / 2.42 | 7.67 / 7.58 / 10.09 / 12.32 | 30.12 / 29.74 / 32.79 / 32.79 |
+
+Three further 200-frame runs of `realistic` at 1M: 14.40 / 13.08 / 32.11 / 55.22, 12.76 / 12.56 / 16.29 / 19.06, 12.78 / 12.83 / 17.34 / 21.26 (first frame 49–64 ms). The plugin rows no longer trap (the plugin runtime now chunks large sample counts, separate work); they are dominated by the plugin itself, which runs serially per instance.
+
+### Native, single thread (`--serial`, the wasm32 code path), 1M
+
+| case | before (baseline run 3) | now |
+|---|---|---|
+| static-own | 11.53 / 10.56 / 23.75 / 37.13 | 2.48 / 2.45 / 2.95 / 2.95 |
+| chasers-own | 35.52 / 34.54 / 59.71 / 59.71 | 2.71 / 2.69 / 3.17 / 3.17 |
+| chasers-shared | 36.68 / 35.11 / 57.22 / 57.22 | 2.62 / 2.60 / 3.14 / 3.14 |
+| effect-segment | 49.87 / 49.78 / 88.27 / 88.27 | 6.60 / 6.65 / 7.26 / 7.26 |
+| effects-heavy-3 | 574.77 / 510.94 / 780.89 / 780.89 | 51.54 / 54.83 / 63.52 / 63.52 |
+| mod-scalar-1 | 116.86 / 100.15 / 321.16 / 321.16 | 8.60 / 8.57 / 9.37 / 9.37 |
+| mod-scalar-4 | 337.05 / 320.67 / 488.73 / 488.73 | 27.40 / 27.24 / 29.58 / 29.58 |
+| mod-rgb-1 | 107.72 / 81.71 / 368.50 / 368.50 | 8.41 / 8.41 / 8.70 / 8.70 |
+| realistic | — | 29.76 / 30.85 / 36.76 / 36.76 (first frame 78.7) |
+
+### What dominates now (1M, realistic, multi-threaded, wall time per stage)
+
+Chasers ~0.8 ms, effects 2–6 ms, modifiers 8–10 ms, output ~0.5 ms. Per modifier instance the sample fill is memory-bound (80-byte samples: ~1.9 ms for 1M scalar samples, ~1.4 ms for 333k rgb heads) and the plugin call is serial (stand-in: ~2.4 + 1.2 ms; real plugins far more, see the plugin rows). Spikes in p99 / max come from frames where many noise steps / Perlin slices refresh at once, cache rebuilds after an edit (first frame ~45–65 ms), and the machine's background load.

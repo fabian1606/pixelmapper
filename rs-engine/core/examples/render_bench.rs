@@ -327,6 +327,11 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
         let mut e = build(Variant::OwnPlaying, Box::new(NativeStandIn), res, "sync_channels (own)");
         e.sync_effects(realistic_effects());
         e.sync_modifiers(vec![scale::modifier(1, Signature::Scalar), scale::modifier(2, Signature::Rgb)]);
+        // First frame after the syncs: builds the effect plans / caches and
+        // the modifier sample caches.
+        let t = Instant::now();
+        e.render(1000.0 - TICK_MS, TICK_MS);
+        res.put("realistic first frame", n, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
         res.put("realistic", n, measure(&mut e, args.frames, &events));
     }
 

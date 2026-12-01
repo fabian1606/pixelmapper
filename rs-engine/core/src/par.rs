@@ -36,6 +36,7 @@ pub fn threads() -> usize {
 
 /// Chunk length for `len` items: about four chunks per thread, at least
 /// `min_chunk` items each (load balance vs. task overhead).
+#[cfg(not(target_arch = "wasm32"))]
 fn chunk_len(len: usize, min_chunk: usize) -> usize {
     (len / (threads() * 4)).max(min_chunk).max(1)
 }
@@ -153,6 +154,7 @@ where
 }
 
 /// Inputs with at least this many elements are freed off the calling thread.
+#[cfg(not(target_arch = "wasm32"))]
 const BACKGROUND_DROP_MIN: usize = 16_384;
 
 /// Drops `items` (e.g. a sync packet's entries with their own heap
