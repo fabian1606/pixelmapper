@@ -20,6 +20,8 @@ export interface EngineStatePortHost {
   applyDoc(doc: SnapshotDoc): void;
   /** One slice of parsing `doc` ahead of `applyDoc` (`LiveDoc.prepare`); true when done. */
   prepareDoc?(doc: SnapshotDoc, deadline: number): boolean;
+  /** One slice of rebuilding stale fragments ahead of `captureDoc` (`LiveDoc.prewarm`); true when done. */
+  prewarmDoc?(deadline: number): boolean;
   /**
    * Fixtures a replayed command may have changed (null = unknown). Live-ops
    * hint the store themselves (`triggerCanvasSync` / `markChannelsDirty`).
@@ -90,6 +92,9 @@ export function createEngineStatePort(host: EngineStatePortHost): ProjectStatePo
     apply: doc => host.applyDoc(doc),
     prepare: async (doc) => {
       if (host.prepareDoc) await runSliced(deadline => host.prepareDoc!(doc, deadline));
+    },
+    prewarm: async () => {
+      if (host.prewarmDoc) await runSliced(deadline => host.prewarmDoc!(deadline));
     },
     replay: change => replayChange(change, host.replayContext(), liveCtx, f => host.noteChanged(f)),
   };

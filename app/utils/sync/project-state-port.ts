@@ -36,6 +36,13 @@ export interface ProjectStatePort {
    */
   prepare?(doc: SnapshotDoc): Promise<void>;
   /**
+   * Optional: bring the live state's cached serialization up to date in
+   * short slices, so the next `capture()` only re-serializes what changed
+   * after it resolved (a capture after an unknown change would otherwise
+   * rebuild every fixture in one task: seconds at 1M channels).
+   */
+  prewarm?(): Promise<void>;
+  /**
    * Apply one change to the live state without persisting or broadcasting
    * it. Returns false when no handler exists for the type.
    */

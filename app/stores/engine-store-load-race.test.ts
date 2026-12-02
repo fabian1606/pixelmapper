@@ -236,3 +236,17 @@ describe('safety gate: nothing is persisted before the project state is applied'
     expect(server.snapshots.filter(s => s.project_id === PID)).toHaveLength(1);
   });
 });
+
+describe('save fragments after the open (1M channels: no full re-serialization)', () => {
+  it('the fragment cache is current right after the open (the post-load flush marks nothing stale)', async () => {
+    const { es, ps } = await loadModules();
+    await seedLocalCopy(ps, 'local');
+    const engineStore = await reloadOnProjectPage(es);
+    expect(engineStore.flatFixtures.map(f => f.id)).toEqual(['fx-a', 'fx-b']);
+    // A deadline in the past: true only when no fixture needs a rebuild.
+    expect(engineStore.prewarmProjectDoc(0)).toBe(true);
+    // A real edit still marks its fixture stale.
+    engineStore.flushEngineOutput([engineStore.flatFixtures[0]!]);
+    expect(engineStore.prewarmProjectDoc(0)).toBe(false);
+  });
+});

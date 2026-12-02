@@ -111,6 +111,9 @@ export async function pushOutbox(deps: SyncDeps, state: SyncState): Promise<bool
 export async function checkpointBase(deps: SyncDeps, state: SyncState): Promise<boolean> {
   if (deps.hasQueuedEntries() || deps.outbox.unconfirmed().length > 0) return false;
   if (await deps.store.countPending(deps.projectId) > 0) return false;
+  // Stale fragments (e.g. after an unknown change) are rebuilt in slices
+  // first, so the synchronous capture below stays short.
+  if (deps.port.prewarm) await deps.port.prewarm();
   // Re-check synchronously, then capture before the next await.
   if (deps.hasQueuedEntries() || deps.outbox.unconfirmed().length > 0) return false;
   // Immutable doc: unchanged fixtures share their fragments with the live cache.

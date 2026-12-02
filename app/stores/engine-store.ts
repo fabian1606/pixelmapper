@@ -94,6 +94,7 @@ import { LiveDoc } from '~/utils/sync/snapshot-doc/live-doc';
 import { serialTouchedFixtures } from '~/utils/sync/snapshot-doc/serial-touched';
 import { KEEPALIVE_MAX_BYTES, snapshotRequestJson } from '~/utils/sync/snapshot-doc/server-body';
 import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import { runSliced } from '~/utils/sync/snapshot-doc/yield-task';
 import type { ProjectStatePort } from '~/utils/sync/project-state-port';
 import { createEngineStatePort } from '~/utils/sync/engine-state-port';
 import { readLocalProject } from '~/utils/sync/open-project';
@@ -1674,6 +1675,7 @@ export const useEngineStore = defineStore('engine', () => {
       captureDoc: buildSnapshot,
       applyDoc: applyProjectDoc,
       prepareDoc: (doc, deadline) => liveDoc.prepare(doc, deadline),
+      prewarmDoc: deadline => liveDoc.prewarm(deadline),
       noteChanged: fixtures => noteModel(fixtures),
       replayContext: getReplayContext,
       engineStore: useEngineStore(),
@@ -1879,7 +1881,11 @@ export const useEngineStore = defineStore('engine', () => {
     // (plan M4.6) take the loaded state as their new baseline.
     rebaseFixturePatchObservation();
     triggerRef(sceneNodes);
-    flushEngineOutput();
+    // The fragment cache holds exactly what the open deserialized (named
+    // replay notes included): this unknown hint is for the engine sync only
+    // and must not mark every fixture's save fragment stale (a full
+    // re-serialization of the project right after the open).
+    liveDoc.whileApplying(() => flushEngineOutput());
     connectProjectControllers();
 
     const current = startProjectSession({
@@ -1951,6 +1957,8 @@ export const useEngineStore = defineStore('engine', () => {
       // Only the open session may save its project's state (safety gate).
       if (!current.engine || session !== current) return;
       await flushPersistQueue();
+      // Stale fragments are rebuilt in slices first: the capture below is synchronous.
+      await runSliced(deadline => liveDoc.prewarm(deadline), () => session !== current);
       // A history command still queued has no sequence number yet: a snapshot
       // now would make a later replay apply it twice. Retry later.
       if (hasPendingCommandPersist() || !(await current.canSaveServerSnapshot())) {
