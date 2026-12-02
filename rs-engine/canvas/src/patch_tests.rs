@@ -9,21 +9,21 @@ use crate::wasm_bindings::WasmCanvas;
 // ── Random scene model ──────────────────────────────────────────────────────
 
 /// Small deterministic PRNG (xorshift64*), no external crates.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
     /// Uniform in [lo, hi).
-    fn f(&mut self, lo: f32, hi: f32) -> f32 {
+    pub(crate) fn f(&mut self, lo: f32, hi: f32) -> f32 {
         lo + (self.next() >> 40) as f32 / (1u64 << 24) as f32 * (hi - lo)
     }
     /// Uniform in [0, n).
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 }

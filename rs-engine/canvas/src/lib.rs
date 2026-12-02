@@ -18,3 +18,7 @@ pub mod wasm_bindings;
 // Equivalence and scaling tests of the incremental scene paths.
 #[cfg(test)]
 mod patch_tests;
+
+// Equivalence and scaling tests of the pointer queries (rotation corners, handles).
+#[cfg(test)]
+mod query_tests;

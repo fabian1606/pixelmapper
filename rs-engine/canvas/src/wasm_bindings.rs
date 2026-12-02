@@ -137,12 +137,11 @@ pub struct WasmCanvas {
     /// The spatial index must be rebuilt before the next query (hit-test-only).
     #[wasm_bindgen(skip)]
     pub spatial_stale: bool,
-    /// Draw indices of fixtures with handles / with more than one beam
-    /// (handle and rotation-corner hit tests visit only these), ascending.
+    /// Draw indices of fixtures with handles that can be active (selected
+    /// or in edit mode; see `HandleData::active`), ascending. The handle
+    /// hit test visits only these, so a pointer move costs O(selection).
     #[wasm_bindgen(skip)]
     pub handle_idx: Vec<usize>,
-    #[wasm_bindgen(skip)]
-    pub multi_beam_idx: Vec<usize>,
     /// DMX input buffer the host fills in place (`dmx_input`).
     #[wasm_bindgen(skip)]
     pub dmx_in: Vec<u8>,
@@ -180,7 +179,6 @@ impl WasmCanvas {
             spatial_pending_at: std::collections::HashSet::new(),
             spatial_stale: false,
             handle_idx: Vec::new(),
-            multi_beam_idx: Vec::new(),
             dmx_in: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             gpu: None,
@@ -481,21 +479,33 @@ impl WasmCanvas {
         self.spatial_pending_at.clear();
     }
 
-    /// Keeps `handle_idx` / `multi_beam_idx` in step after in-place changes
-    /// (a full recount only when a changed fixture joins or leaves one).
-    fn update_query_indices(&mut self, changed: &[usize]) {
-        let stale = changed.iter().any(|&i| {
-            let f = &self.fixtures[i];
-            (self.handle_idx.binary_search(&i).is_ok() != !f.handles.is_empty())
-                || (self.multi_beam_idx.binary_search(&i).is_ok() != (f.beams.len() > 1))
-        });
-        if stale { self.rebuild_query_indices(); }
+    /// True when fixture `i` may have an active handle (member of `handle_idx`).
+    fn handles_may_be_active(&self, i: usize) -> bool {
+        let f = &self.fixtures[i];
+        !f.handles.is_empty() && (f.selected || f.edit_mode)
     }
 
-    /// Recounts `handle_idx` / `multi_beam_idx` over all fixtures.
-    fn rebuild_query_indices(&mut self) {
-        self.handle_idx = (0..self.fixtures.len()).filter(|&i| !self.fixtures[i].handles.is_empty()).collect();
-        self.multi_beam_idx = (0..self.fixtures.len()).filter(|&i| self.fixtures[i].beams.len() > 1).collect();
+    /// Keeps `handle_idx` in step after fixtures `changed` were replaced,
+    /// moved or (de)selected in place: each one joins or leaves it
+    /// (a full recount when many changed).
+    fn update_query_indices(&mut self, changed: &[usize]) {
+        if changed.len().saturating_mul(Self::BULK_UPDATE_DIVISOR) > self.fixtures.len() {
+            self.rebuild_query_indices();
+            return;
+        }
+        for &i in changed {
+            let want = self.handles_may_be_active(i);
+            match (self.handle_idx.binary_search(&i), want) {
+                (Ok(at), false) => { self.handle_idx.remove(at); }
+                (Err(at), true) => self.handle_idx.insert(at, i),
+                _ => {}
+            }
+        }
+    }
+
+    /// Recounts `handle_idx` over all fixtures.
+    pub(crate) fn rebuild_query_indices(&mut self) {
+        self.handle_idx = (0..self.fixtures.len()).filter(|&i| self.handles_may_be_active(i)).collect();
     }
 
     /// Selection by record key (see `set_selected_keys`).
@@ -518,6 +528,8 @@ impl WasmCanvas {
         for &k in added {
             if self.selected_keys.insert(k) { set(&mut self.fixtures, &self.key_index, k, true); }
         }
+        // Selected fixtures' anchor handles become hit-testable (or stop being).
+        self.update_query_indices(&touched);
         if !self.scene_stale && !touched.is_empty() {
             self.scene.refresh_rings_of(&self.fixtures, &touched);
         }
@@ -737,68 +749,76 @@ impl WasmCanvas {
         self.spatial_pending_at.iter().map(|&i| crate::spatial::FixtureNode::of(i, &self.fixtures[i], ww, wh)).collect()
     }
 
-    /// Ids of the fixtures whose transformed bounds intersect the world
-    /// rectangle, in draw order (see `marquee_select`).
-    pub fn marquee_ids(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> Vec<String> {
-        let indices = if self.spatial_pending_at.is_empty() {
+    /// Draw indices (ascending) of the fixtures whose tree envelope (the
+    /// bounds of the transformed body) intersects the world rectangle;
+    /// deferred updates of the hit-test mirror are taken into account.
+    fn indices_in_rect(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> Vec<usize> {
+        if self.spatial_pending_at.is_empty() {
             self.spatial_index.marquee_select(start_x, start_y, end_x, end_y)
         } else {
             self.spatial_index.marquee_select_with(start_x, start_y, end_x, end_y, &self.spatial_pending_at, &self.pending_nodes())
-        };
-        indices.into_iter()
+        }
+    }
+
+    /// Ids of the fixtures whose transformed bounds intersect the world
+    /// rectangle, in draw order (see `marquee_select`).
+    pub fn marquee_ids(&self, start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> Vec<String> {
+        self.indices_in_rect(start_x, start_y, end_x, end_y).into_iter()
             .map(|i| self.fixtures[i].id.clone())
             .collect()
     }
 
     /// Rotation corner under a viewport point (see `hit_test_rotation_zone`).
+    /// Only fixtures whose bounds lie near the point are tested (spatial
+    /// index): O(log n + nearby fixtures) per pointer move.
     pub fn rotation_zone_at(&self, vx: f32, vy: f32) -> Option<String> {
         let scale = self.render_state.scale;
-        let world_w = self.render_state.world_w;
-        let world_h = self.render_state.world_h;
-
         let wx = (vx - self.render_state.cam_x) / scale;
         let wy = (vy - self.render_state.cam_y) / scale;
-
         let hit_r = 8.0 / scale;
         let margin = 6.0 / scale;
+        // Every corner zone lies within (margin + hit_r) · (|a| + |c|) ≤
+        // √2 · (margin + hit_r) of the fixture's envelope (projected case:
+        // margin + hit_r); twice that plus a pixel leaves room for rounding.
+        let pad = 2.0 * (margin + hit_r) + 1.0;
+        let near = self.indices_in_rect(wx - pad, wy - pad, wx + pad, wy + pad);
+        // Nearest fixtures first (the list is drawn far → near).
+        near.into_iter().rev()
+            .map(|i| &self.fixtures[i])
+            .find(|f| rotation_corner_hit(f, wx, wy, hit_r, margin, self.render_state.world_w, self.render_state.world_h))
+            .map(|f| f.id.clone())
+    }
+}
 
-        // Nearest fixtures first (the list is drawn far → near); only multi-beam fixtures have corners.
-        for fixture in self.multi_beam_idx.iter().rev().map(|&i| &self.fixtures[i]) {
-            // Kind fixtures expose their own handles instead of rotation corners.
-            if fixture.is_kind() { continue; }
-
-            let fx = fixture.world_x * world_w;
-            let fy = fixture.world_y * world_h;
-            let (hw, hh) = fixture.half_size();
-            let m = fixture.matrix(affine::MIN_HALF_EXTENT);
-            let dx = wx - fx;
-            let dy = wy - fy;
-
-            if affine::is_rotation(&m) {
-                // Plain rotation (top view without tilt): corners of the
-                // rotated body in its local frame, as before.
-                let Some((lx, ly)) = affine::inverse_apply(&m, dx, dy) else { continue };
-                let corners = [
-                    (-hw - margin, -hh - margin),
-                    ( hw + margin, -hh - margin),
-                    (-hw - margin,  hh + margin),
-                    ( hw + margin,  hh + margin),
-                ];
-                if corners.iter().any(|(cx, cy)| (lx - cx).abs() <= hit_r && (ly - cy).abs() <= hit_r) {
-                    return Some(fixture.id.clone());
-                }
-            } else {
-                // Projected (skewed / foreshortened) body: corners of its
-                // screen-aligned bounds, so rotation works in every face.
-                let (ex, ey) = affine::rect_half_extents(&m, hw, hh);
-                let (ex, ey) = (ex + margin, ey + margin);
-                let corners = [(-ex, -ey), (ex, -ey), (-ex, ey), (ex, ey)];
-                if corners.iter().any(|(cx, cy)| (dx - cx).abs() <= hit_r && (dy - cy).abs() <= hit_r) {
-                    return Some(fixture.id.clone());
-                }
-            }
-        }
-        None
+/// True when the world point lies on a rotation corner of the fixture.
+/// Only classic multi-beam fixtures have corners (kind fixtures expose
+/// their own handles instead).
+fn rotation_corner_hit(fixture: &FixtureCanvasData, wx: f32, wy: f32, hit_r: f32, margin: f32, world_w: f32, world_h: f32) -> bool {
+    if fixture.beams.len() < 2 || fixture.is_kind() { return false; }
+    let fx = fixture.world_x * world_w;
+    let fy = fixture.world_y * world_h;
+    let (hw, hh) = fixture.half_size();
+    let m = fixture.matrix(affine::MIN_HALF_EXTENT);
+    let dx = wx - fx;
+    let dy = wy - fy;
+    if affine::is_rotation(&m) {
+        // Plain rotation (top view without tilt): corners of the
+        // rotated body in its local frame.
+        let Some((lx, ly)) = affine::inverse_apply(&m, dx, dy) else { return false };
+        let corners = [
+            (-hw - margin, -hh - margin),
+            ( hw + margin, -hh - margin),
+            (-hw - margin,  hh + margin),
+            ( hw + margin,  hh + margin),
+        ];
+        corners.iter().any(|(cx, cy)| (lx - cx).abs() <= hit_r && (ly - cy).abs() <= hit_r)
+    } else {
+        // Projected (skewed / foreshortened) body: corners of its
+        // screen-aligned bounds, so rotation works in every face.
+        let (ex, ey) = affine::rect_half_extents(&m, hw, hh);
+        let (ex, ey) = (ex + margin, ey + margin);
+        let corners = [(-ex, -ey), (ex, -ey), (-ex, ey), (ex, ey)];
+        corners.iter().any(|(cx, cy)| (dx - cx).abs() <= hit_r && (dy - cy).abs() <= hit_r)
     }
 }
 
@@ -815,6 +835,7 @@ impl WasmCanvas {
         }
         // Keyed scenes keep the key set in step (decoded records read it).
         self.selected_keys = self.fixtures.iter().filter(|f| f.selected && f.key != 0).map(|f| f.key).collect();
+        self.rebuild_query_indices();
         self.scene.refresh_rings(&self.fixtures);
     }
 
@@ -979,7 +1000,8 @@ impl WasmCanvas {
     /// face (corners of the projected body bounds when it is not a plain
     /// rotation).
     #[wasm_bindgen]
-    pub fn hit_test_rotation_zone(&self, vx: f32, vy: f32) -> Option<String> {
+    pub fn hit_test_rotation_zone(&mut self, vx: f32, vy: f32) -> Option<String> {
+        self.prepare_queries();
         self.rotation_zone_at(vx, vy)
     }
 
@@ -992,7 +1014,8 @@ impl WasmCanvas {
         let wx = (vx - self.render_state.cam_x) / scale;
         let wy = (vy - self.render_state.cam_y) / scale;
         let mut best: Option<(u8, f32, String)> = None;
-        // Only fixtures with handles (draw order, as a scan of all fixtures).
+        // Only fixtures whose handles can be active (draw order, as a scan of
+        // all fixtures: inactive handles never hit).
         for f in self.handle_idx.iter().map(|&i| &self.fixtures[i]) {
             for h in f.handles.iter().filter(|h| h.active(f.selected, f.edit_mode)) {
                 let (prio, r) = if h.role == "midpoint" { (1u8, 8.0 / scale) } else { (0u8, 10.0 / scale) };
