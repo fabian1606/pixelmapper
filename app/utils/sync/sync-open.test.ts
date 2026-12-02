@@ -48,6 +48,8 @@ describe('openFromLocal', () => {
     if (!res.ok) return;
     // Exactly r3 replayed, once.
     expect(port.replayed).toEqual([{ type: 'engine.bpm', payload: { bpm: 120 } }]);
+    // The store re-syncs the engine after the open only when something was replayed.
+    expect(res.project.replayed).toBe(1);
     expect(port.state.globalBpm).toBe(120);
     expect(r1.order).toBeLessThan(r2.order);
     expect(res.project.outboxOrder).toBe(r3.order);
@@ -88,6 +90,7 @@ describe('openFromServer', () => {
     // Every tail row replayed exactly once, in order.
     expect(port.replaysOf('engine.bpm').map(r => (r.payload as { bpm: number }).bpm)).toEqual([60, 70, 80, 90]);
     expect(port.state.globalBpm).toBe(90);
+    expect(res.project.replayed).toBe(port.replayed.length);
 
     const meta = await store.getProject(PID);
     expect(meta).toMatchObject({ origin: 'cloud', ownerUserId: 'u-me', serverCursor: 9 });
@@ -140,6 +143,7 @@ describe('openFromServer', () => {
     expect(res.ok).toBe(true);
     expect(port.replaysOf('engine.bpm')).toEqual([]);
     expect(port.state.globalBpm).toBe(5);
+    expect(res.ok && res.project.replayed).toBe(port.replayed.length);
     expect(await store.getOutbox(PID)).toEqual([]);
     expect(server.rowsOf(PID)).toHaveLength(2);
   });
@@ -152,6 +156,8 @@ describe('openFromServer', () => {
     const res = await openFromServer(host, { store, client: server.client, projectId: PID, userId: 'u-me', meta: null });
 
     expect(res.ok && res.project.backlog).toBe(true);
+    expect(res.ok && res.project.replayed).toBe(port.replayed.length);
+    expect(port.replayed.length).toBeGreaterThan(0);
     expect((await store.getOutbox(PID)).map(r => r.id)).toEqual(['mine-2']);
     expect(port.state.globalBpm).toBe(3);
     // Base = server state only; working = base + pending.

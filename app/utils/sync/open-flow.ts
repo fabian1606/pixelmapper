@@ -42,6 +42,12 @@ export interface OpenedProject {
   outboxOrder: number;
   /** Pending outbox rows exist → the first sync rebases. */
   backlog: boolean;
+  /**
+   * Changes replayed on top of the applied snapshot (outbox rows, server
+   * tail). 0: the live state is exactly the snapshot the apply flushed to
+   * the engine, so the open needs no further engine sync.
+   */
+  replayed: number;
 }
 
 export type OpenFailure = DownloadFailure | 'incompatible' | 'missing-extensions';
@@ -114,6 +120,7 @@ export async function openFromLocal(host: OpenFlowHost, local: LocalOpenData | n
       base: local?.base ?? null,
       outboxOrder: local?.outboxOrder ?? 0,
       backlog: (local?.outbox.length ?? 0) > 0,
+      replayed: local?.replay.length ?? 0,
     },
   };
 }
@@ -195,6 +202,7 @@ export async function openFromServer(host: OpenFlowHost, input: ServerOpenInput)
       base: { snapshot: baseSnapshot, position },
       outboxOrder,
       backlog: pending.length > 0,
+      replayed: data.tail.length + settled.inserted.length + pending.length,
     },
   };
 }

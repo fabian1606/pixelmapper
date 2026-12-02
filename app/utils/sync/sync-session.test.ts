@@ -30,7 +30,7 @@ let session: ProjectSession | null = null;
 
 /** Start a session for `meta` as `userId`. */
 function start(meta: LocalProjectMeta, userId: string | null): ProjectSession {
-  const opened: OpenedProject = { meta, position: SyncPosition.at(0), base: null, outboxOrder: 0, backlog: false };
+  const opened: OpenedProject = { meta, position: SyncPosition.at(0), base: null, outboxOrder: 0, backlog: false, replayed: 0 };
   session = startProjectSession({
     projectId: PID,
     store,

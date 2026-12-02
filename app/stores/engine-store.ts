@@ -1885,7 +1885,10 @@ export const useEngineStore = defineStore('engine', () => {
     // replay notes included): this unknown hint is for the engine sync only
     // and must not mark every fixture's save fragment stale (a full
     // re-serialization of the project right after the open).
-    liveDoc.whileApplying(() => flushEngineOutput());
+    // Nothing replayed on top of the snapshot: the apply's flush sent exactly
+    // this state, and a second unknown-hint sync would only compare every
+    // fixture again (a whole-project task at 1M channels) to send nothing.
+    if (result.project.replayed > 0) liveDoc.whileApplying(() => flushEngineOutput());
     connectProjectControllers();
 
     const current = startProjectSession({

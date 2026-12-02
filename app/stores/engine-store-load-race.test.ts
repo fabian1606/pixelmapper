@@ -250,3 +250,46 @@ describe('save fragments after the open (1M channels: no full re-serialization)'
     expect(engineStore.prewarmProjectDoc(0)).toBe(false);
   });
 });
+
+describe('engine sync after the open (1M channels: no second whole-project sync)', () => {
+  /**
+   * Opens the seeded local copy with the engine already ready; returns how
+   * often a fixture's layout was compared with the engine's copy after the
+   * apply's own sync (a whole-project sync compares every fixture again).
+   */
+  async function openCountingCompares(es: EngineStoreModule): Promise<{ compares: number; engineStore: ReturnType<EngineStoreModule['useEngineStore']> }> {
+    const { ModelShadow } = await import('~/stores/engine-sync/model-shadow');
+    const engineStore = es.useEngineStore();
+    const init = engineStore.initEngine();
+    engineReady();
+    await init;
+    await settle();
+    const diffLayout = vi.spyOn(ModelShadow.prototype, 'diffLayout');
+    await engineStore.loadProject(PID);
+    // Past the flush throttle's trailing window (16 ms).
+    await new Promise<void>(r => setTimeout(r, 40));
+    await settle();
+    const compares = diffLayout.mock.calls.length;
+    diffLayout.mockRestore();
+    return { compares, engineStore };
+  }
+
+  it('nothing replayed: the fixtures are not compared again after the apply', async () => {
+    const { es, ps } = await loadModules();
+    await seedLocalCopy(ps, 'local');
+    const { compares, engineStore } = await openCountingCompares(es);
+    expect(engineStore.flatFixtures.map(f => f.id)).toEqual(['fx-a', 'fx-b']);
+    // The apply adds both fixtures (no compare); nothing else compares them.
+    expect(compares).toBe(0);
+  });
+
+  it('rows replayed on top of the snapshot: the open compares every fixture again', async () => {
+    const { es, ps } = await loadModules();
+    await seedLocalCopy(ps, 'local');
+    const store = await ps.getProjectStore();
+    // A pending outbox row the working snapshot does not reflect.
+    await store.appendOutbox({ id: 'row-1', projectId: PID, kind: 'live-op', type: 'engine.bpm', payload: { bpm: 140 }, enqueuedAt: Date.now() });
+    const { compares } = await openCountingCompares(es);
+    expect(compares).toBe(2);
+  });
+});
