@@ -11,6 +11,7 @@ import { useHistory } from '~/components/engine/composables/use-history';
 import { useEngineStore } from '~/stores/engine-store';
 import { useChannelValueHistory } from './composables/use-channel-value-history';
 import { useChannelCapabilities } from './composables/use-channel-capabilities';
+import { channelPosition, firstChannelOfType, firstChannelOfTypeNamed } from './composables/channel-lookup';
 import { type SnapshotMap } from './commands/set-channel-values-command';
 import FixturePropertyControlDropdown from './FixturePropertyControlDropdown.vue';
 import Replaceable from '~/components/extension-host/Replaceable.vue';
@@ -48,11 +49,10 @@ const representativeChannel = computed(() => {
   const targetName = props.oflChannelName?.toLowerCase().trim();
 
   for (const f of props.fixtures) {
-    let ch = f.channels.find(c => c.type === props.type);
+    // Indexed first-match lookups (same results as `find` scans, see channel-lookup.ts).
+    let ch = firstChannelOfType(f.channels, props.type);
     if (targetName) {
-      const exactMatch = f.channels.find(
-        c => c.type === props.type && (c.oflChannelName ?? c.type).toLowerCase().trim() === targetName
-      );
+      const exactMatch = firstChannelOfTypeNamed(f.channels, props.type, targetName);
       if (exactMatch) ch = exactMatch;
     }
 
@@ -74,8 +74,11 @@ const representativeChannel = computed(() => {
 const representativeRef = computed(() => {
   const ch = representativeChannel.value;
   if (!ch) return null;
-  const fixture = props.fixtures.find(f => f.channels.includes(ch));
-  return fixture ? { fixture, index: fixture.channels.indexOf(ch) } : null;
+  for (const fixture of props.fixtures) {
+    const index = channelPosition(fixture.channels, ch);
+    if (index >= 0) return { fixture, index };
+  }
+  return null;
 });
 const channelScope = provideScope('channel', () => {
   const r = representativeRef.value;
