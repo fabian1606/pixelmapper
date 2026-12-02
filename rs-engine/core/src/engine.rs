@@ -304,9 +304,18 @@ pub struct EffectEngine {
     intensity: Vec<(usize, f32)>,
     /// Every intensity slot is listed once (the stage may run in parallel).
     intensity_unique: bool,
-    /// Intensity map and factors (packets 0x18 / 0x1D, ABI 12); `intensity`
-    /// is rebuilt from them whenever either arrives.
+    /// Intensity map and factors (packets 0x18 / 0x1D, ABI 12). A map
+    /// without repeated slots is applied straight from the map and
+    /// `intensity_table` (no per-slot list: a fader tick costs O(classes));
+    /// otherwise `intensity` is rebuilt from them whenever either arrives.
     intensity_classes: IntensityClasses,
+    /// Factor per class while the map is applied directly (`(false, _)` =
+    /// at full, skipped); empty in list mode.
+    intensity_table: Vec<(bool, f32)>,
+    /// The map is applied directly (`intensity_table`), not through `intensity`.
+    intensity_direct: bool,
+    /// The intensity stage comes from map + factors (else from `set_intensity`).
+    intensity_from_map: bool,
     /// Target range of every fixture by group index (layout delta 0x1C).
     fixture_ranges: Vec<layout::FixtureRange>,
     /// Run per-target loops on the thread pool (native builds; see par.rs).
@@ -413,6 +422,9 @@ impl EffectEngine {
             intensity: Vec::new(),
             intensity_unique: true,
             intensity_classes: IntensityClasses::default(),
+            intensity_table: Vec::new(),
+            intensity_direct: false,
+            intensity_from_map: false,
             fixture_ranges: Vec::new(),
             parallel: par::available(),
             output: OutputLayers::default(),
@@ -573,6 +585,9 @@ impl EffectEngine {
     /// the final values, so presets, chasers and modifiers keep running
     /// underneath and every output (DMX, preview) shows the dimmed level.
     pub fn set_intensity(&mut self, entries: Vec<(usize, f32)>) {
+        self.intensity_direct = false;
+        self.intensity_from_map = false;
+        self.intensity_table.clear();
         self.intensity = entries.into_iter().map(|(i, f)| (i, f.clamp(0.0, 1.0))).collect();
         self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
     }
@@ -591,15 +606,36 @@ impl EffectEngine {
         self.rebuild_intensity();
     }
 
-    /// `intensity` from map + factors: map order, entries at full (factor
-    /// ≥ 1, or a class without factor) skipped, clamped like `set_intensity`.
-    /// A subset of a map without repeated slots has none either, so the
+    /// Map + factors → what the intensity stage applies: entries at full
+    /// (factor ≥ 1, or a class without factor) skipped, factors clamped
+    /// like `set_intensity`. A map without repeated slots is applied
+    /// directly (per-class table; every slot once, so the order is
+    /// irrelevant and each slot gets the same single multiply as from the
+    /// list); otherwise the explicit list in map order, as before. The
     /// uniqueness scan runs once per map (and buffer size), not per tick.
-    fn rebuild_intensity(&mut self) {
+    pub(crate) fn rebuild_intensity(&mut self) {
+        self.intensity_from_map = true;
         let len = self.render_buffer.len();
+        if self.intensity_classes.map_unique(len) {
+            self.intensity_direct = true;
+            self.intensity_table = self.intensity_classes.class_table();
+            self.intensity.clear();
+            self.intensity_unique = true;
+            return;
+        }
+        self.intensity_direct = false;
+        self.intensity_table.clear();
         self.intensity_classes.entries_into(&mut self.intensity);
-        self.intensity_unique =
-            self.intensity_classes.map_unique(len) || unique_slots(self.intensity.iter().map(|e| e.0), len);
+        self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), len);
+    }
+
+    /// Re-derives the intensity stage after the buffer length changed (layout install).
+    pub(crate) fn refresh_intensity(&mut self) {
+        if self.intensity_from_map {
+            self.rebuild_intensity();
+        } else {
+            self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
+        }
     }
 
     /// Sets the host wall clock (ms since the Unix epoch) used by the next
@@ -849,7 +885,21 @@ impl EffectEngine {
         tick.lap();
 
         // 4. Intensity (master / group dimmers) on top of everything.
-        if parallel && self.intensity_unique {
+        if self.intensity_direct {
+            // Straight from the map: every slot listed once (`map_unique`).
+            if self.intensity_table.iter().any(|&(on, _)| on) {
+                let buf = Scatter::new(&mut self.render_buffer);
+                let (map, table) = (&self.intensity_classes.map, &self.intensity_table);
+                par::for_chunks(map.len(), parallel, par::MIN_CHUNK, |range| {
+                    for &(i, class) in &map[range] {
+                        if let Some(&(true, f)) = table.get(class as usize) {
+                            // SAFETY: `map_unique`: every slot is listed once and in bounds.
+                            unsafe { buf.set(i as usize, buf.get(i as usize) * f) };
+                        }
+                    }
+                });
+            }
+        } else if parallel && self.intensity_unique {
             let buf = Scatter::new(&mut self.render_buffer);
             let entries = &self.intensity;
             par::for_chunks(entries.len(), true, par::MIN_CHUNK, |range| {

@@ -5,8 +5,10 @@
 // group dimmers covering a fixture; class 0 = no group) once per patch /
 // membership change (map, packet 0x18), and one factor per class on every
 // fader tick (packet 0x1D). The engine expands both into its explicit
-// `(dmx, factor)` list (`EffectEngine::intensity`), so the render stage is
-// the same as with the former explicit 0x18 list:
+// `(dmx, factor)` list (`EffectEngine::intensity`), or — when no slot is
+// listed twice — applies the map directly with a per-class factor table
+// (`class_table`; same skips and clamping, one multiply per slot), so the
+// render stage is the same as with the former explicit 0x18 list:
 //   - map order (fixture order, then slot order, as the host lists them),
 //   - entries at full skipped: factor ≥ 1.0 (the host used to omit those),
 //     or a class without factor (class index ≥ factor count); NaN is kept,
@@ -46,6 +48,14 @@ impl IntensityClasses {
             }
             out.push((dmx as usize, f.clamp(0.0, 1.0)));
         }
+    }
+
+    /// Factor per class for applying the map directly: `(false, _)` =
+    /// skipped (factor ≥ 1, the entries the list leaves out), else the
+    /// clamped factor (NaN kept, as in `entries_into`). Classes without a
+    /// factor have no entry (skipped as well).
+    pub fn class_table(&self) -> Vec<(bool, f32)> {
+        self.factors.iter().map(|&f| if f >= 1.0 { (false, 1.0) } else { (true, f.clamp(0.0, 1.0)) }).collect()
     }
 
     /// True when every map slot is below `len` and listed once (then every

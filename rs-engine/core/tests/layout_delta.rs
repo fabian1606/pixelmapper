@@ -360,6 +360,32 @@ fn intensity_map_and_factors_render_like_the_explicit_list() {
     assert_eq!(classes.dispatch_bin(0x1D, &trailing), -1, "trailing bytes");
 }
 
+/// A map without repeated slots is applied straight from the map and a
+/// per-class table (no per-slot list); it renders like the explicit list,
+/// through factor changes, classes without a factor and NaN factors.
+#[test]
+fn intensity_map_without_repeats_renders_like_the_explicit_list() {
+    let layout = mixed_rig();
+    let dmx = all_dmx(&layout);
+    // Class per slot: dmx % 4; class 3 never gets a factor (stays at full).
+    let map: Vec<(u32, u32)> = dmx.iter().rev().map(|&d| (d as u32, (d % 4) as u32)).collect();
+    let mut classes = engine_on(copy(&layout), Box::new(NullRuntime), 120.0);
+    program(&mut classes);
+    assert_eq!(classes.dispatch_bin(0x18, &intensity_map(4, &map)), map.len() as i32);
+    for factors in [[0.5f32, 1.0, f32::NAN], [0.25, -1.0, 0.75], [1.0, 1.0, 1.0], [2.0, 0.0, 0.999]] {
+        assert_eq!(classes.dispatch_bin(0x1D, &intensity_factors(&factors)), 3);
+        let explicit: Vec<(usize, f32)> = map
+            .iter()
+            .filter(|e| (e.1 as usize) < factors.len() && !(factors[e.1 as usize] >= 1.0))
+            .map(|&(d, c)| (d as usize, factors[c as usize]))
+            .collect();
+        let mut list = engine_on(copy(&layout), Box::new(NullRuntime), 120.0);
+        program(&mut list);
+        list.set_intensity(explicit);
+        assert_eq!(frames(&mut classes, &LATER), frames(&mut list, &LATER), "factors {factors:?}");
+    }
+}
+
 // ── Benchmark (opt-in) ───────────────────────────
 
 /// Cost of a layout delta moving one strip vs a full `sync_layout` at 1M

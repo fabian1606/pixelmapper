@@ -22,10 +22,11 @@
 // like any other cache (an effect or instance changed meanwhile → rebuilt).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::layout::{build_heads, FixtureRange, LayoutIndex};
 use super::modifiers::{LayoutRefs, SampleCache};
-use super::{chasers, par, sample_seed, unique_slots, EffectEngine, Head, LayoutEntry, ModifierInstance};
+use super::{chasers, par, sample_seed, EffectEngine, Head, LayoutEntry, ModifierInstance};
 use crate::effects::{EffectDef, EffectsCache, EffectsFrame};
 use crate::room::Room;
 use crate::types::RenderTarget;
@@ -33,8 +34,9 @@ use crate::view::{face_bit, ViewCache, ViewFace, VIEW_FACE_COUNT};
 
 /// Where the new layout comes from.
 enum Source {
-    /// A layout packet (0x14 payload), parsed by the job.
-    Packet(Vec<u8>),
+    /// A layout packet (0x14 payload), parsed by the job (shared: a host
+    /// keeps the same bytes for its replay cache without a copy).
+    Packet(Arc<Vec<u8>>),
     /// Parsed fixtures and their meters per world unit.
     Entries(Vec<LayoutEntry>, f32),
 }
@@ -223,9 +225,10 @@ fn warm_caches(p: &PreparedLayout, warm: &Warm, parallel: bool) -> WarmCaches {
 impl EffectEngine {
     /// Step 1 for a layout packet (0x14 payload): a job a host may build on
     /// another thread. With `warm`, the job also builds the first frame's
-    /// caches for the current effects and modifiers.
-    pub fn layout_job(&self, packet: Vec<u8>, warm: bool) -> LayoutJob {
-        self.job(Source::Packet(packet), warm)
+    /// caches for the current effects and modifiers. `packet` is a `Vec<u8>`
+    /// or an `Arc<Vec<u8>>` the host shares with its replay cache.
+    pub fn layout_job(&self, packet: impl Into<Arc<Vec<u8>>>, warm: bool) -> LayoutJob {
+        self.job(Source::Packet(packet.into()), warm)
     }
 
     /// The job of `source` (see `layout_job`).
@@ -240,13 +243,14 @@ impl EffectEngine {
         }
     }
 
-    /// Chaser slot of the last target with a config per DMX slot.
+    /// Chaser slot of the last target with a config per DMX slot (reads the
+    /// layout's DMX column, `targets[i].dmx_index` as u32, not the targets).
     fn old_slots(&self) -> Vec<(u32, u32)> {
         let mut old = vec![(chasers::NONE, 0u32); self.dmx_buffer.len()];
-        for (i, t) in self.targets.iter().enumerate() {
+        for (i, &d) in self.layout.dmx.iter().enumerate() {
             let slot = self.chasers.slot(i);
             if slot.0 != chasers::NONE {
-                if let Some(o) = old.get_mut(t.dmx_index) {
+                if let Some(o) = old.get_mut(d as usize) {
                     *o = slot;
                 }
             }
@@ -291,7 +295,7 @@ impl EffectEngine {
             None => (std::mem::take(&mut self.views), EffectsCache::default(), std::mem::take(&mut self.sample_caches)),
         };
         par::drop_in_background((old, old_caches));
-        self.intensity_unique = unique_slots(self.intensity.iter().map(|e| e.0), self.render_buffer.len());
+        self.refresh_intensity();
         p.fixtures as i32
     }
 

@@ -14,7 +14,19 @@
 //
 // Configs assigned by one `ChannelEntry` share one arena range. Replaced
 // configs leave garbage behind; `compact` rebuilds both tables once they
-// are more than twice their live size.
+// are more than twice their live size. The check walks every target, so it
+// runs only after the arena grew by a quarter since the last one (a delta of
+// a few channels costs nothing; layout syncs always check).
+//
+// Memory order: `value` reads each target's range in target order. A packet
+// whose entries group equal configs from all over the rig (the app's
+// builder does) leaves the ranges scattered, so the per-target read became a
+// random access (1M channels: ~3× the sequential pass). When the check finds
+// many targets whose range is neither the previous target's nor right after
+// it, `compact` lays the arena out in target order: ranges used by fewer
+// than `HOT_USES` targets get one copy per run of consecutive targets, hot
+// ranges stay shared (they stay in cache anyway). Values are copied bit for
+// bit, so `value` is unchanged.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -27,6 +39,8 @@ pub const NONE: u32 = u32::MAX;
 
 /// Arena / table sizes below which `compact` never runs.
 const COMPACT_MIN: usize = 4096;
+/// Targets sharing a range from which it stays shared in a target-order layout.
+const HOT_USES: u32 = 64;
 
 // ── Hashing ──────────────────────────────────────
 
@@ -203,6 +217,8 @@ pub struct Chasers {
     target_values: Vec<u32>,
     /// Results of the last `evaluate`, by timing id.
     evals: Vec<Eval>,
+    /// Arena / timing table length after the last garbage check.
+    checked: (usize, usize),
 }
 
 impl Chasers {
@@ -226,7 +242,7 @@ impl Chasers {
     pub fn set_slots(&mut self, timing: Vec<u32>, values: Vec<u32>) {
         self.target_timing = timing;
         self.target_values = values;
-        self.maybe_compact();
+        self.check(true);
     }
 
     /// Id of `c`'s timing, added when new.
@@ -284,21 +300,40 @@ impl Chasers {
     }
 
     /// Drops garbage once the arena or the timing table is more than twice
-    /// its live size (live values are estimated per target, counting a
-    /// range shared by consecutive targets once).
+    /// its live size, after configs were added (see the module header: the
+    /// check runs once the tables grew by a quarter since the last one).
     pub fn maybe_compact(&mut self) {
+        self.check(false);
+    }
+
+    /// The garbage / memory-order check (`force`: whatever the growth).
+    /// Live values are estimated per target, counting a range shared by
+    /// consecutive targets once.
+    fn check(&mut self, force: bool) {
+        let grown = |now: usize, at: usize| now > COMPACT_MIN && now >= at + at / 4;
+        if !force && !grown(self.values.len(), self.checked.0) && !grown(self.timings.len(), self.checked.1) {
+            return;
+        }
         let mut live_timings = vec![false; self.timings.len()];
         let (mut live_values, mut timing_count) = (0usize, 0usize);
         let mut prev = (NONE, NONE);
+        // Targets whose range is neither the previous target's nor right after it.
+        let mut jumps = 0usize;
+        let mut next_off = NONE;
         for i in 0..self.target_timing.len() {
             let t = self.target_timing[i];
             if t == NONE {
                 continue;
             }
             let slot = (t, self.target_values[i]);
+            let len = self.timings[t as usize].values_len;
             if slot != prev {
-                live_values += self.timings[t as usize].values_len;
+                live_values += len;
+                if len > 0 && slot.1 != prev.1 && slot.1 != next_off {
+                    jumps += 1;
+                }
                 prev = slot;
+                next_off = slot.1.saturating_add(len as u32);
             }
             if !live_timings[t as usize] {
                 live_timings[t as usize] = true;
@@ -306,20 +341,67 @@ impl Chasers {
             }
         }
         let wasteful = |now: usize, live: usize| now > COMPACT_MIN && now > 2 * live;
-        if wasteful(self.values.len(), live_values) || wasteful(self.timings.len(), timing_count) {
-            self.compact();
+        let scattered = jumps > COMPACT_MIN && jumps > self.target_timing.len() / 16;
+        if wasteful(self.values.len(), live_values) || wasteful(self.timings.len(), timing_count) || scattered {
+            let uses = if scattered { self.cold_layout(live_values) } else { None };
+            self.compact(uses.as_deref());
         }
+        self.checked = (self.values.len(), self.timings.len());
+    }
+
+    /// Uses per arena offset when a target-order layout pays off: many
+    /// targets on cold ranges (fewer than `HOT_USES` users) and a layout
+    /// that stays within 4× the live values; `None` otherwise.
+    fn cold_layout(&self, live_values: usize) -> Option<Vec<u32>> {
+        let mut uses = vec![0u32; self.values.len() + 1];
+        for i in 0..self.target_timing.len() {
+            if self.target_timing[i] != NONE {
+                let u = &mut uses[self.target_values[i] as usize];
+                *u = u.saturating_add(1);
+            }
+        }
+        // Size of the target-order arena (`compact` with these uses).
+        let (mut size, mut cold_runs) = (0usize, 0usize);
+        let mut seen_hot = vec![false; self.values.len() + 1];
+        let mut prev = (NONE, NONE);
+        for i in 0..self.target_timing.len() {
+            let t = self.target_timing[i];
+            if t == NONE {
+                continue;
+            }
+            let (off, len) = (self.target_values[i], self.timings[t as usize].values_len);
+            if len == 0 || (t, off) == prev {
+                prev = (t, off);
+                continue;
+            }
+            prev = (t, off);
+            if uses[off as usize] >= HOT_USES {
+                if !seen_hot[off as usize] {
+                    seen_hot[off as usize] = true;
+                    size += len;
+                }
+            } else {
+                size += len;
+                cold_runs += 1;
+            }
+        }
+        (cold_runs > self.target_timing.len() / 16 && size <= 4 * live_values + COMPACT_MIN).then_some(uses)
     }
 
     /// Rebuilds the tables and arenas with the live entries only (slots
-    /// that shared a range keep sharing it).
-    fn compact(&mut self) {
+    /// that shared a range keep sharing it). With `uses` (per old offset,
+    /// `cold_layout`) the arena is laid out in target order: a range with
+    /// fewer than `HOT_USES` users gets a copy per run of consecutive
+    /// targets instead of being shared across the rig.
+    fn compact(&mut self, uses: Option<&[u32]>) {
         let mut timing_map = vec![NONE; self.timings.len()];
         // New offset by old offset (non-empty ranges never share a start).
         let mut value_map = vec![NONE; self.values.len() + 1];
         let mut timings: Vec<Timing> = Vec::new();
         let mut lengths = Vec::new();
         let mut values = Vec::new();
+        // (old offset, new offset) of the previous target (consecutive runs share).
+        let mut run = (NONE, NONE);
         for i in 0..self.target_timing.len() {
             let t = self.target_timing[i];
             if t == NONE {
@@ -342,6 +424,16 @@ impl Chasers {
                 self.target_values[i] = 0;
                 continue;
             }
+            if uses.is_some_and(|u| u[old] < HOT_USES) {
+                // Cold range: one copy per run of consecutive targets.
+                if run.0 != old as u32 {
+                    run = (old as u32, values.len() as u32);
+                    values.extend_from_slice(&self.values[old..old + len]);
+                }
+                self.target_values[i] = run.1;
+                continue;
+            }
+            run = (NONE, NONE);
             if value_map[old] == NONE {
                 value_map[old] = values.len() as u32;
                 values.extend_from_slice(&self.values[old..old + len]);
@@ -507,5 +599,45 @@ mod tests {
         }
         assert_eq!(c.timings.len(), live, "re-adding live timings creates no new entry");
         assert!(c.values.len() < 3 * n * 6, "arena was compacted");
+    }
+
+    /// Entries that group equal configs from all over the rig (as the app's
+    /// builder does) leave the ranges scattered; the check lays them out in
+    /// target order (cold ranges copied, hot ones shared) without changing
+    /// any value.
+    #[test]
+    fn scattered_ranges_are_laid_out_in_target_order() {
+        let n = 200_000;
+        let mut c = Chasers::default();
+        c.set_slots(vec![NONE; n], vec![0; n]);
+        // A hot config on every 10th target, 20k cold configs of 9 targets
+        // each, spread over the rig (target i uses config i % 20_000).
+        let hot = config(4);
+        let hot_slot = c.add(&hot);
+        let cold: Vec<ChaserConfig> = (0..20_000).map(|k| ChaserConfig { step_values: vec![k as f32, 1.0, 2.0, 3.0], ..config(4) }).collect();
+        let cold_slots: Vec<(u32, u32)> = cold.iter().map(|cf| c.add(cf)).collect();
+        let pick = |i: usize| if i % 10 == 0 { (&hot, hot_slot) } else { (&cold[i % 20_000], cold_slots[i % 20_000]) };
+        for i in 0..n {
+            c.assign(i, pick(i).1);
+        }
+        c.maybe_compact();
+        // Every cold target now reads right after the previous cold one.
+        let mut jumps = 0;
+        let mut next = NONE;
+        for i in (0..n).filter(|i| i % 10 != 0) {
+            if next != NONE && c.target_values[i] != next {
+                jumps += 1;
+            }
+            next = c.target_values[i] + 4;
+        }
+        assert!(jumps <= n / 10, "{jumps} jumps after the layout");
+        assert!(c.values.len() <= 4 * (n + 1) + COMPACT_MIN, "arena {} values", c.values.len());
+        for &(t, b) in &[(0.0, 0.0), (1600.0, 3.3), (9999.0, 17.9)] {
+            c.evaluate(t, b, 128.0, false);
+            for i in (0..n).step_by(7) {
+                let want = EffectEngine::chaser_value(pick(i).0, t, b, 128.0).clamp(0.0, 255.0);
+                assert_eq!(c.value(i).to_bits(), want.to_bits(), "target {i}");
+            }
+        }
     }
 }
