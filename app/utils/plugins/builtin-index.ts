@@ -20,7 +20,7 @@ export const BUILTIN_PLUGINS: readonly BuiltinPlugin[] = [
   {
     "alias": "@pixelmapper/color-adjust",
     "name": "Color Shift",
-    "hash": "sha256:2ae1580b1aba07a4f8ad6b2765917cb53aba2f8e128aa8ca06a4a9711fd6f669",
+    "hash": "sha256:1693978350ef58f6d618bbbebaf48b6bb84670551ba06cc37c344376db6b03c0",
     "signatures": [
       "rgb"
     ],
@@ -677,7 +677,7 @@ export const BUILTIN_PLUGINS: readonly BuiltinPlugin[] = [
   {
     "alias": "@pixelmapper/corner-wave",
     "name": "Corner Wave",
-    "hash": "sha256:128d3eb6fe7e0ff5261bc527ddef39e6b7214c3c6aa6aab9616dad96e321dfc2",
+    "hash": "sha256:d978729f996375b8eb4c7f9661a4b2a29d066c0e86045357aea3e3d8e7810f41",
     "signatures": [
       "rgb"
     ],
@@ -998,7 +998,7 @@ export const BUILTIN_PLUGINS: readonly BuiltinPlugin[] = [
   {
     "alias": "@pixelmapper/mirror-runner",
     "name": "Mirror Runner",
-    "hash": "sha256:2389d5fb170ffad70c541459c8541b1226f98de3fdf3383ed2f6d7f17a7ed96c",
+    "hash": "sha256:d6b7551b11a0913078f5d13029d5255c73a44b424803c30e071b759834cd7127",
     "signatures": [
       "scalar"
     ],
@@ -1132,7 +1132,7 @@ export const BUILTIN_PLUGINS: readonly BuiltinPlugin[] = [
   {
     "alias": "@pixelmapper/noise",
     "name": "Noise",
-    "hash": "sha256:2b905a76e7f8ea721e8c5e6a80782d6f589b66949aa3be717b18d802e034c74d",
+    "hash": "sha256:2a6933fd954344d785409cc54604b528a68950b94af778c3559d058966755b31",
     "signatures": [
       "scalar"
     ],
@@ -1480,7 +1480,7 @@ export const BUILTIN_PLUGINS: readonly BuiltinPlugin[] = [
   {
     "alias": "@pixelmapper/sequencer",
     "name": "Pattern",
-    "hash": "sha256:38ca1115fb3f3b95d5ee1d6e8fe62089262160a13a130c62fb0c3320dc6b3d9d",
+    "hash": "sha256:23e760d4c02ab0354c6d1813badc5b0fd543649cf432847e1b05ff978f975ccf",
     "signatures": [
       "scalar"
     ],
@@ -1862,7 +1862,7 @@ export const BUILTIN_PLUGINS: readonly BuiltinPlugin[] = [
   {
     "alias": "@pixelmapper/waveform",
     "name": "Wave",
-    "hash": "sha256:3a99c67aef4238830aa1ee5f2b0bf8157699a8e6ff015307ffe97110c257c100",
+    "hash": "sha256:30054765fd0f67650f6deee46a7712bb7a89602ef4353240a153b620061320b1",
     "signatures": [
       "scalar"
     ],

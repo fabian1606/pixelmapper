@@ -11,14 +11,28 @@ import { SDK_SOURCES } from './sdk-sources.generated';
 /** Exact compiler identity recorded in packages (`toolchain` field). */
 export const ASC_VERSION = '0.28.20';
 
-/** Flags (ADR §6.6 / plan P3.2). */
+/**
+ * AssemblyScript runtime of a build. `incremental` (the default) collects
+ * garbage automatically and keeps managed references on a shadow stack;
+ * `minimal` has the same allocator but never collects on its own and needs
+ * no shadow stack (about 20 % fewer instructions per sample). `buildPackage`
+ * uses `minimal` only for modules that cannot allocate after start-up
+ * (`alloc-scan.ts`), where both runtimes behave the same.
+ */
+export type AscRuntime = 'incremental' | 'minimal';
+
+/** Flags (ADR §6.6 / plan P3.2) without the runtime (`compileFlags`). */
 export const COMPILE_FLAGS: readonly string[] = [
   '-O3',
   '--importMemory',
   '--maximumMemory', '256',
-  '--runtime', 'incremental',
   '--noColors',
 ];
+
+/** Complete compiler flags for a runtime. */
+export function compileFlags(runtime: AscRuntime = 'incremental'): string[] {
+  return [...COMPILE_FLAGS.slice(0, 4), '--runtime', runtime, ...COMPILE_FLAGS.slice(4)];
+}
 
 /** One compiler diagnostic. */
 export interface Diagnostic {
@@ -36,6 +50,8 @@ export interface CompileResult {
 /** Input of `compile`: plugin source files by name (`modifier.ts` required). */
 export interface CompileInput {
   files: Record<string, string>;
+  /** AssemblyScript runtime (default `incremental`). */
+  runtime?: AscRuntime;
 }
 
 const ENTRY = '__pm_entry.ts';
@@ -96,7 +112,7 @@ function parseDiagnostics(text: string): Diagnostic[] {
 }
 
 /** Compiles `modifier.ts` (+ helper files) to a WebAssembly module. */
-export async function compile({ files }: CompileInput): Promise<CompileResult> {
+export async function compile({ files, runtime = 'incremental' }: CompileInput): Promise<CompileResult> {
   if (!files['modifier.ts']) {
     return { wasm: null, diagnostics: [{ severity: 'error', message: 'modifier.ts is missing' }] };
   }
@@ -104,7 +120,7 @@ export async function compile({ files }: CompileInput): Promise<CompileResult> {
   let wasm: Uint8Array | null = null;
   let stderr = '';
 
-  const result = await asc.main([ENTRY, 'modifier.ts', '--outFile', 'out.wasm', ...COMPILE_FLAGS], {
+  const result = await asc.main([ENTRY, 'modifier.ts', '--outFile', 'out.wasm', ...compileFlags(runtime)], {
     readFile: (name: string, baseDir: string) => lookup(fs, normalize(`${baseDir}/${name}`)) ?? lookup(fs, normalize(name)),
     writeFile: (name: string, contents: Uint8Array | string) => {
       if (name.endsWith('.wasm') && contents instanceof Uint8Array) wasm = contents;
