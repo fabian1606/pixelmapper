@@ -10,6 +10,15 @@ import { cloneModifiers } from '~/utils/engine/modifiers';
 export class SetModifiersCommand implements SerializableCommand {
   readonly commandType = 'SetModifiers';
 
+  /**
+   * No fixture's fields change (modifiers are project-level): the engine
+   * store's sync only re-checks the fixture list and rebuilds the modifiers
+   * packet, and no fixture's save fragment goes stale (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   constructor(
     private effectEngine: EffectEngine,
     private beforeModifiers: ModifierInstance[],

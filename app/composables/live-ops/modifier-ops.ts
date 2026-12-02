@@ -29,7 +29,8 @@ registerLiveOp<ModifierUpdatePayload>('modifier.update', {
     if (!modifier) return;
     Object.assign(modifier, changes ?? {});
     if (paramChanges) modifier.params = { ...modifier.params, ...paramChanges };
-    ctx.engineStore.triggerCanvasSync();
+    // Modifiers are project-level: no fixture changed (the flush rebuilds the modifiers packet).
+    ctx.engineStore.triggerCanvasSync([]);
   },
 });
 
@@ -47,7 +48,8 @@ registerLiveOp<{ modifiers: any[] }>('modifier.sync', {
     const active = ctx.engineStore.modifiers;
     active.splice(0, active.length, ...cloneModifiers(modifiers ?? []));
     ctx.engineStore.engine.modifiers = active;
-    ctx.engineStore.triggerCanvasSync();
+    // No fixture changed (see `modifier.update`).
+    ctx.engineStore.triggerCanvasSync([]);
   },
 });
 
