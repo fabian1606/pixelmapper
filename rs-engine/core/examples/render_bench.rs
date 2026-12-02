@@ -26,6 +26,16 @@
 //                   (`EffectEngine::stage_times`)
 //   --paced         start frames on a 16 ms grid (idle time between frames,
 //                   as the engine thread) instead of back to back
+//   --rt            calling thread with the Mach time-constraint policy of the
+//                   desktop engine thread (period 16 ms, computation 5 ms)
+//   --in-pool       each render runs on a render-pool worker (the calling
+//                   thread only waits), instead of on the calling thread
+//   --show dir      case `show`: replays the native show test's packets
+//                   (`src-tauri/src/engine/tests/native_show_e2e.rs`, generated
+//                   by `tests/native-show`) instead of the scale cases:
+//                   layout, channels, intensity map (+ `factors-0.bin` with
+//                   `--show-factors`), effects, modifiers with the built-in
+//                   plugins of `public/plugins`
 //
 // Modifier cases use a cheap native stand-in plugin (engine overhead only);
 // `plugin-*` cases run every built-in plugin through `WasmtimeRuntime` with
@@ -74,6 +84,8 @@ const PLUGIN_FIXTURES: [&str; 6] = ["waveform", "noise", "sequencer", "mirror-ru
 static PACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `--stages` (read by `measure`).
 static STAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `--in-pool`: render on a pool worker.
+static IN_POOL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Parsed command line.
 struct Args {
@@ -86,6 +98,10 @@ struct Args {
     time: Duration,
     /// Render pool size (`--threads`; 0 = rayon's default pool).
     threads: usize,
+    /// `--show dir`: the native show's packets.
+    show: Option<PathBuf>,
+    /// `--show-factors`: also dispatch the show's first fader factors.
+    show_factors: bool,
 }
 
 /// Parses `10k`, `65000`, `1M`.
@@ -102,7 +118,7 @@ fn parse_size(s: &str) -> usize {
 
 /// Reads the command line (see the header).
 fn parse_args() -> Args {
-    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false, serial: false, time: FRAME_BUDGET, threads: 0 };
+    let mut args = Args { sizes: vec![10_000, 65_000, 250_000, 1_000_000], frames: DEFAULT_FRAMES, case: None, markdown: false, serial: false, time: FRAME_BUDGET, threads: 0, show: None, show_factors: false };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -114,6 +130,10 @@ fn parse_args() -> Args {
             "--threads" => args.threads = it.next().expect("--threads n").parse::<usize>().expect("--threads n"),
             "--paced" => PACED.store(true, std::sync::atomic::Ordering::Relaxed),
             "--stages" => STAGES.store(true, std::sync::atomic::Ordering::Relaxed),
+            "--show" => args.show = Some(PathBuf::from(it.next().expect("--show dir"))),
+            "--show-factors" => args.show_factors = true,
+            "--in-pool" => IN_POOL.store(true, std::sync::atomic::Ordering::Relaxed),
+            "--rt" => time_constraint(),
             "--time" => args.time = Duration::from_secs_f64(it.next().expect("--time s").parse::<f64>().expect("--time s")),
             "-h" | "--help" => {
                 println!("render_bench [--sizes 10k,65k,250k,1M] [--frames n] [--case <substring>] [--markdown] [--serial] [--time s] [--threads n] [--paced] [--stages]");
@@ -258,7 +278,16 @@ fn measure(e: &mut EffectEngine, max_frames: usize, budget: Duration, events: &E
             next = next.max(now) + Duration::from_millis(TICK_MS as u64);
         }
         let t = Instant::now();
-        e.render(time, TICK_MS);
+        if IN_POOL.load(std::sync::atomic::Ordering::Relaxed) {
+            /// The engine is not `Send`; the calling thread waits until the job is done.
+            struct AssertSend<T>(T);
+            // SAFETY: only one thread touches the engine at a time (this one waits in `join`).
+            unsafe impl<T> Send for AssertSend<T> {}
+            let job = AssertSend(&mut *e);
+            rayon::join(move || { let job = job; job.0.render(time, TICK_MS) }, || ());
+        } else {
+            e.render(time, TICK_MS);
+        }
         time += TICK_MS;
         t.elapsed()
     };
@@ -285,12 +314,15 @@ fn measure(e: &mut EffectEngine, max_frames: usize, budget: Duration, events: &E
         }
     }
     if STAGES.load(std::sync::atomic::Ordering::Relaxed) {
-        // Median per stage (robust against frames hit by background load).
-        let m = stages.map(|mut v| {
+        // Median per stage (robust against frames hit by background load), and p99.
+        let sorted = stages.map(|mut v| {
             v.sort_by(|a, b| a.total_cmp(b));
-            v[v.len() / 2] / 1e3
+            v
         });
+        let m = sorted.each_ref().map(|v| v[v.len() / 2] / 1e3);
+        let p = sorted.each_ref().map(|v| v[((v.len() - 1) as f64 * 0.99).round() as usize] / 1e3);
         eprintln!("    stages (p50 ms): chasers {:.2}  effects {:.2}  plugins {:.2}  blend {:.2}  output {:.2}", m[0], m[1], m[2], m[3], m[4]);
+        eprintln!("    stages (p99 ms): chasers {:.2}  effects {:.2}  plugins {:.2}  blend {:.2}  output {:.2}", p[0], p[1], p[2], p[3], p[4]);
     }
     ms.sort_by(|a, b| a.total_cmp(b));
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
@@ -476,6 +508,41 @@ fn run_size(n: usize, args: &Args, plugins: &[PluginCase], res: &mut Results) {
     }
 }
 
+// ── Native show replay ───────────────────────────
+
+/// `--show dir`: the packets of the native show test, dispatched in the
+/// host's order, then measured like every case (size column 0).
+fn run_show(dir: &Path, args: &Args, res: &mut Results) {
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{}: {e}", dir.join(name).display()));
+    let hashes: Vec<String> = serde_json::from_slice(&read("plugins.json")).expect("plugins.json");
+    let table: Vec<String> = serde_json::from_slice(&read("modifiers.json")).expect("modifiers.json");
+    let public = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/plugins");
+    let runtime = WasmtimeRuntime::new().expect("wasmtime runtime");
+    let events: Events = Arc::default();
+    let sink = events.clone();
+    runtime.set_event_sink(move |ev| sink.lock().unwrap().push(ev));
+    for h in &hashes {
+        let wasm = std::fs::read(public.join(format!("{}.wasm", h.trim_start_matches("sha256:")))).expect("built-in plugin wasm (bun run build:plugins)");
+        runtime.load(h, &wasm).expect("plugin load");
+    }
+    let mut e = EffectEngine::with_runtime(Box::new(runtime.clone()));
+    e.set_parallel(!args.serial);
+    let t = Instant::now();
+    for (ty, name) in [(0x14u8, "layout.bin"), (0x15, "channels.bin"), (0x18, "intensity.bin"), (0x17, "effects.bin")] {
+        assert!(e.dispatch_bin(ty, &read(name)) >= 0, "{name} rejected");
+    }
+    if args.show_factors {
+        assert!(e.dispatch_bin(0x1D, &read("factors-0.bin")) >= 0, "factors rejected");
+    }
+    runtime.set_table(&table);
+    assert!(e.dispatch_bin(0x16, &read("modifiers.bin")) >= 0, "modifiers rejected");
+    res.put("show syncs", 0, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
+    let t = Instant::now();
+    e.render(1000.0 - TICK_MS, TICK_MS);
+    res.put("show first frame", 0, Outcome::Once(t.elapsed().as_secs_f64() * 1e3));
+    res.put("show", 0, measure(&mut e, args.frames, args.time, &events));
+}
+
 // ── Edits on the realistic stack ─────────────────
 
 /// Timed outcome of a list of durations in ms (nearest-rank percentiles).
@@ -656,6 +723,32 @@ fn configure_pool(threads: usize) {
     eprintln!("render pool: {threads} threads (user-interactive QoS)");
 }
 
+/// `--rt`: the Mach time-constraint policy of the desktop engine thread on
+/// the calling thread (period 16 ms, computation 5 ms; macOS only).
+fn time_constraint() {
+    #[cfg(target_os = "macos")]
+    {
+        #[repr(C)]
+        struct Policy { period: u32, computation: u32, constraint: u32, preemptible: u32 }
+        #[repr(C)]
+        #[derive(Default)]
+        struct Timebase { numer: u32, denom: u32 }
+        unsafe extern "C" {
+            fn mach_thread_self() -> u32;
+            fn mach_timebase_info(info: *mut Timebase) -> i32;
+            fn thread_policy_set(thread: u32, flavor: u32, policy_info: *const u32, count: u32) -> i32;
+        }
+        let mut tb = Timebase::default();
+        // SAFETY: valid out pointer.
+        unsafe { mach_timebase_info(&mut tb) };
+        let abs = |ns: u64| (u128::from(ns) * u128::from(tb.denom) / u128::from(tb.numer.max(1))) as u32;
+        let p = Policy { period: abs(16_000_000), computation: abs(5_000_000), constraint: abs(16_000_000), preemptible: 1 };
+        // SAFETY: documented layout and count (4) of THREAD_TIME_CONSTRAINT_POLICY (2).
+        let rc = unsafe { thread_policy_set(mach_thread_self(), 2, &p as *const Policy as *const u32, 4) };
+        eprintln!("time-constraint policy: {}", if rc == 0 { "on" } else { "failed" });
+    }
+}
+
 /// User-interactive QoS for the current thread (macOS; no-op elsewhere).
 fn qos_user_interactive() {
     #[cfg(target_os = "macos")]
@@ -685,6 +778,11 @@ fn main() {
     }
     let mut res = Results { order: Vec::new(), cells: BTreeMap::new() };
     let started = Instant::now();
+    if let Some(dir) = &args.show {
+        run_show(dir, &args, &mut res);
+        print_table(&res, &[0], args.markdown);
+        return;
+    }
     for &n in &args.sizes {
         run_size(n, &args, &plugins, &mut res);
     }

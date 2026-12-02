@@ -16,6 +16,7 @@
 //! After a panic the runner rebuilds the engine from it ([`EngineCore::rebuild`]).
 
 use std::any::Any;
+use std::sync::Arc;
 
 use rs_engine_core::engine::{par, EffectEngine, PreparedLayout};
 use rs_engine_core::runtime_wasmtime::WasmtimeRuntime;
@@ -85,9 +86,10 @@ pub struct EngineCore {
     signature_requests: Vec<u32>,
     signature_generation: u32,
     /// Replay: full packets by type in first-dispatch order (like a JS `Map`).
-    packets: Vec<(u8, Vec<u8>)>,
+    /// Shared with a running layout job (no copy of a 30 MB packet).
+    packets: Vec<(u8, Arc<Vec<u8>>)>,
     /// Replay: delta packets since the last full packet of their base, in arrival order.
-    deltas: Vec<(u8, Vec<u8>)>,
+    deltas: Vec<(u8, Arc<Vec<u8>>)>,
     /// Replay: latest modifiers packet and its plugin table.
     modifiers: Option<(Vec<u8>, Vec<String>)>,
     /// Signature values of the last frame (buffer reused between frames).
@@ -123,10 +125,13 @@ impl EngineCore {
     pub fn apply(&mut self, cmd: EngineCommand, now_ms: f64, events: &mut Vec<EngineEvent>) {
         match cmd {
             EngineCommand::Dispatch { packet_type, data } => {
-                self.remember(packet_type, &data);
+                // Cached first (a packet that panics the engine is replayed
+                // by the rebuild too), then dispatched from the cache: no copy.
+                let empty = data.is_empty();
+                let data = self.remember(packet_type, Arc::new(data));
                 if self.engine.dispatch_bin(packet_type, &data) < 0 {
                     // Same wording as the worker: an empty payload is a sender bug.
-                    let message = if data.is_empty() {
+                    let message = if empty {
                         format!("Engine received an empty packet 0x{packet_type:x} (packet was never built).")
                     } else {
                         format!("Engine rejected packet 0x{packet_type:x} (format mismatch?).")
@@ -171,8 +176,7 @@ impl EngineCore {
                 self.signature_generation = generation;
             }
             EngineCommand::Reset => {
-                self.packets.clear();
-                self.deltas.clear();
+                par::drop_in_background((std::mem::take(&mut self.packets), std::mem::take(&mut self.deltas)));
                 self.modifiers = None;
                 self.fresh_engine(now_ms);
             }
@@ -192,7 +196,7 @@ impl EngineCore {
     pub fn stage(&mut self, cmd: EngineCommand) -> Result<BackgroundJob, EngineCommand> {
         match cmd {
             EngineCommand::Dispatch { packet_type: LAYOUT_PACKET_TYPE, data } if data.len() >= LAYOUT_JOB_MIN_BYTES => {
-                self.remember(LAYOUT_PACKET_TYPE, &data);
+                let data = self.remember(LAYOUT_PACKET_TYPE, Arc::new(data));
                 let job = self.engine.layout_job(data, true);
                 Ok(Box::new(move || Box::new(par::background(|| job.build())) as Box<dyn Any + Send>))
             }
@@ -277,25 +281,28 @@ impl EngineCore {
         self.last_ms = now_ms;
     }
 
-    /// Caches a packet for `rebuild`: a delta is appended to the log; a full
-    /// packet replaces the same type in place and drops the logged deltas
-    /// it supersedes.
-    fn remember(&mut self, packet_type: u8, data: &[u8]) {
+    /// Caches a packet for `rebuild` and returns it: a delta is appended to
+    /// the log; a full packet replaces the same type in place and drops the
+    /// logged deltas it supersedes. The replaced packet (tens of MB at 1M
+    /// channels) is freed on a pool thread, not on the engine thread.
+    fn remember(&mut self, packet_type: u8, data: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
         if delta_base(packet_type).is_some() {
-            self.deltas.push((packet_type, data.to_vec()));
-            return;
+            self.deltas.push((packet_type, Arc::clone(&data)));
+            return data;
         }
         match self.packets.iter_mut().find(|(t, _)| *t == packet_type) {
-            Some((_, d)) => *d = data.to_vec(),
-            None => self.packets.push((packet_type, data.to_vec())),
+            Some((_, d)) => par::drop_in_background(std::mem::replace(d, Arc::clone(&data))),
+            None => self.packets.push((packet_type, Arc::clone(&data))),
         }
-        self.deltas.retain(|(t, _)| delta_base(*t) != Some(packet_type));
+        let dropped: Vec<(u8, Arc<Vec<u8>>)> = self.deltas.extract_if(.., |(t, _)| delta_base(*t) == Some(packet_type)).collect();
+        par::drop_later(dropped);
+        data
     }
 
     /// Cached packets in replay order: (type, payload) (tests).
     #[cfg(test)]
     pub fn replay_packets(&self) -> Vec<(u8, Vec<u8>)> {
-        self.packets.iter().chain(&self.deltas).cloned().collect()
+        self.packets.iter().chain(&self.deltas).map(|(t, d)| (*t, d.to_vec())).collect()
     }
 }
 
