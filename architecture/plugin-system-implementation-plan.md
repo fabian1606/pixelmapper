@@ -78,7 +78,7 @@ Goal: one modifier pipeline; built-ins in AS; TS/Rust effect duplicates gone. **
 ### 3A — SDK and toolchain
 - [x] **P3.1 `@pixelmapper/plugin-sdk`.** AssemblyScript package: `assembly/index.ts` (`Modifier`, `Frame`, `Sample`, `Out`, `Params`, `register`, ABI exports per ADR §6.6), `assembly/math.ts` (`TAU`, `hash01`, `noise1/2/3` — port Perlin/value noise from `rs-engine/core/src/effects.rs` / `app/utils/engine/effects/noise-math.ts`), `assembly/curves.ts` (LUT sampling), `assembly/color.ts` (HSV↔RGB, port from `engine.rs` `rgb_to_hsl`/`hsl_to_rgb`).
 - [x] **P3.2 `@pixelmapper/plugin-toolchain`.** Isomorphic (Bun + browser), pinned exact `assemblyscript` version:
-  - `compile({ files }) → { wasm, diagnostics }` (flags: `-O3 --importMemory --maximumMemory 256 --runtime incremental`, SDK resolved from an in-memory file map),
+  - `compile({ files }) → { wasm, diagnostics }` (flags: `-O3 --importMemory --maximumMemory 256 --runtime incremental`, SDK resolved from an in-memory file map; since toolchain 1.1.0 `--runtime minimal` for plugins whose `pm_render` / `pm_prepare` cannot allocate, see engine.md → *AssemblyScript runtime*),
   - `instrument(wasm)` — inject `pm.budget()` calls (Binaryen transform or AS transform at compile time; pick the simpler working option and document it),
   - `validateManifest(json)`, `encodeParams(manifest, values) → Float32Array`,
   - `validate(pkg) → { ok, errors, warnings, metrics }` (harness ADR §6.7),

@@ -110,14 +110,25 @@ pub fn configure_engine_pools() {
             return;
         }
         let threads = render_threads();
-        let setup = std::sync::Arc::new(|role: PoolRole| {
+        // `PM_ENGINE_POOL_RT=<ms>` (opt-in, measurements): render workers with
+        // the time-constraint policy too (period 16 ms, `<ms>` computation).
+        // It holds a 1M show at 16.0 ms p99, but starves the Tokio thread that
+        // hands frame sets to the Art-Net bridge (performance-baseline.md →
+        // *Running engine at 1M*), so it is not the default.
+        let rt_ms = std::env::var("PM_ENGINE_POOL_RT").ok().and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0);
+        let setup = std::sync::Arc::new(move |role: PoolRole| {
             #[cfg(target_os = "macos")]
             match role {
-                PoolRole::Render => mac::set_qos_user_interactive(),
+                PoolRole::Render => {
+                    mac::set_qos_user_interactive();
+                    if let Some(ms) = rt_ms {
+                        mac::set_time_constraint(super::timer::FRAME_PERIOD, std::time::Duration::from_millis(ms));
+                    }
+                }
                 PoolRole::Background => mac::set_qos_utility(),
             }
             #[cfg(not(target_os = "macos"))]
-            let _ = role;
+            let _ = (role, rt_ms);
         });
         // A pool built before (tests in one process) stays as it is.
         if let Err(e) = configure(PoolConfig { render_threads: threads, background_threads: 2, setup: Some(setup) }) {
