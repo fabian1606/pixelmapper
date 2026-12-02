@@ -10,7 +10,7 @@
  * Files (unframed payloads, i.e. `ENGINE_FRAME_HEADER` stripped, as the hosts dispatch them):
  * - `layout.bin` 0x14, `channels.bin` 0x15 (scale scenario `own-playing`: every
  *   channel its own playing chaser), `effects.bin` 0x17 (one colour effect over
- *   every strip with a travel segment), `intensity.bin` 0x18 (one group per 8 strips);
+ *   every strip with a travel segment and a noise texture), `intensity.bin` 0x18 (one group per 8 strips);
  * - `modifiers.bin` 0x16 + `modifiers.json` (plugin table): waveform (scalar,
  *   RGB of every pixel) + color-adjust (rgb, every pixel);
  * - `plugins.json`: hashes of all built-in plugins (wasm in `public/plugins/`);
@@ -25,7 +25,7 @@ import {
   buildChannelsBin, buildEffectsBin, buildLayoutBin, buildLayoutDeltaBin, buildModifiersBin,
   ENGINE_FRAME_HEADER, TYPE_CHAN_DELTA,
 } from '../../app/utils/connectors/binary-encoder';
-import { createEffect, createMotionSegment } from '../../app/utils/effects/defaults';
+import { createEffect, createMotionSegment, createTexture } from '../../app/utils/effects/defaults';
 import { buildIntensityMap, encodeIntensityFactors } from '../../app/utils/engine/intensity';
 import { createModifier } from '../../app/utils/engine/modifiers';
 import { buildScaleFixtures } from '../../app/utils/engine/scale-scenario';
@@ -54,6 +54,8 @@ write('layout.bin', body(buildLayoutBin(fixtures)));
 write('channels.bin', body(buildChannelsBin(fixtures)));
 const effect = createEffect('color', 'motion', fixtures.map(f => f.id), 'show-effect');
 effect.motion.items.push(createMotionSegment('travel'));
+// A noise texture on the same effect (motion + texture, as a show in the app).
+effect.texture.items.push(createTexture('noise'));
 write('effects.bin', body(buildEffectsBin([effect], fixtures)));
 const groups = Array.from({ length: Math.ceil(fixtures.length / 8) }, (_, g) => ({ key: `g${g}`, fixtureIds: fixtures.slice(g * 8, g * 8 + 8).map(f => f.id) }));
 const map = buildIntensityMap(fixtures, groups);

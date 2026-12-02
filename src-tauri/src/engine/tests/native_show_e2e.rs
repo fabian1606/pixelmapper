@@ -15,15 +15,17 @@
 //!   0x1C (4/s), fader factors 0x1D (20/s), a full layout 0x14 every 15 s.
 //!
 //! Reports, per 15 s window and overall: engine frame interval p50/p99/max
-//! and overruns (`EngineHandle::timing`, last 1,024 intervals), ArtDmx rate
-//! per universe and losses, preview rate. Reports only; fails on engine /
+//! and overruns (`EngineHandle::timing`, last 1,024 intervals), the tick's
+//! stage timings and process CPU (`EngineHandle::stages`, `stages.rs`),
+//! ArtDmx rate per universe and losses, preview rate. Reports only; fails on engine /
 //! sink errors or a silent universe.
 //!
 //! Run (release; generate the packets first, ~100 MB, not committed):
 //! `PM_SHOW_OUT=<dir> bunx vitest run --config tests/native-show/vitest.config.ts`
 //! `PM_SHOW_DIR=<dir> cargo test --manifest-path src-tauri/Cargo.toml --release -- --ignored native_show --nocapture`
 //! Env: `PM_SHOW_SECS` (measurement, default 60); `PM_SHOW_SKIP` = comma list of
-//! `effects`, `modifiers`, `edits` to leave a part out (cost attribution).
+//! `effects`, `modifiers`, `edits`, `sinks` (no Art-Net sink), `previews` (no
+//! UI subscription) to leave a part out (cost attribution).
 
 use std::collections::HashMap;
 use std::fs;
@@ -202,9 +204,14 @@ fn native_show_one_million_channels() {
     let link = Arc::new(BridgeLink::with_bridge(rt.handle().clone(), bridge.clone()));
     let engine = EngineHandle::spawn(RunnerConfig { artnet: Some(link), ..RunnerConfig::default() }).expect("engine");
     let ui = Arc::new(ShowUi::default());
-    engine.send(EngineCommand::Subscribe(ui.clone())).unwrap();
+    if !skips("previews") {
+        engine.send(EngineCommand::Subscribe(ui.clone())).unwrap();
+    }
     engine.send(EngineCommand::SetBpm(120.0)).unwrap();
-    engine.send(EngineCommand::SetEpoch(0.0)).unwrap();
+    // Epoch = now, as the app's page load sends it. An epoch of 0 put the
+    // engine clock ~1.8e12 ms past it: f32 then has no fractional beats, so
+    // every chaser, motion segment and texture froze (all-zero output).
+    engine.send(EngineCommand::SetEpoch(crate::engine::clock::system_now_ms())).unwrap();
     let t_load = Instant::now();
     for hash in &builtins {
         engine.load_plugin(hash.clone(), plugin_wasm(hash)).unwrap();
@@ -222,7 +229,9 @@ fn native_show_one_million_channels() {
     assert_eq!(MODIFIERS_PACKET_TYPE, 0x16);
     let routes: Vec<Value> = (1..=universes).map(|u| json!({"universe": u, "target": {"ip": "127.0.0.1", "portAddress": u}})).collect();
     let spec = json!({"kind": "artnet", "bridge": {"transport": "in-process"}, "sync": true, "routes": routes});
-    engine.send(EngineCommand::SetSinks(vec![SinkAssignment { connector_id: "show".into(), spec }])).unwrap();
+    if !skips("sinks") {
+        engine.send(EngineCommand::SetSinks(vec![SinkAssignment { connector_id: "show".into(), spec }])).unwrap();
+    }
 
     // UI stand-in: pull the newest preview at 60 Hz, ack it, keep the last DMX.
     let preview_stop = Arc::new(AtomicBool::new(false));
@@ -253,6 +262,7 @@ fn native_show_one_million_channels() {
         c.lost.iter_mut().for_each(|v| *v = 0);
     };
     reset(&counters);
+    engine.reset_stages();
     let overruns_start = engine.timing().overruns;
     let previews_start = (ui.previews.load(Ordering::Relaxed), pulled.load(Ordering::Relaxed));
     let start = Instant::now();
@@ -269,6 +279,7 @@ fn native_show_one_million_channels() {
                 next_window += WINDOW;
                 let t = engine.timing();
                 eprintln!("[native-show] t={:>3.0}s window: interval p50 {:.2} p99 {:.2} max {:.2} ms, overruns total {}", start.elapsed().as_secs_f64(), t.p50_ms, t.p99_ms, t.max_ms, t.overruns);
+                eprintln!("[native-show]   stages {}", engine.stages());
                 windows.push(t);
             }
             continue;
@@ -301,11 +312,13 @@ fn native_show_one_million_channels() {
                 "[native-show] t={:>3.0}s window: interval p50 {:.2} p99 {:.2} max {:.2} ms, overruns total {}, previews pulled {:.1}/s",
                 start.elapsed().as_secs_f64(), t.p50_ms, t.p99_ms, t.max_ms, t.overruns, rate
             );
+            eprintln!("[native-show]   stages {}", engine.stages());
             windows.push(t);
         }
     }
     let wall = start.elapsed().as_secs_f64();
     let timing = engine.timing();
+    let stages = engine.stages();
     let (pv, pp) = (ui.previews.load(Ordering::Relaxed) - previews_start.0, pulled.load(Ordering::Relaxed) - previews_start.1);
     let dmx = last_dmx.lock().unwrap().clone();
     stop.store(true, Ordering::Relaxed);
@@ -341,12 +354,22 @@ fn native_show_one_million_channels() {
         100.0 * lost as f64 / (received + lost).max(1) as f64
     );
     eprintln!("[native-show] previews sent {:.1}/s, pulled+acked {:.1}/s; last preview {} B DMX, {lit} non-zero; plugin errors {plugin_errors}", pv as f64 / wall, pp as f64 / wall, dmx.len());
+    eprintln!("[native-show] stages over the run's last {} ticks: {stages}", stages.ticks);
     eprintln!("[native-show] last sink.stats {}", stats.map(|s| s.to_string()).unwrap_or_default());
     let (race, errors): (Vec<String>, Vec<String>) = errors.into_iter().partition(|e| e.contains("malformed JSON"));
     if !race.is_empty() {
         eprintln!("[native-show] WARNING: empty first dmxRoutes (known sink start-up race): {}", race.len());
     }
     assert!(errors.is_empty(), "errors: {errors:?}");
-    assert_eq!(silent, 0, "universes without any ArtDmx in the run");
-    assert!(dmx.len() >= universes * UNIVERSE - UNIVERSE, "preview DMX too short: {}", dmx.len());
+    if !skips("sinks") {
+        assert_eq!(silent, 0, "universes without any ArtDmx in the run");
+        // A show that renders all zeros measures nothing (see the epoch above).
+        assert!(non_zero_universes > 0, "the show rendered all-zero output");
+    }
+    if !skips("previews") {
+        assert!(lit > 0, "the show rendered all-zero output");
+    }
+    if !skips("previews") {
+        assert!(dmx.len() >= universes * UNIVERSE - UNIVERSE, "preview DMX too short: {}", dmx.len());
+    }
 }

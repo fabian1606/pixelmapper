@@ -35,6 +35,7 @@ use super::core::{BackgroundJob, EngineCore, Frame};
 use super::events::{EngineEvent, FailureKind};
 use super::preview::{encode_preview, PreviewGate};
 use super::sinks::{ArtNetLink, Emit, SerialResolver, SinkEnv, SinkSet};
+use super::stages::{us_since, StageReport, TickSample, TickStages, CMD_JOB_INSTALL, CMD_MODIFIERS, CMD_OTHER};
 use super::timer::{FrameTimer, TimingReport, TimingStats, COMPUTATION_BUDGET, FRAME_PERIOD, SPIN_MARGIN};
 use super::ui::UiOutbox;
 
@@ -62,6 +63,10 @@ pub trait Renderer {
     fn finish(&mut self, result: Box<dyn Any + Send>, now_ms: f64, events: &mut Vec<EngineEvent>) {
         let _ = (result, now_ms, events);
     }
+    /// The engine's own stage split of the last tick (stage timings).
+    fn stage_times(&self) -> Option<rs_engine_core::engine::StageTimes> {
+        None
+    }
 }
 
 impl Renderer for EngineCore {
@@ -79,6 +84,9 @@ impl Renderer for EngineCore {
     }
     fn finish(&mut self, result: Box<dyn Any + Send>, _now_ms: f64, events: &mut Vec<EngineEvent>) {
         EngineCore::finish(self, result, events)
+    }
+    fn stage_times(&self) -> Option<rs_engine_core::engine::StageTimes> {
+        Some(EngineCore::stage_times(self))
     }
 }
 
@@ -114,6 +122,8 @@ pub struct EngineHandle {
     tx: Sender<EngineCommand>,
     thread: Option<JoinHandle<()>>,
     timing: Arc<Mutex<(TimingStats, u64)>>,
+    /// Stage timings of the last ticks (`stages.rs`).
+    stages: Arc<Mutex<TickStages>>,
     outbox: UiOutbox,
     /// The plugin runtime shared with the engine (None for test renderers).
     runtime: Option<WasmtimeRuntime>,
@@ -163,15 +173,17 @@ impl EngineHandle {
         let (tx, rx) = mpsc::channel();
         let timing = Arc::new(Mutex::new((TimingStats::default(), 0u64)));
         let t = Arc::clone(&timing);
+        let stages = Arc::new(Mutex::new(TickStages::default()));
+        let st = Arc::clone(&stages);
         let ui = outbox.clone();
         let thread = std::thread::Builder::new()
             .name("pm-engine".into())
             .spawn(move || {
                 raise_thread_priority(config.frame_period, COMPUTATION_BUDGET);
-                EngineThread::new(make(), config, ui, t).run(rx);
+                EngineThread::new(make(), config, ui, t, st).run(rx);
             })
             .map_err(|e| format!("cannot start the engine thread: {e}"))?;
-        Ok(Self { tx, thread: Some(thread), timing, outbox, runtime: None })
+        Ok(Self { tx, thread: Some(thread), timing, stages, outbox, runtime: None })
     }
 
     /// Queues a command (never blocks).
@@ -190,6 +202,18 @@ impl EngineHandle {
     pub fn timing(&self) -> TimingReport {
         let t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
         t.0.report(t.1)
+    }
+
+    /// Stage timings over the last ticks (`stages.rs`; read by measurements).
+    #[allow(dead_code)]
+    pub fn stages(&self) -> StageReport {
+        self.stages.lock().unwrap_or_else(|e| e.into_inner()).report(Instant::now())
+    }
+
+    /// Starts a new stage window (measurements: after warm-up).
+    #[allow(dead_code)]
+    pub fn reset_stages(&self) {
+        self.stages.lock().unwrap_or_else(|e| e.into_inner()).reset(Instant::now());
     }
 
     /// Stops the thread (sinks closed, activity ended) and the UI delivery.
@@ -225,6 +249,9 @@ struct EngineThread<R: Renderer> {
     gate: PreviewGate,
     activity: OutputActivity,
     timing: Arc<Mutex<(TimingStats, u64)>>,
+    stages: Arc<Mutex<TickStages>>,
+    /// Stage times of the tick in progress.
+    sample: TickSample,
     subscribed: bool,
     /// Rendering paused after repeated panics, until the next engine command.
     halted: bool,
@@ -247,7 +274,7 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 }
 
 impl<R: Renderer> EngineThread<R> {
-    fn new(renderer: R, config: RunnerConfig, outbox: UiOutbox, timing: Arc<Mutex<(TimingStats, u64)>>) -> Self {
+    fn new(renderer: R, config: RunnerConfig, outbox: UiOutbox, timing: Arc<Mutex<(TimingStats, u64)>>, stages: Arc<Mutex<TickStages>>) -> Self {
         let ui = outbox.clone();
         let emit: Emit = Arc::new(move |e: EngineEvent| {
             ui.event(&e);
@@ -262,6 +289,8 @@ impl<R: Renderer> EngineThread<R> {
             gate,
             activity: OutputActivity::default(),
             timing,
+            stages,
+            sample: TickSample::default(),
             subscribed: false,
             halted: false,
             consecutive_panics: 0,
@@ -277,7 +306,10 @@ impl<R: Renderer> EngineThread<R> {
     fn run(mut self, rx: Receiver<EngineCommand>) {
         let mut timer = FrameTimer::new(self.config.frame_period, self.config.spin, Instant::now() + self.config.frame_period);
         loop {
+            let deadline = timer.deadline();
             let woke = timer.wait();
+            self.sample = TickSample::default();
+            self.sample.0[0] = woke.saturating_duration_since(deadline).as_secs_f64() as f32 * 1e6;
             if let Ok(mut t) = self.timing.lock() {
                 t.0.record(woke);
                 t.1 = timer.overruns();
@@ -286,10 +318,16 @@ impl<R: Renderer> EngineThread<R> {
             if !self.drain(&rx, woke + DRAIN_BUDGET) {
                 break;
             }
+            self.sample.0[1] = us_since(woke);
             self.frame();
-            self.sinks.poll_stats(Instant::now(), &mut self.events);
+            let tail = Instant::now();
+            self.sinks.poll_stats(tail, &mut self.events);
             self.activity.set_active(self.sinks.is_active());
             self.flush_events();
+            self.sample.0[10] = us_since(tail);
+            if let Ok(mut s) = self.stages.lock() {
+                s.record(self.sample, Instant::now());
+            }
         }
         // Dropping the sinks closes their sessions; the activity ends with them.
         self.sinks = SinkSet::new(SinkEnv { artnet: None, serial: None, emit: Arc::new(|_| {}) });
@@ -367,6 +405,12 @@ impl<R: Renderer> EngineThread<R> {
 
     /// Applies an engine command, or starts it as a background job.
     fn apply_engine(&mut self, cmd: EngineCommand, now_ms: f64) {
+        let kind = match &cmd {
+            EngineCommand::Dispatch { packet_type, .. } => usize::from(*packet_type),
+            EngineCommand::SyncModifiers { .. } => CMD_MODIFIERS,
+            _ => CMD_OTHER,
+        };
+        let started = Instant::now();
         let Self { renderer, events, .. } = self;
         let applied = catch_unwind(AssertUnwindSafe(|| match renderer.stage(cmd) {
             Ok(job) => Some(job),
@@ -390,6 +434,14 @@ impl<R: Renderer> EngineThread<R> {
             Ok(None) => {}
             Err(p) => self.on_panic(FailureKind::Dispatch, &panic_message(p.as_ref()), now_ms),
         }
+        self.record_command(kind, started);
+    }
+
+    /// Adds one command's engine-thread time to the stage timings.
+    fn record_command(&self, kind: usize, started: Instant) {
+        if let Ok(mut s) = self.stages.lock() {
+            s.command(kind, us_since(started));
+        }
     }
 
     /// Installs a finished background job, then applies the commands that
@@ -403,6 +455,7 @@ impl<R: Renderer> EngineThread<R> {
         };
         self.job = None;
         let now_ms = self.config.clock.now_ms();
+        let started = Instant::now();
         match result {
             Ok(value) => {
                 let Self { renderer, events, .. } = self;
@@ -413,6 +466,7 @@ impl<R: Renderer> EngineThread<R> {
             // The replay cache already holds the packet: the rebuild applies it.
             Err(p) => self.on_panic(FailureKind::Dispatch, &panic_message(p.as_ref()), now_ms),
         }
+        self.record_command(CMD_JOB_INSTALL, started);
         while self.job.is_none() {
             let Some(cmd) = self.waiting.pop_front() else { break };
             self.apply_engine(cmd, now_ms);
@@ -425,17 +479,26 @@ impl<R: Renderer> EngineThread<R> {
             return;
         }
         let now_ms = self.config.clock.now_ms();
-        let Self { renderer, sinks, gate, outbox, subscribed, .. } = self;
+        let Self { renderer, sinks, gate, outbox, subscribed, sample, .. } = self;
         let rendered = catch_unwind(AssertUnwindSafe(|| {
+            let t = Instant::now();
             let frame = renderer.tick(now_ms);
+            sample.0[2] = us_since(t);
             // Sinks and the preview read the engine's buffer in place.
+            let t = Instant::now();
             sinks.submit(frame.dmx);
+            sample.0[8] = us_since(t);
+            let t = Instant::now();
             if *subscribed {
                 if let Some(seq) = gate.admit(Instant::now()) {
                     outbox.preview(encode_preview(seq, &frame));
                 }
             }
+            sample.0[9] = us_since(t);
         }));
+        if let Some(st) = self.renderer.stage_times() {
+            self.sample.set_engine(&st);
+        }
         match rendered {
             Ok(()) => self.consecutive_panics = 0,
             Err(p) => self.on_panic(FailureKind::Render, &panic_message(p.as_ref()), now_ms),

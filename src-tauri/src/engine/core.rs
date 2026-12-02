@@ -248,6 +248,11 @@ impl EngineCore {
         }
     }
 
+    /// The engine's stage split of the last rendered frame.
+    pub fn stage_times(&self) -> rs_engine_core::engine::StageTimes {
+        self.engine.stage_times
+    }
+
     /// Replaces a broken engine (after a panic) with a fresh one and replays
     /// the cached state, like the main thread after a worker respawn: tempo,
     /// speed, full packets in first-dispatch order, the deltas in arrival

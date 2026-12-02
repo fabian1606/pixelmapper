@@ -9,6 +9,7 @@
 //! - `core`: the engine state machine (worker message handling + `renderFrame`)
 //! - `runner`: the engine thread (commands, frame loop, panic recovery)
 //! - `timer`, `activity`: deadlines, jitter statistics, App Nap opt-out
+//! - `stages`: per-tick stage timings (`PM_ENGINE_STAGES=1`, tests)
 //! - `preview`, `ui`: preview encoding / flow control, delivery to the webview
 //! - `sinks`: output sinks (Art-Net on the in-process bridge)
 //! - `command`, `ipc`: Tauri commands and the decoding of their arguments
@@ -25,6 +26,7 @@ pub mod ipc;
 pub mod preview;
 pub mod runner;
 pub mod sinks;
+pub mod stages;
 pub mod timer;
 pub mod ui;
 
