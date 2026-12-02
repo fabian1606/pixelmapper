@@ -68,8 +68,12 @@ interface UseSwapHandlesOptions {
   getFace?: () => ViewFace;
   /** False while another tool or interaction owns the pointer — handles hide. */
   isAvailable: () => boolean;
-  /** Redraws after fixtures were moved directly (drag follow, partner move, revert). */
-  onLayoutChange: () => void;
+  /**
+   * Redraws after fixtures were moved directly (drag follow, partner move,
+   * revert). `moved` = the fixtures whose position this step wrote (only
+   * positions change during a swap drag).
+   */
+  onLayoutChange: (moved: Fixture[]) => void;
   /** Commits the swap (one undo step). */
   onSwap: (before: FixturePositionSnapshot[], after: FixturePositionSnapshot[]) => void;
 }
@@ -217,6 +221,8 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     const source = originals.get(drag.sourceId);
     if (!source) return true;
     const w = opts.viewportToWorld(event.clientX - rect.left, event.clientY - rect.top);
+    // Fixtures this move places (the grabbed one, a partner going home / moving in).
+    const moved: Fixture[] = [source.fixture];
     if (dragFace === 'top') {
       place(source.fixture, { x: w.x / opts.worldWidth - grabOffset.x, y: w.y / opts.worldHeight - grabOffset.y });
     } else {
@@ -230,11 +236,15 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     if (targetId !== drag.targetId) {
       // Previous partner goes home, the new one takes the grabbed fixture's original place.
       const prev = drag.targetId !== null ? originals.get(drag.targetId) : undefined;
-      if (prev) place(prev.fixture, home(prev));
-      if (targetId !== null) place(originals.get(targetId)!.fixture, swapped(drag.sourceId, targetId).b);
+      if (prev) { place(prev.fixture, home(prev)); moved.push(prev.fixture); }
+      if (targetId !== null) {
+        const partner = originals.get(targetId)!.fixture;
+        place(partner, swapped(drag.sourceId, targetId).b);
+        moved.push(partner);
+      }
       swapDrag.value = { ...drag, targetId };
     }
-    opts.onLayoutChange();
+    opts.onLayoutChange(moved);
     return true;
   }
 
@@ -262,7 +272,8 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
       );
     }
     originals = new Map();
-    opts.onLayoutChange();
+    // Both went home (and a committed swap moved them again in `onSwap`).
+    opts.onLayoutChange([source, target].filter((o): o is Original => !!o).map(o => o.fixture));
     return true;
   }
 

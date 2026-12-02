@@ -235,14 +235,18 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
   getFace: () => canvasView.face,
   // Hidden while another interaction owns the pointer.
   isAvailable: () => features.value.swap && interaction.value.type === 'idle' && !effectOwnsPointer.value,
-  onLayoutChange: () => {
-    engineStore.triggerCanvasSync();
-    fixtureCanvas.value?.sync();
+  // Swap drags write positions only: the moved fixtures are synced as a
+  // move (no value compare, no full sync over every fixture).
+  onLayoutChange: (moved) => {
+    engineStore.triggerCanvasSync(moved, true);
+    fixtureCanvas.value?.sync(moved);
   },
   onSwap: (before, after) => {
     history.execute(new MoveFixtureCommand(props.fixtures, before, after));
-    engineStore.triggerCanvasSync();
-    fixtureCanvas.value?.sync();
+    const ids = new Set(after.map(s => s.id));
+    const moved = props.fixtures.filter(f => ids.has(f.id));
+    engineStore.triggerCanvasSync(moved, true);
+    fixtureCanvas.value?.sync(moved);
   },
 });
 
