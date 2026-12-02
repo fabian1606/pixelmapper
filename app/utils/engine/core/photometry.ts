@@ -127,15 +127,62 @@ export function buildBeamPhotometry(fixture: Fixture, beamId?: string): BeamPhot
 }
 
 /**
+ * Photometry of several beams of a fixture in one pass over its channels,
+ * keyed by beam id: each entry equals `buildBeamPhotometry(fixture, id)`
+ * (same entries in the same channel order). A multi-head strip has one beam
+ * per head and its channels per head, so building beam by beam scanned every
+ * channel once per beam (heads × channels: ~87k steps for one 170-head strip,
+ * ~170M for a 1M-channel project).
+ */
+export function buildBeamPhotometries(fixture: Fixture, beamIds: readonly string[]): Map<string, BeamPhotometry> {
+  const base = fixture.startAddress - 1;
+  const map = new Map<string, BeamPhotometry>();
+  for (const id of beamIds) {
+    if (id && !map.has(id)) map.set(id, { colorAdd: [], colorLuts: [], dimmers: [], shutters: [] });
+  }
+  const all = [...map.values()];
+  for (const c of fixture.channels) {
+    if (c.isFine) continue;
+    // Fixture-global channels apply to every beam, the others to their beam only.
+    let targets: BeamPhotometry[];
+    if (!c.beamId) targets = all;
+    else {
+      const bp = map.get(c.beamId as string);
+      if (!bp) continue;
+      targets = [bp];
+    }
+    const idx = base + c.addressOffset;
+    switch (c.role) {
+      case 'COLOR': {
+        const [r, g, b] = parseHex(c.colorValue || '#FFFFFF');
+        for (const bp of targets) bp.colorAdd.push({ idx, r, g, b });
+        break;
+      }
+      case 'DIMMER':
+        for (const bp of targets) bp.dimmers.push(idx);
+        break;
+      case 'COLOR_WHEEL':
+        // One table per beam, as when built beam by beam.
+        for (const bp of targets) bp.colorLuts.push({ idx, lut: buildColorLut(c.renderInfo?.ranges ?? []) });
+        break;
+      case 'SHUTTER':
+        for (const bp of targets) bp.shutters.push({ idx, lut: buildShutterLut(c.renderInfo?.ranges ?? []) });
+        break;
+    }
+  }
+  return map;
+}
+
+/**
  * Builds photometry for all beams of a fixture, keyed by beam id.
  * The '' key holds the fixture-level descriptor (all channels, no beam filter).
  */
 export function buildFixturePhotometry(fixture: Fixture): Map<string, BeamPhotometry> {
   const map = new Map<string, BeamPhotometry>();
   map.set('', buildBeamPhotometry(fixture));
-  for (const beam of fixture.beams) {
-    map.set(beam.id, buildBeamPhotometry(fixture, beam.id));
-  }
+  const ids = fixture.beams.map(beam => beam.id);
+  const beams = buildBeamPhotometries(fixture, ids);
+  for (const id of ids) map.set(id, beams.get(id) ?? buildBeamPhotometry(fixture, id));
   return map;
 }
 
