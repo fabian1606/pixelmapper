@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import type { ChannelSection } from './composables/use-channel-sections';
 import type { Fixture } from '~/utils/engine/core/fixture';
-import FixturePropertyControl from './FixturePropertyControl.vue';
+import FixturePropertiesSectionRows from './FixturePropertiesSectionRows.vue';
 import FixtureColorControl from './FixtureColorControl.vue';
 import FixturePanTiltControl from './FixturePanTiltControl.vue';
 import ChannelLimitsDialog from './ChannelLimitsDialog.vue';
@@ -50,19 +50,13 @@ const limitsDialog = ref<InstanceType<typeof ChannelLimitsDialog> | null>(null);
         <div class="h-px bg-border flex-1"></div>
       </div>
 
-      <!-- Channel rows for this section -->
-      <div class="space-y-0.5">
-        <FixturePropertyControl
-          v-for="entry in section.entries"
-          :key="`${entry.channelType}:${entry.oflChannelName}`"
-          :type="entry.channelType"
-          :oflChannelName="entry.oflChannelName"
-          :fixtures="entry.fixtures"
-          :active-step="activeStep"
-          @before-change="handleBeforeChange"
-          @open-limits="limitsDialog?.open($event)"
-        />
-      </div>
+      <!-- Channel rows for this section (long lists windowed) -->
+      <FixturePropertiesSectionRows
+        :entries="section.entries"
+        :active-step="activeStep"
+        @before-change="handleBeforeChange"
+        @open-limits="limitsDialog?.open($event)"
+      />
     </div>
   </div>
 </template>

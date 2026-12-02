@@ -18,6 +18,7 @@ import { useChannelValueHistory } from './composables/use-channel-value-history'
 import { useEngineStore } from '~/stores/engine-store';
 import type { SnapshotMap } from './commands/set-channel-values-command';
 import { parseHexColor, colorDistance } from '~/utils/engine/color-math';
+import { collectColorFixtures, isRgb } from './color-fixtures';
 import Replaceable from '~/components/extension-host/Replaceable.vue';
 
 const props = defineProps<{
@@ -34,45 +35,8 @@ const engineStore = useEngineStore();
 
 // ─── Color channels per fixture ──────────────────────────────────────────────
 
-interface ColorFixtureData {
-  fixture: Fixture;
-  redChs: Channel[];
-  greenChs: Channel[];
-  blueChs: Channel[];
-  wheelCh?: Channel;
-}
-
-const COLOR_TYPES = ['RED', 'GREEN', 'BLUE', 'COLOR_WHEEL'];
-
 /** Fixtures with full RGB or a color wheel among the shown sections. */
-const colorFixtures = computed(() => {
-  const map = new Map<string, ColorFixtureData>();
-  for (const section of props.channelSections) {
-    for (const entry of section.entries) {
-      if (!COLOR_TYPES.includes(entry.channelType)) continue;
-      for (const fixture of entry.fixtures) {
-        const key = String(fixture.id);
-        if (!map.has(key)) map.set(key, { fixture, redChs: [], greenChs: [], blueChs: [] });
-        const fd = map.get(key)!;
-        // Collect ALL channels of this type and name (multi-cell fixtures).
-        for (const ch of fixture.channels) {
-          if (ch.type !== entry.channelType) continue;
-          if ((ch.oflChannelName ?? ch.type) !== (entry.oflChannelName ?? entry.channelType)) continue;
-          if (ch.type === 'RED' && !fd.redChs.includes(ch)) fd.redChs.push(ch);
-          if (ch.type === 'GREEN' && !fd.greenChs.includes(ch)) fd.greenChs.push(ch);
-          if (ch.type === 'BLUE' && !fd.blueChs.includes(ch)) fd.blueChs.push(ch);
-          if (ch.type === 'COLOR_WHEEL') fd.wheelCh = ch;
-        }
-      }
-    }
-  }
-  return [...map.values()].filter(fd => isRgb(fd) || fd.wheelCh);
-});
-
-/** True when the fixture has all three RGB channels. */
-function isRgb(fd: ColorFixtureData): boolean {
-  return fd.redChs.length > 0 && fd.greenChs.length > 0 && fd.blueChs.length > 0;
-}
+const colorFixtures = computed(() => collectColorFixtures(props.channelSections));
 
 /** True when at least one selected fixture can mix RGB freely. */
 const hasRgb = computed(() => colorFixtures.value.some(isRgb));
