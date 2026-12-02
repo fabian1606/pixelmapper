@@ -30,8 +30,8 @@ const SHUTTER: RenderRange[] = [{ kind: 'shutter', min: 0, max: 9, freqStart: 0,
 function strip(heads: number, startAddress = 513): Fixture {
   const channels: Channel[] = [
     ch({ type: 'DIMMER', role: 'DIMMER', addressOffset: 0 }),
-    ch({ type: 'COLOR_WHEEL', role: 'COLOR_WHEEL', addressOffset: 1, renderInfo: { ranges: WHEEL } } as Partial<Channel> as Channel),
-    ch({ type: 'SHUTTER', role: 'SHUTTER', addressOffset: 2, renderInfo: { ranges: SHUTTER } } as Partial<Channel> as Channel),
+    ch({ type: 'COLOR_WHEEL', role: 'COLOR_WHEEL', addressOffset: 1, renderInfo: { ranges: WHEEL } } as unknown as Channel),
+    ch({ type: 'SHUTTER', role: 'SHUTTER', addressOffset: 2, renderInfo: { ranges: SHUTTER } } as unknown as Channel),
   ];
   let o = 3;
   for (let h = 0; h < heads; h++) {
@@ -40,7 +40,7 @@ function strip(heads: number, startAddress = 513): Fixture {
     channels.push(ch({ type: 'GREEN', role: 'COLOR', colorValue: '#00ff00', addressOffset: o++, beamId }));
     channels.push(ch({ type: 'BLUE', role: 'COLOR', colorValue: '', addressOffset: o++, beamId }));
     if (h % 7 === 0) channels.push(ch({ type: 'DIMMER', role: 'DIMMER', addressOffset: o++, beamId }));
-    if (h % 11 === 0) channels.push(ch({ type: 'RED', role: 'COLOR', addressOffset: o++, beamId, isFine: true } as Partial<Channel> as Channel));
+    if (h % 11 === 0) channels.push(ch({ type: 'RED', role: 'COLOR', addressOffset: o++, beamId, isFine: true } as unknown as Channel));
   }
   channels.push(ch({ type: 'DIMMER', role: 'DIMMER', addressOffset: o++, beamId: 'not-a-beam' }));
   const f = new Fixture('strip', channels, startAddress);
