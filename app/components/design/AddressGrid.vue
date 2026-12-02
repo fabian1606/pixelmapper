@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, watchEffect, onUnmounted, onMounted, nextTick } from 'vue';
+import { computed, ref, shallowRef, watchEffect, onUnmounted, onMounted, nextTick } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
 import { useHistory } from '~/components/engine/composables/use-history';
 import { UpdateDmxCommand } from '~/components/engine/commands/update-dmx-command';
@@ -24,6 +24,7 @@ import {
   renderedRowRange,
   type RowGeometry,
 } from './address-grid-window';
+import { AddressGridStrip, type StripState, type ValueLabel } from './address-grid-strip';
 
 const DRAG_THRESHOLD = 3; // px — movement below this counts as click, not drag
 
@@ -37,7 +38,10 @@ const DRAG_THRESHOLD = 3; // px — movement below this counts as click, not dra
  * running drag) are in the DOM; the others are replaced by spacers of exactly
  * their height (`address-grid-window.ts`), so scroll height and positions are
  * those of the full list. Cells are built per rendered universe from a
- * fixtures-by-universe index (`address-grid-cells.ts`).
+ * fixtures-by-universe index (`address-grid-cells.ts`). The cells of a strip
+ * are no vnodes: one post-flush effect hands cells and live state (selection,
+ * drag) to a DOM renderer per strip (`address-grid-strip.ts`), which patches
+ * only the cells that changed; pointerdown is delegated to the strip.
  *
  * Embedded (extension API 1.12, `useHostView('addressGrid')`, e.g. the RDM
  * setup dialog): `universes` limits the strips, and with `selectedIds` the
@@ -159,6 +163,10 @@ const gridContainerRef = ref<HTMLElement | null>(null);
 const scrollContainerRef = ref<HTMLElement | null>(null);
 const listRef = ref<HTMLElement | null>(null);
 const stripRefs = new Map<number, HTMLElement>();
+/** Cell renderer per mounted strip (plain objects, outside reactivity). */
+const strips = new Map<number, AddressGridStrip>();
+/** Bumped when a strip element is attached, so the cell effect fills it. */
+const stripsVersion = ref(0);
 const universeRowRefs = new Map<number, HTMLElement>();
 /** Stable ref callbacks per universe (a new function per render would re-run them every render). */
 const rowRefFns = new Map<number, (el: unknown) => void>();
@@ -221,8 +229,15 @@ function setStripRef(universe: number, el: HTMLElement | null) {
   const old = stripRefs.get(universe);
   if (old === el) return;
   if (old) stripObserver?.unobserve(old);
-  if (!el) { stripRefs.delete(universe); return; }
+  if (!el) {
+    stripRefs.delete(universe);
+    strips.delete(universe);
+    return;
+  }
   stripRefs.set(universe, el);
+  // A new strip element gets its own cell renderer (filled by the cell effect).
+  strips.set(universe, new AddressGridStrip(el));
+  stripsVersion.value++;
   stripObserver?.observe(el);
   measureStrip(el);
 }
@@ -274,11 +289,11 @@ onUnmounted(() => {
 });
 
 // ─── Direct DOM Updates for Performance ──────────────────────────────────────
-const cachedLabels: Record<number, { el: HTMLElement; idx: number }[]> = {};
+const cachedLabels: Record<number, ValueLabel[]> = {};
 const visibleUniverses = ref(new Set<number>());
 
 /** Writes the current output values into one label list. */
-function fillLabels(list: { el: HTMLElement; idx: number }[], buf: Uint8Array) {
+function fillLabels(list: ValueLabel[], buf: Uint8Array) {
   for (const { el, idx } of list) {
     if (idx < buf.length) {
       const text = String(buf[idx]!);
@@ -299,23 +314,52 @@ watchEffect(() => {
   }
 });
 
-// Re-cache labels of the rendered rows after their cells changed (fixtures
-// moved, rows entering the window); new labels get the current values at once.
-watch(renderedCells, () => {
-  const container = gridContainerRef.value;
-  if (!container) return;
+/** Cells map of the last cell-effect run (a new map = rows/fixtures/layout changed). */
+let lastRenderedCells: Map<number, CellData[]> | null = null;
+
+// Cell effect: the one reactive dependency set of all strips. Brings every
+// mounted strip to its cells and the live state (selection, drag); the
+// renderers patch only cells that changed. After the cells changed (fixtures
+// moved, rows entering the window) the labels of all rendered rows are
+// re-cached and get the current values at once, as before.
+watchEffect(() => {
+  void stripsVersion.value;
+  const cellsByUniverse = renderedCells.value;
+  const fixture = dragFixture.value;
+  const dragging = didDrag.value;
+  const state: StripState = {
+    selection: selection.value,
+    didDrag: dragging,
+    dragId: fixture?.id,
+    ghost: fixture && dragging
+      ? { universe: dragUniverse.value, start: dragPreviewLocal.value, count: fixture.channels.length, conflict: ghostIsConflict.value }
+      : null,
+  };
+  const refill = cellsByUniverse !== lastRenderedCells;
+  lastRenderedCells = cellsByUniverse;
   const buf = engineStore.getOutputBuffer();
-  for (const u of renderedCells.value.keys()) {
-    const nodes = container.querySelectorAll<HTMLElement>(`[data-universe-labels="${u}"] [data-buf-idx]`);
-    const list = Array.from(nodes, el => ({ el, idx: parseInt(el.dataset.bufIdx!, 10) }));
-    cachedLabels[u] = list;
-    if (buf && buf.length > 0) fillLabels(list, buf);
+  for (const [u, strip] of strips) {
+    const cells = cellsByUniverse.get(u);
+    if (!cells) continue;
+    const labelsChanged = strip.update(cells, u, state);
+    if (!labelsChanged && !refill) continue;
+    cachedLabels[u] = strip.labels;
+    if (buf && buf.length > 0) fillLabels(strip.labels, buf);
   }
-}, { immediate: true, flush: 'post' });
+}, { flush: 'post' });
 
 // ─── Drag ─────────────────────────────────────────────────────────────────────
 
-function onCellPointerDown(e: PointerEvent, fixture: Fixture, universe: number) {
+/** Pointerdown on a strip, delegated to the cell under the pointer (fixture cells only, as the former per-cell handler). */
+function onStripPointerDown(e: PointerEvent, universe: number) {
+  const strip = strips.get(universe);
+  if (!strip) return;
+  const index = strip.cellIndexOf(e.target);
+  const fixture = index >= 0 ? strip.cellAt(index)?.fixture : null;
+  if (fixture) onCellPointerDown(e, fixture as Fixture, universe, strip.cellElement(index)!);
+}
+
+function onCellPointerDown(e: PointerEvent, fixture: Fixture, universe: number, cellEl: Element) {
   e.preventDefault();
   pointerDownPos.value = { x: e.clientX, y: e.clientY };
   didDrag.value = false;
@@ -335,7 +379,8 @@ function onCellPointerDown(e: PointerEvent, fixture: Fixture, universe: number) 
   dragFixture.value = fixture;
   dragUniverse.value = universe;
   dragPreviewLocal.value = fixture.localAddress;
-  (e.currentTarget as Element).setPointerCapture(e.pointerId);
+  // The cell holds the capture, as with the former per-cell listener.
+  cellEl.setPointerCapture(e.pointerId);
 }
 
 function onStripPointerMove(e: PointerEvent, universe: number) {
@@ -404,12 +449,6 @@ function onStripPointerUp(e: PointerEvent, universe: number) {
       if (allowed && fixture.startAddress === oldAddr) history.execute(new UpdateDmxCommand(fixture, oldAddr, newAddr));
     });
   }
-}
-
-function isGhostCell(cell: CellData, universe: number): boolean {
-  if (!dragFixture.value || !didDrag.value || dragUniverse.value !== universe) return false;
-  return cell.localAddr >= dragPreviewLocal.value &&
-    cell.localAddr < dragPreviewLocal.value + dragFixture.value.channels.length;
 }
 
 const ghostIsConflict = computed(() => {
@@ -490,126 +529,16 @@ defineExpose({ scrollToUniverse });
             U{{ item.universe }}
           </div>
 
-          <!-- Universe Strip -->
+          <!-- Universe Strip: its 512 cells are rendered by AddressGridStrip (no vnodes) -->
           <div
             :ref="stripRef(item.universe)"
             :data-universe-labels="item.universe"
             class="flex flex-wrap flex-1"
+            @pointerdown="onStripPointerDown($event, item.universe)"
             @pointermove="onStripPointerMove($event, item.universe)"
             @pointerup="onStripPointerUp($event, item.universe)"
             @pointercancel="onStripPointerUp($event, item.universe)"
-          >
-            <div
-              v-for="cell in renderedCells.get(item.universe)"
-              :key="cell.localAddr"
-              class="relative shrink-0 overflow-visible"
-              :class="cell.fixture ? 'cursor-grab' : ''"
-              :style="{ width: CELL_W + 'px', height: CELL_H + 'px' }"
-              :title="cell.fixture ? `${cell.fixture.name} — Ch ${cell.localAddr}` : `Ch ${cell.localAddr}`"
-              @pointerdown="cell.fixture ? onCellPointerDown($event, cell.fixture, item.universe) : undefined"
-            >
-              <!-- Original Fixture Content (dimmed when dragging) -->
-              <div
-                class="absolute inset-0 z-0 transition-opacity"
-                :class="dragFixture?.id === cell.fixture?.id && didDrag ? 'opacity-30' : 'opacity-100'"
-              >
-                <!-- Fixture background -->
-                <div
-                  v-if="cell.fixture"
-                  class="absolute z-0"
-                  :class="[
-                    cell.isFirstInFixture ? 'left-px rounded-l-sm' : 'left-0',
-                    cell.isLastInFixture ? 'right-px rounded-r-sm' : 'right-0',
-                  ]"
-                  :style="{
-                    top: '1px',
-                    bottom: '1px',
-                    background: selection.has(cell.fixture.id)
-                      ? 'rgba(251, 191, 36, 0.25)'
-                      : '#2a2a2a',
-                  }"
-                />
-
-                <!-- Selection border -->
-                <div
-                  v-if="cell.fixture && selection.has(cell.fixture.id)"
-                  class="absolute z-10 pointer-events-none"
-                  :class="[
-                    cell.isFirstInFixture ? 'rounded-l-sm' : '',
-                    cell.isLastInFixture ? 'rounded-r-sm' : '',
-                  ]"
-                  :style="{
-                    top: '1px',
-                    bottom: '1px',
-                    left: '0',
-                    right: '0',
-                    borderTop: '1px solid rgb(251 191 36)',
-                    borderBottom: '1px solid rgb(251 191 36)',
-                    borderLeft: cell.isFirstInFixture ? '1px solid rgb(251 191 36)' : 'none',
-                    borderRight: cell.isLastInFixture ? '1px solid rgb(251 191 36)' : 'none',
-                  }"
-                />
-
-                <!-- Empty cell markers -->
-                <template v-if="!cell.fixture">
-                  <div class="absolute inset-0 border border-border/10" />
-                  <span class="absolute top-0 left-0 px-1 pt-[3px] text-[7px] text-muted-foreground/30 leading-tight pointer-events-none select-none tabular-nums">
-                    {{ cell.localAddr }}
-                  </span>
-                  <span
-                    class="absolute left-0 right-0 text-center text-[7px] text-muted-foreground/20 leading-none pointer-events-none z-10 tabular-nums"
-                    style="bottom: 4px"
-                    :data-buf-idx="cell.bufIdx"
-                  />
-                </template>
-
-                <!-- Fixture Name Label -->
-                <div
-                  v-if="cell.isLabelCell && cell.fixture"
-                  class="absolute top-0 left-0 flex flex-col justify-start px-1 pointer-events-none z-10"
-                  :style="{ width: cell.labelSpan * CELL_W + 'px', paddingTop: '3px' }"
-                >
-                  <span class="text-[8px] font-semibold text-white/90 leading-tight truncate">
-                    {{ cell.fixture.name }}
-                    <span v-if="cell.isFirstInFixture" class="font-normal text-white/50">
-                      · {{ cell.fixture.fixtureType || cell.fixture.channels.length + 'ch' }} · {{ cell.fixture.localAddress }}
-                    </span>
-                  </span>
-                </div>
-
-                <!-- DMX Value Label -->
-                <span
-                  v-if="cell.fixture"
-                  class="absolute left-0 right-0 text-center text-[7px] text-white/40 leading-none pointer-events-none z-10 tabular-nums"
-                  style="bottom: 4px"
-                  :data-buf-idx="cell.bufIdx"
-                />
-              </div>
-
-              <!-- Overlapping channels -->
-              <div
-                v-if="cell.overlap"
-                class="absolute inset-x-0 z-20 pointer-events-none border-y border-destructive bg-destructive/40"
-                style="top: 1px; bottom: 1px"
-                data-grid-overlap
-              />
-              <!-- Drag Ghost Overlay (NOT dimmed) -->
-              <div
-                v-if="isGhostCell(cell, item.universe)"
-                class="absolute inset-0 z-30 rounded-sm"
-                :class="ghostIsConflict ? 'bg-red-500/60' : 'bg-primary/60'"
-              >
-                <!-- Address Label (fully opaque, shadow) -->
-                <div
-                  v-if="cell.localAddr === dragPreviewLocal"
-                  class="absolute -top-5 left-0 px-1 py-0.5 rounded shadow-[0_2px_8px_rgba(0,0,0,0.5)] text-[10px] font-bold z-50 whitespace-nowrap pointer-events-none border border-black/20"
-                  :class="ghostIsConflict ? 'bg-red-600 text-white' : 'bg-primary text-primary-foreground'"
-                >
-                  {{ cell.localAddr }}
-                </div>
-              </div>
-            </div>
-          </div>
+          />
         </div>
         </template>
       </div>
