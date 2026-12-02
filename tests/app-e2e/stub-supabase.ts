@@ -149,56 +149,80 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 }
 
+// ── Request log (`/__requests`, `?clear=1` empties it) ─────────────────────────
+
+/** One handled request: path, request / response body bytes, handling time. */
+interface LoggedRequest { at: string; method: string; path: string; reqBytes: number; resBytes: number; ms: number }
+const requestLog: LoggedRequest[] = [];
+
 Bun.serve({
   port: PORT,
   hostname: '127.0.0.1',
   maxRequestBodySize: 1024 * 1024 * 1024,
   async fetch(req) {
     const url = new URL(req.url);
-    const p = url.pathname;
-    // Preflight: echo the requested headers. `*` does not cover `Authorization`
-    // (Fetch spec); WebKit enforces that, Chromium-only runs never noticed.
-    if (req.method === 'OPTIONS') {
-      const asked = req.headers.get('access-control-request-headers');
-      return new Response(null, { status: 204, headers: { ...CORS, ...(asked ? { 'Access-Control-Allow-Headers': asked } : {}) } });
+    if (url.pathname === '/__requests') {
+      const out = json(requestLog.slice());
+      if (url.searchParams.get('clear') === '1') requestLog.length = 0;
+      return out;
     }
-    // Seeds a project whose server snapshot is a JSON file on disk (raw text, spliced into load-project).
-    if (p === '/__seed') {
-      const id = url.searchParams.get('id')!;
-      const file = url.searchParams.get('file')!;
-      projects.set(id, { id, name: url.searchParams.get('name') ?? id, description: null, created_at: NOW(), updated_at: NOW(), owner_id: USER.id });
-      rawSnaps.set(id, file);
-      return json({ ok: true });
-    }
-    if (p === '/functions/v1/load-project' && req.method === 'POST') {
-      const text = await req.text();
-      const pid = JSON.parse(text).projectId as string;
-      const file = rawSnaps.get(pid);
-      if (file && !latestSnap(pid)) {
-        counts['load-project(raw)'] = (counts['load-project(raw)'] ?? 0) + 1;
-        const tail = JSON.stringify(rows.filter(r => r.project_id === pid));
-        const body = `{"snapshotSequence":0,"latestSequence":${latest(pid)},"tail":${tail},"snapshot":${await Bun.file(file).text()}}`;
-        return new Response(body, { headers: { ...CORS, 'Content-Type': 'application/json' } });
-      }
-      return json(fn('load-project', JSON.parse(text)));
-    }
-    if (p === '/__stats') return json({ counts, projects: projects.size, rows: rows.length, snaps: snaps.map(s => ({ id: s.id, seq: s.sequence_number, label: s.label })) });
-    if (p.startsWith('/auth/v1/token')) return json(session());
-    if (p === '/auth/v1/user') return json(USER);
-    if (p === '/auth/v1/logout') return new Response(null, { status: 204, headers: CORS });
-    if (p.startsWith('/auth/v1/')) return json({});
-    if (p.startsWith('/functions/v1/')) {
-      const name = p.slice('/functions/v1/'.length);
-      const text = await req.text();
-      let body: Record<string, any> = {};
-      try { body = text ? JSON.parse(text) : {}; } catch { /* keep empty */ }
-      return json(fn(name, body));
-    }
-    if (p.startsWith('/rest/v1/')) {
-      const single = (req.headers.get('accept') ?? '').includes('vnd.pgrst.object');
-      return single ? json({ code: 'PGRST116', message: 'no rows' }, 406) : json([]);
-    }
-    return json({ error: 'not stubbed' }, 404);
+    if (url.pathname.startsWith('/__') || req.method === 'OPTIONS') return handle(req);
+    // Request bytes from the body itself (fetch bodies may come without content-length).
+    const body = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
+    const t0 = performance.now();
+    const res = await handle(new Request(req.url, { method: req.method, headers: req.headers, body }));
+    const out = new Uint8Array(await res.arrayBuffer());
+    requestLog.push({ at: NOW(), method: req.method, path: url.pathname, reqBytes: body?.byteLength ?? 0, resBytes: out.byteLength, ms: Math.round(performance.now() - t0) });
+    return new Response(out, { status: res.status, headers: res.headers });
   },
 });
+
+/** The stub's routes (see the file header). */
+async function handle(req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  const p = url.pathname;
+  // Preflight: echo the requested headers. `*` does not cover `Authorization`
+  // (Fetch spec); WebKit enforces that, Chromium-only runs never noticed.
+  if (req.method === 'OPTIONS') {
+    const asked = req.headers.get('access-control-request-headers');
+    return new Response(null, { status: 204, headers: { ...CORS, ...(asked ? { 'Access-Control-Allow-Headers': asked } : {}) } });
+  }
+  // Seeds a project whose server snapshot is a JSON file on disk (raw text, spliced into load-project).
+  if (p === '/__seed') {
+    const id = url.searchParams.get('id')!;
+    const file = url.searchParams.get('file')!;
+    projects.set(id, { id, name: url.searchParams.get('name') ?? id, description: null, created_at: NOW(), updated_at: NOW(), owner_id: USER.id });
+    rawSnaps.set(id, file);
+    return json({ ok: true });
+  }
+  if (p === '/functions/v1/load-project' && req.method === 'POST') {
+    const text = await req.text();
+    const pid = JSON.parse(text).projectId as string;
+    const file = rawSnaps.get(pid);
+    if (file && !latestSnap(pid)) {
+      counts['load-project(raw)'] = (counts['load-project(raw)'] ?? 0) + 1;
+      const tail = JSON.stringify(rows.filter(r => r.project_id === pid));
+      const body = `{"snapshotSequence":0,"latestSequence":${latest(pid)},"tail":${tail},"snapshot":${await Bun.file(file).text()}}`;
+      return new Response(body, { headers: { ...CORS, 'Content-Type': 'application/json' } });
+    }
+    return json(fn('load-project', JSON.parse(text)));
+  }
+  if (p === '/__stats') return json({ counts, projects: projects.size, rows: rows.length, snaps: snaps.map(s => ({ id: s.id, seq: s.sequence_number, label: s.label })) });
+  if (p.startsWith('/auth/v1/token')) return json(session());
+  if (p === '/auth/v1/user') return json(USER);
+  if (p === '/auth/v1/logout') return new Response(null, { status: 204, headers: CORS });
+  if (p.startsWith('/auth/v1/')) return json({});
+  if (p.startsWith('/functions/v1/')) {
+    const name = p.slice('/functions/v1/'.length);
+    const text = await req.text();
+    let body: Record<string, any> = {};
+    try { body = text ? JSON.parse(text) : {}; } catch { /* keep empty */ }
+    return json(fn(name, body));
+  }
+  if (p.startsWith('/rest/v1/')) {
+    const single = (req.headers.get('accept') ?? '').includes('vnd.pgrst.object');
+    return single ? json({ code: 'PGRST116', message: 'no rows' }, 406) : json([]);
+  }
+  return json({ error: 'not stubbed' }, 404);
+}
 console.log(`[stub-supabase] listening on ${PORT}`);
