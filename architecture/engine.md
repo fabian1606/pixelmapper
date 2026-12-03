@@ -431,7 +431,7 @@ The store builds binary packets when the model changes and dispatches only chang
 | effects | effects (0x17) via `buildEffectsBin(effects, flatFixtures, groups, lookup)` → `engine.syncEffects(packet)`; also when the layout or an effect member's timing changed |
 | global bases | channels (bases baked into unprogrammed channels by the sync) |
 | `modifiers` | modifiers (0x16) + plugin table (rebuilt while any exist; an empty list once); ensures the referenced plugins are loaded |
-| master / group levels, patch | intensity map (0x18) on patch / membership changes while something is dimmed (else empty), factors (0x1D) on level changes |
+| master / group levels, patch | intensity map (0x18) on patch / membership changes while something is dimmed (else empty; the master-only map of the current patch is built ahead in idle slices, `IntensityMapBuilder`, so the first master tick only sends it), factors (0x1D) on level changes |
 | `overrideMap` (written in place, revision) | overrides (0x19, `utils/engine/overrides.ts`) |
 | `highlightedFixtureIds`, patch | highlight (0x1A, `buildHighlightSlots` → `encodeHighlight`) |
 
