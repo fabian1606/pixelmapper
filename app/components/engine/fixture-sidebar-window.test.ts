@@ -14,7 +14,7 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { resetRegistry } from '~/utils/extensions/registry';
 import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { buildSceneLayout, windowIndices } from './fixture-sidebar-layout';
-import { OVERSCAN_PX } from './fixture-sidebar-viewport';
+import { JUMP_OVERSCAN_DELAY_MS, OVERSCAN_PX } from './fixture-sidebar-viewport';
 import { useSidebarReveal } from './composables/use-sidebar-reveal';
 
 // ── Environment ──────────────────────────────────
@@ -80,8 +80,16 @@ async function scrollTo(nodes: SceneNode[], scrollTop: number) {
   const total = buildSceneLayout(nodes).totalUnits;
   Object.defineProperty(content, 'clientHeight', { value: VIEW_PX, configurable: true });
   content.getBoundingClientRect = () => ({ top: 0, bottom: VIEW_PX, height: VIEW_PX } as DOMRect);
-  menu.getBoundingClientRect = () => ({ top: LIST_OFFSET - scrollTop, height: total * UNIT } as DOMRect);
+  // The list moves with the container's scroll position (also programmatic scrolls).
+  content.scrollTop = scrollTop;
+  menu.getBoundingClientRect = () => ({ top: LIST_OFFSET - content.scrollTop, height: total * UNIT } as DOMRect);
   content.dispatchEvent(new Event('scroll'));
+  await flushPromises();
+}
+
+/** Waits for the next animation frame (hover scrolls run once per frame) and the renders after it. */
+async function nextFrame() {
+  await new Promise(r => requestAnimationFrame(() => r(undefined)));
   await flushPromises();
 }
 
@@ -171,15 +179,80 @@ describe('windowed scene tree', { timeout: 60_000 }, () => {
     await mountSidebar(nodes, new Set(['f900']));
     const hover = useCanvasHoverStore();
     hover.setHovered('f1700');
-    await flushPromises();
+    await nextFrame();
+    // No measured scroll geometry (happy-dom): the row element is scrolled into view.
     expect(scrolled).toEqual([['f1700', { block: 'nearest' }]]);
     // Selected row: no scroll, unless it is the swap partner.
     hover.setHovered('f900');
-    await flushPromises();
+    await nextFrame();
     expect(scrolled).toHaveLength(1);
     hover.setHovered('f900', true);
-    await flushPromises();
+    await nextFrame();
     expect(scrolled[1]).toEqual(['f900', { block: 'nearest' }]);
+  });
+
+  it('canvas hover scrolls from the layout: same position as scrollIntoView(nearest), the row is not pinned or measured', async () => {
+    const nodes = makeFixtures(2000, 'f');
+    await mountSidebar(nodes);
+    const content = document.querySelector<HTMLElement>('[data-sidebar="content"]')!;
+    Object.defineProperty(content, 'scrollHeight', { value: LIST_OFFSET + buildSceneLayout(nodes).totalUnits * UNIT + 8, configurable: true });
+    await scrollTo(nodes, 0);
+    const hover = useCanvasHoverStore();
+    // Row 1700: top 8 + 1700 * 36 = 61,208 px, bottom 61,240 → below the view: align the bottom edge.
+    hover.setHovered('f1700');
+    await nextFrame();
+    expect(scrolled).toEqual([]);
+    expect(content.scrollTop).toBe(LIST_OFFSET + 1700 * 9 * UNIT + 8 * UNIT - VIEW_PX);
+    // A jump: just the visible rows of the new position are mounted (the
+    // hovered row at its bottom edge), nothing pinned …
+    const visible = Math.ceil(VIEW_PX / (9 * UNIT)) + 1;
+    let ids = rowIds();
+    expect(ids).toContain('f1700');
+    expect(ids).not.toContain('f0');
+    expect(ids.length).toBeLessThanOrEqual(visible);
+    // … the overscan follows once the jumps settle: the window of a user scroll to there.
+    await new Promise(r => setTimeout(r, JUMP_OVERSCAN_DELAY_MS + 20));
+    await flushPromises();
+    const top = (content.scrollTop - LIST_OFFSET) / UNIT;
+    ids = rowIds();
+    expect(ids).toEqual(windowIndices(buildSceneLayout(nodes).root, {
+      top: top - OVERSCAN_PX / UNIT,
+      bottom: top + (VIEW_PX + OVERSCAN_PX) / UNIT,
+    }).map(i => `f${i}`));
+    // Above the view: align the top edge.
+    hover.setHovered('f100');
+    await nextFrame();
+    expect(content.scrollTop).toBe(LIST_OFFSET + 100 * 9 * UNIT);
+    // Already fully visible: no scroll ('nearest').
+    hover.setHovered('f102');
+    await nextFrame();
+    expect(content.scrollTop).toBe(LIST_OFFSET + 100 * 9 * UNIT);
+    expect(scrolled).toEqual([]);
+  });
+
+  it('hover changes within one frame scroll once, ending where consecutive nearest scrolls end', async () => {
+    const nodes = makeFixtures(2000, 'f');
+    await mountSidebar(nodes);
+    const content = document.querySelector<HTMLElement>('[data-sidebar="content"]')!;
+    Object.defineProperty(content, 'scrollHeight', { value: LIST_OFFSET + buildSceneLayout(nodes).totalUnits * UNIT + 8, configurable: true });
+    await scrollTo(nodes, 0);
+    let writes = 0;
+    let pos = 0;
+    Object.defineProperty(content, 'scrollTop', { get: () => pos, set: (v: number) => { writes++; pos = v; }, configurable: true });
+    const hover = useCanvasHoverStore();
+    // Down to 1700 (bottom aligned), then up to 1690 (top aligned from there).
+    hover.setHovered('f1700');
+    await nextTick();
+    hover.setHovered('f1690');
+    await nextTick();
+    hover.setHovered('f2');
+    await nextTick();
+    hover.setHovered('f1690');
+    await nextFrame();
+    expect(writes).toBe(1);
+    // f1700 bottom-aligned, f1690 above → top-aligned, f2 → top, f1690 below → bottom-aligned.
+    expect(pos).toBe(LIST_OFFSET + 1690 * 9 * UNIT + 8 * UNIT - VIEW_PX);
+    expect(rowIds()).toContain('f1690');
   });
 
   it('"Show original" scrolls to and flashes an unmounted row', async () => {

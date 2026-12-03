@@ -10,11 +10,15 @@
  *   chain, scrolls its row into view (centred, smooth) and flashes it,
  * - stale rename / focus state of rows that left the tree is dropped.
  */
-import { nextTick, watch } from 'vue';
+import { nextTick, onBeforeUnmount, watch } from 'vue';
 import type { FixtureGroup, SceneNode } from '~/utils/engine/core/group';
 import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { useSidebarReveal } from './composables/use-sidebar-reveal';
 import { hasRow, type SceneTree } from './fixture-sidebar-tree';
+import { ROW_UNITS, rowTopUnits } from './fixture-sidebar-layout';
+
+/** Scrolls layout boxes into view ('nearest', in order); false = no geometry (see `useTreeViewport`). */
+export type ScrollUnitsIntoView = (boxes: readonly { top: number; height: number }[]) => boolean;
 
 /**
  * Scrolls a node's row into view like `element.scrollIntoView(options)`.
@@ -39,11 +43,22 @@ export async function scrollRowIntoView(tree: SceneTree, node: SceneNode, option
  * when that flag turned true for a mounted row; rows mounted while already
  * highlighted (a group expanding) did not scroll. Layout-only changes
  * therefore just update the remembered row here.
+ *
+ * The scroll runs at most once per frame (before it is painted): the rows
+ * highlighted since the last frame are scrolled to in order ('nearest'), the
+ * position computed from their layout position (`scrollUnits`), so an
+ * off-screen row is neither pinned, mounted nor measured — only the window
+ * of the new position is rendered. Without a measured geometry (hidden tree)
+ * the rows are scrolled into view as elements, as before.
  */
-export function useHoverScroll(tree: SceneTree, selectedIds: () => ReadonlySet<string | number>) {
+export function useHoverScroll(tree: SceneTree, selectedIds: () => ReadonlySet<string | number>, scrollUnits?: ScrollUnitsIntoView) {
   const canvasHover = useCanvasHoverStore();
   /** Row highlighted at the last evaluation. */
   let lastHot: SceneNode | null = null;
+  /** Rows to scroll to in the next frame, in order. */
+  let pending: SceneNode[] = [];
+  /** Scheduled frame (0 = none). */
+  let frame = 0;
 
   /** The row that is highlighted now (null = none). */
   function hotRow(): SceneNode | null {
@@ -54,6 +69,22 @@ export function useHoverScroll(tree: SceneTree, selectedIds: () => ReadonlySet<s
     return !selectedIds().has(node.id) || canvasHover.isSwapTarget ? node : null;
   }
 
+  /** Scrolls to the rows highlighted since the last frame. */
+  function flush() {
+    frame = 0;
+    const nodes = pending;
+    pending = [];
+    const layout = tree.layout.value;
+    const boxes: { top: number; height: number }[] = [];
+    for (const node of nodes) {
+      const top = rowTopUnits(layout, node);
+      if (top !== null) boxes.push({ top, height: ROW_UNITS });
+    }
+    if (boxes.length === nodes.length && scrollUnits?.(boxes)) return;
+    // 'nearest' = no scroll when the row is already in view.
+    for (const node of nodes) void scrollRowIntoView(tree, node, { block: 'nearest' });
+  }
+
   watch(
     [() => canvasHover.hoveredFixtureId, () => canvasHover.isSwapTarget, selectedIds, () => tree.layout.value],
     ([id, swap, sel], [oldId, oldSwap, oldSel]) => {
@@ -62,10 +93,16 @@ export function useHoverScroll(tree: SceneTree, selectedIds: () => ReadonlySet<s
       lastHot = hot;
       const layoutOnly = id === oldId && swap === oldSwap && sel === oldSel;
       if (layoutOnly || !hot || hot === prev) return;
-      // 'nearest' = no scroll when the row is already in view.
-      void scrollRowIntoView(tree, hot, { block: 'nearest' });
+      pending.push(hot);
+      if (frame === 0) frame = requestAnimationFrame(flush);
     },
   );
+
+  onBeforeUnmount(() => {
+    if (frame !== 0) cancelAnimationFrame(frame);
+    frame = 0;
+    pending = [];
+  });
 }
 
 /**

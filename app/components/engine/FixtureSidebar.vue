@@ -85,7 +85,7 @@ const tree = createSceneTree({
   container: () => contentEl.value,
   initialViewport: initialTreeViewport(),
 });
-useTreeViewport(contentEl, menuEl, () => tree.layout.value.totalUnits, tree.viewport);
+const { scrollUnitsIntoView } = useTreeViewport(contentEl, menuEl, () => tree.layout.value.totalUnits, tree.viewport);
 
 /** Mounted entries of the root list. */
 const rootEntries = useListWindow(tree, () => null);
@@ -96,7 +96,7 @@ watch(() => dnd.isDragging, (dragging) => {
 });
 
 // Tree-wide row reactions (canvas hover scroll, "Show original", stale state).
-useHoverScroll(tree, () => props.selectedIds);
+useHoverScroll(tree, () => props.selectedIds, scrollUnitsIntoView);
 useRevealOriginal(tree, () => props.nodes);
 usePruneRowState(tree, () => props.nodes);
 

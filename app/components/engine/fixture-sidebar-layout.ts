@@ -62,6 +62,17 @@ export function listSize(list: ListLayout): number {
   return list.children.length + list.links.length;
 }
 
+/**
+ * Top of a node's row (units below the top of the root list), or null when
+ * it has no row in `layout` (an ancestor collapsed, not in the tree).
+ */
+export function rowTopUnits(layout: SceneLayout, node: SceneNode): number | null {
+  const list = node.parent ? layout.lists.get(node.parent) : layout.root;
+  if (!list) return null;
+  const index = list.children.indexOf(node);
+  return index < 0 ? null : list.tops[index]!;
+}
+
 /** Lays out the visible tree of `nodes` (O(visible rows)). */
 export function buildSceneLayout(nodes: readonly SceneNode[]): SceneLayout {
   const lists = new Map<FixtureGroup, ListLayout>();
@@ -111,6 +122,12 @@ export function buildSceneLayout(nodes: readonly SceneNode[]): SceneLayout {
 export interface TreeViewport {
   top: number;
   bottom: number;
+  /**
+   * Mount exactly the items overlapping the range (no chunk alignment): the
+   * visible rows right after a programmatic jump, before the overscan
+   * follows (see `useTreeViewport`).
+   */
+  exact?: boolean;
 }
 
 /** Items are mounted in aligned chunks, so scrolling re-renders only at chunk borders. */
@@ -140,8 +157,9 @@ export function windowIndices(list: ListLayout, view: TreeViewport, pinned: read
   const e0 = lowerBound(n, i => tops[i]! >= view.bottom);
   const out: number[] = [];
   if (s0 < e0) {
-    const s = Math.floor(s0 / WINDOW_CHUNK) * WINDOW_CHUNK;
-    const e = Math.min(n, Math.ceil(e0 / WINDOW_CHUNK) * WINDOW_CHUNK);
+    const chunk = view.exact ? 1 : WINDOW_CHUNK;
+    const s = Math.floor(s0 / chunk) * chunk;
+    const e = Math.min(n, Math.ceil(e0 / chunk) * chunk);
     for (let i = s; i < e; i++) out.push(i);
   }
   if (pinned.length === 0) return out;
