@@ -338,6 +338,8 @@ fn strip_values(strips: u32, value: impl Fn(u32) -> f32) -> Vec<u8> {
         b.push(0);
         b.extend(0.0f32.to_le_bytes());
         b.push(0);
+        // v4 (ABI 13): the chaser's own steps section (0 = none).
+        b.extend(0.0f32.to_le_bytes());
     }
     b
 }
