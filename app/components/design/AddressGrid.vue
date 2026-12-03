@@ -19,9 +19,11 @@ import {
   type CellData,
 } from './address-grid-cells';
 import {
+  JUMP_SETTLE_MS,
   buildGridItems,
+  isJump,
   nearestScrollTop,
-  renderedRowRange,
+  renderedRowRangeAsym,
   type RowGeometry,
 } from './address-grid-window';
 import { AddressGridStrip, type StripState, type ValueLabel } from './address-grid-strip';
@@ -117,10 +119,61 @@ const pointerDownPos = ref<{ x: number; y: number } | null>(null);
 const didDrag = ref(false);
 
 // ─── Window ───────────────────────────────────────────────────────────────────
-/** Row indices in the DOM: all rows of a small grid, else viewport ± one viewport height, plus the dragged universe. */
+/**
+ * Overscan stage of the window: 2 = settled (one viewport above and below),
+ * 0 right after a jump (just the visible rows), 1 while the overscan grows
+ * back (below only). See `JUMP_SETTLE_MS`.
+ */
+const settleStage = ref(2);
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
+let settleFrame = 0;
+
+/** Contiguous rendered range [first, last] (without the pinned drag row). */
+const renderedRange = computed<[number, number]>(() => {
+  const h = viewportHeight.value;
+  const stage = settleStage.value;
+  return renderedRowRangeAsym(usedUniverses.value.length, geometry.value, scrollTop.value, h, stage >= 2 ? h : 0, stage >= 1 ? h : 0);
+});
+
+/**
+ * Starts / restarts the jump mode. The overscan follows `JUMP_SETTLE_MS`
+ * after the frame of the last jump was rendered (counted from the next
+ * animation frame, so a slow jump does not run straight into it), one side
+ * per task.
+ */
+function startJump() {
+  settleStage.value = 0;
+  cancelSettle();
+  settleFrame = requestAnimationFrame(() => {
+    settleFrame = 0;
+    settleTimer = setTimeout(() => {
+      settleStage.value = 1;
+      // The other side after this one was rendered.
+      settleFrame = requestAnimationFrame(() => {
+        settleFrame = 0;
+        settleTimer = setTimeout(() => { settleStage.value = 2; }, 0);
+      });
+    }, JUMP_SETTLE_MS);
+  });
+}
+
+/** Drops a pending settle step. */
+function cancelSettle() {
+  cancelAnimationFrame(settleFrame);
+  settleFrame = 0;
+  clearTimeout(settleTimer);
+}
+
+/** Sets the scroll position / viewport height; a position whose visible rows are not rendered is a jump. */
+function setScrollState(top: number, height: number) {
+  if (isJump(usedUniverses.value.length, geometry.value, top, height, renderedRange.value)) startJump();
+  viewportHeight.value = height;
+  scrollTop.value = top;
+}
+
+/** Row indices in the DOM: all rows of a small grid, else viewport ± one viewport height (settled, see `settleStage`), plus the dragged universe. */
 const renderedIndices = computed<number[]>((prev) => {
-  const count = usedUniverses.value.length;
-  const [first, last] = renderedRowRange(count, geometry.value, scrollTop.value, viewportHeight.value, viewportHeight.value);
+  const [first, last] = renderedRange.value;
   const next: number[] = [];
   for (let i = first; i <= last; i++) next.push(i);
   // Keep the strip of a running drag mounted (it holds the pointer capture).
@@ -196,8 +249,13 @@ const viewportObserver = typeof ResizeObserver !== 'undefined'
 /** Visible-universe tracking (created on mount; root = scroll container). */
 let visibilityObserver: IntersectionObserver | null = null;
 
-/** A strip width was measured (until then the cell effect measures one strip itself). */
-let stripWidthKnown = false;
+/**
+ * A strip width was measured. Until then the cell effect measures one strip
+ * itself and builds no cells: a grid mounted hidden (`v-show`, the Raw view
+ * is mounted with the editor) would build them for a guessed width and
+ * rebuild them all when it is shown.
+ */
+const stripWidthKnown = ref(false);
 
 /**
  * Strip width → cells per row. A width of 0 (strip not in the document yet,
@@ -208,7 +266,7 @@ let stripWidthKnown = false;
 function measureStrip(el: HTMLElement) {
   const width = el.offsetWidth;
   if (width <= 0) return;
-  stripWidthKnown = true;
+  stripWidthKnown.value = true;
   const n = Math.max(1, Math.floor(width / CELL_W));
   if (cellsPerRow.value !== n) cellsPerRow.value = n;
 }
@@ -216,8 +274,7 @@ function measureStrip(el: HTMLElement) {
 function measureViewport() {
   const sc = scrollContainerRef.value;
   if (!sc) return;
-  viewportHeight.value = sc.clientHeight;
-  scrollTop.value = sc.scrollTop;
+  setScrollState(sc.scrollTop, sc.clientHeight);
   const list = listRef.value;
   if (list) {
     const style = getComputedStyle(list);
@@ -228,7 +285,7 @@ function measureViewport() {
 
 function onScroll() {
   const sc = scrollContainerRef.value;
-  if (sc) scrollTop.value = sc.scrollTop;
+  if (sc) setScrollState(sc.scrollTop, viewportHeight.value);
 }
 
 function stripRef(universe: number) {
@@ -299,6 +356,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   modelChanges.close();
+  cancelSettle();
   scrollContainerRef.value?.removeEventListener('scroll', onScroll);
   stripObserver?.disconnect();
   rowObserver?.disconnect();
@@ -346,11 +404,12 @@ watchEffect(() => {
   const version = stripsVersion.value;
   // No width measured yet (no observer report, strips mounted outside the
   // document): measure the first strip once per batch of new strips.
-  if (!stripWidthKnown && version !== fallbackMeasureVersion) {
+  if (!stripWidthKnown.value && version !== fallbackMeasureVersion) {
     fallbackMeasureVersion = version;
     const first = strips.values().next().value;
     if (first) measureStrip(first.el);
   }
+  if (!stripWidthKnown.value) return;
   const cellsByUniverse = renderedCells.value;
   const fixture = dragFixture.value;
   const dragging = didDrag.value;

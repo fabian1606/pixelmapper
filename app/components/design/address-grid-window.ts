@@ -71,6 +71,51 @@ export function renderedRowRange(
 }
 
 /**
+ * `renderedRowRange` with separate overscans above and below the viewport
+ * (the window grows back one side at a time after a jump).
+ */
+export function renderedRowRangeAsym(
+  count: number,
+  geometry: RowGeometry,
+  scrollTop: number,
+  viewportHeight: number,
+  above: number,
+  below: number,
+): [number, number] {
+  if (count <= FULL_RENDER_MAX_ROWS) return [0, count - 1];
+  const first = visibleRowRange(count, geometry, scrollTop, viewportHeight, above)[0];
+  const last = visibleRowRange(count, geometry, scrollTop, viewportHeight, below)[1];
+  return [first, Math.max(first, last)];
+}
+
+/**
+ * After a jump (a scroll position whose visible rows are not all rendered,
+ * e.g. the scrollbar dragged far, or the grid shown) only the visible rows
+ * are mounted at once; the overscan follows this long after the frame of
+ * the last jump, below first, above one task later (each side is a row or
+ * two, so neither task lays out the whole window).
+ * A row is 512 cells of absolutely positioned boxes — the browser's layout
+ * of the overscan rows would otherwise double the stall of every jump.
+ */
+export const JUMP_SETTLE_MS = 120;
+
+/**
+ * True when scrolling to `scrollTop` is a jump: the grid is windowed and a
+ * row visible there is outside the rendered contiguous range [first, last].
+ */
+export function isJump(
+  count: number,
+  geometry: RowGeometry,
+  scrollTop: number,
+  viewportHeight: number,
+  rendered: readonly [number, number],
+): boolean {
+  if (count <= FULL_RENDER_MAX_ROWS) return false;
+  const [first, last] = visibleRowRange(count, geometry, scrollTop, viewportHeight, 0);
+  return first < rendered[0] || last > rendered[1];
+}
+
+/**
  * Height of a spacer replacing `rows` consecutive rows: the rows plus the gaps
  * between them (the flex gap before/after the spacer is still applied by the
  * layout itself).

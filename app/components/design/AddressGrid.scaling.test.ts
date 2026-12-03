@@ -57,6 +57,7 @@ vi.mock('~/utils/extensions/fixture-change-guard', () => ({ requestFixtureChange
 
 const { default: AddressGrid } = await import('./AddressGrid.vue');
 const { AddressGridStrip } = await import('./address-grid-strip');
+const { JUMP_SETTLE_MS } = await import('./address-grid-window');
 
 /**
  * ResizeObserver that reports like a browser after layout: every observed
@@ -166,6 +167,8 @@ describe('AddressGrid scaling', () => {
     LayoutObserver.all = [];
     vi.stubGlobal('ResizeObserver', LayoutObserver);
     const rebuilds = vi.spyOn(AddressGridStrip.prototype as unknown as { rebuildStatic: () => void }, 'rebuildStatic');
+    // The settle timer runs when the test says so (happy-dom jumps are slower than it).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
     const created = vi.spyOn(AddressGridStrip.prototype as unknown as { createEntry: () => void }, 'createEntry');
 
     flat.value = scene(500);
@@ -194,12 +197,64 @@ describe('AddressGrid scaling', () => {
     }
     // Each jump builds the cells of its new rows once (formerly: a strip
     // mounted outside the document measured width 0 → one cell per row, so
-    // every mounted row was rebuilt for 1 cell per row and back again).
+    // every mounted row was rebuilt for 1 cell per row and back again) —
+    // and only of the visible rows (576 px viewport = at most 2 rows of
+    // 576 px; formerly ± one viewport of overscan: 4 rows).
     expect(rebuilds).not.toHaveBeenCalled();
-    expect(created.mock.calls.length).toBeLessThanOrEqual(10 * (startRows + 1) * 512);
+    expect(created.mock.calls.length).toBeLessThanOrEqual(10 * 2 * 512);
+    expect(wrapper.findAll('[data-universe]').length).toBeLessThanOrEqual(2);
+    // Once the jumps settle, the overscan rows follow (window as before).
+    vi.advanceTimersByTime(JUMP_SETTLE_MS + 50);
+    await flushPromises();
+    LayoutObserver.deliver();
+    await flushPromises();
+    expect(wrapper.findAll('[data-universe]').length).toBeGreaterThanOrEqual(3);
+    expect(rebuilds).not.toHaveBeenCalled();
     // Row heights come from the observer entries, not from forced layout reads.
     expect(rects).not.toHaveBeenCalled();
     wrapper.unmount();
     host.remove();
+    vi.useRealTimers();
+  }, 60_000);
+
+  it('a grid mounted hidden builds no cells; shown, it builds the visible rows once', async () => {
+    let hidden = true;
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.isConnected && !hidden ? 960 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => (hidden ? 0 : 576));
+    LayoutObserver.all = [];
+    vi.stubGlobal('ResizeObserver', LayoutObserver);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    const rebuilds = vi.spyOn(AddressGridStrip.prototype as unknown as { rebuildStatic: () => void }, 'rebuildStatic');
+    const created = vi.spyOn(AddressGridStrip.prototype as unknown as { createEntry: () => void }, 'createEntry');
+    flat.value = scene(500);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const wrapper = mount(AddressGrid, { props: { active: true }, attachTo: host });
+    await flushPromises();
+    // Hidden (v-show): no width → no cells (formerly built for a guessed width, rebuilt on show).
+    expect(created).not.toHaveBeenCalled();
+    hidden = false;
+    // Shown: the observers report the sizes after layout.
+    for (const o of LayoutObserver.all) (o as unknown as { pending: Set<Element> }).pending = new Set(document.querySelectorAll('[data-universe], [data-universe-labels], .overflow-y-auto'));
+    LayoutObserver.deliver();
+    await flushPromises();
+    LayoutObserver.deliver();
+    await flushPromises();
+    // The visible rows (576 px viewport, 576 px rows: 2) are built once, nothing rebuilt.
+    expect(wrapper.findAll('[data-buf-idx]').length).toBeLessThanOrEqual(2 * 512);
+    expect(created.mock.calls.length).toBe(wrapper.findAll('[data-buf-idx]').length);
+    expect(rebuilds).not.toHaveBeenCalled();
+    // The overscan rows follow once settled.
+    vi.advanceTimersByTime(JUMP_SETTLE_MS + 50);
+    await flushPromises();
+    LayoutObserver.deliver();
+    await flushPromises();
+    expect(wrapper.findAll('[data-universe]').length).toBeGreaterThanOrEqual(3);
+    expect(rebuilds).not.toHaveBeenCalled();
+    wrapper.unmount();
+    host.remove();
+    vi.useRealTimers();
   }, 60_000);
 });

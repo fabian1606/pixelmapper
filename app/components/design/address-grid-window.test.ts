@@ -1,7 +1,7 @@
 // @vitest-environment node
 /** Address grid windowing math: visible range, spacer items, 'nearest' scrolling. */
 import { describe, expect, it } from 'vitest';
-import { buildGridItems, FULL_RENDER_MAX_ROWS, nearestScrollTop, renderedRowRange, spacerHeight, visibleRowRange, type RowGeometry } from './address-grid-window';
+import { buildGridItems, FULL_RENDER_MAX_ROWS, isJump, nearestScrollTop, renderedRowRange, spacerHeight, visibleRowRange, type RowGeometry } from './address-grid-window';
 
 const G: RowGeometry = { padTop: 8, rowHeight: 576, gap: 8 };
 const STRIDE = G.rowHeight + G.gap;
@@ -104,5 +104,23 @@ describe('renderedRowRange', () => {
     const count = FULL_RENDER_MAX_ROWS + 1;
     expect(renderedRowRange(count, geometry, 9000, 530, 530)).toEqual(visibleRowRange(count, geometry, 9000, 530, 530));
     expect(renderedRowRange(1961, geometry, 0, 530, 530)[1]).toBeLessThan(5);
+  });
+});
+
+describe('isJump', () => {
+  const geometry = { padTop: 8, rowHeight: 450, gap: 8 };
+
+  it('is a jump when a visible row is outside the rendered range (windowed grids only)', () => {
+    const rendered = renderedRowRange(1961, geometry, 9000, 530, 530);
+    // Scrolling within the overscan: no jump.
+    expect(isJump(1961, geometry, 9000 + 400, 530, rendered)).toBe(false);
+    expect(isJump(1961, geometry, 9000 - 400, 530, rendered)).toBe(false);
+    // Far away, or just past the overscan: jump.
+    expect(isJump(1961, geometry, 500_000, 530, rendered)).toBe(true);
+    expect(isJump(1961, geometry, 9000 + 1600, 530, rendered)).toBe(true);
+    // Shown (viewport 0 → 530 px) with only the first row rendered: jump.
+    expect(isJump(1961, geometry, 0, 530, [0, 0])).toBe(true);
+    // Small grids render every row: never a jump.
+    expect(isJump(40, geometry, 17_000, 530, [0, 39])).toBe(false);
   });
 });
