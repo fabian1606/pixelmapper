@@ -10,11 +10,24 @@ A `FixtureGroup` is a logical container that can hold `Fixture`s or other `Fixtu
 - **`name`** — Display name (e.g., "Front Wash").
 - **`children: SceneNode[]`** — Nested nodes within this group.
 - **`parent: FixtureGroup | null`** — Reference to the parent group, if any.
-- **`getAllFixtures()`** — Recursively extracts all descendant fixtures.
+- **`links: Fixture[]`** — Linked (secondary) members, see *Linked membership* below.
+- **`getAllFixtures()`** — All member fixtures, deep: tree descendants plus linked fixtures (of this group and nested groups), each once.
 
 The primary node array `sceneNodes` is a `shallowRef` in Pinia. This deliberately prevents Vue from building deep reactive proxy graphs over the entire scene. Adding or removing nodes replaces the array reference or calls `triggerRef(sceneNodes)`.
 
 **Rotating groups** (`app/utils/engine/group-rotation.ts`): when a group is selected, rotating it turns the group as one unit. Its member fixtures spin by the delta and orbit the center of the members' bounding box. A fixture selected on its own, including a group member selected by drilling in, spins in place. This applies to the 2D rotation handles, the inspector's R field and the 3D gizmo's yaw (tilt and roll stay per fixture). `RotateFixture` snapshots carry optional `x`/`y` for orbiting members, so undo/redo and the sync rebase adapter restore their positions too.
+
+### Linked membership
+
+A fixture can be in several groups (e.g. "Right bars" *and* "Front"). It lives in exactly one place in the tree, its **primary group** (`fixture.parent`). Every other group references it as a **link** (`group.links`, back reference `fixture.linkedIn`; change links only via `addLink` / `removeLink` / `setLinks`). Links are not tree nodes, so code walking `children` (flat fixture list, engine layout, `group_index`, patterns) never sees a fixture twice.
+
+- **Ctrl+G** (`planGrouping` in `commands/group-command.ts`): if all selected nodes share one parent, they move as before (nested group). Otherwise a single fixture that already lives in a group is *linked*, while groups and loose root fixtures move. A group with only links is inserted at the root after the first linked fixture's top-level group. The payload records `linkIds` for deterministic replay.
+- **Selection**: a canvas click still selects the primary group, and a double-click drills in. A selected linked group covers its linked fixtures (`isCoveredBySelection` / `selectionCoverChain` in `utils/engine/scene-tree.ts`, used by canvas, 3D, inspector, drag, rotation, alignment). `buildSelectionPath` (`selection-logic.ts`) routes the click path through a linked group when that group or one of its members is selected, so drilling into "Front" works. A group made only of links is selectable from the sidebar or via the fixtures it is primary for.
+- **Sidebar**: link rows (`FixtureSidebarLinkRow.vue`) follow a group's real children and show a link icon. A click selects the fixture (both rows light up). The icon (or *Show Original*) expands the primary chain, scrolls to the real row and flashes it (`use-sidebar-reveal.ts`). The context menu has *Make Primary Group* (`MakePrimaryCommand`: swaps node and link), *Remove from Group* (`RemoveLinkCommand`) and Highlight. **Alt+drop** of fixtures onto a group links them (`AddLinksCommand`) instead of moving them.
+- **Ungroup**: links move up to the parent group. A fixture that lands on the scene root but is linked elsewhere jumps into its first linked group (sidebar order), which becomes its primary group.
+- **Delete / Move / Replace**: deleting a fixture removes its links. Deleting a group drops that group's links. A move that puts a fixture inside a group it was linked into drops the now-redundant link (`pruneRedundantLinks`). Swapping a fixture instance (mode change) hands its links to the new instance. Commands that touch links snapshot them (`captureLinks` / `restoreLinks`) for undo.
+- **Consumers**: effect targets (`groupIds`), live group dimmers / channel mappings and the read API (`fixtureIds`, `linkedFixtureIds`, `linkedGroupIds`) include links. Overlapping group dimmers multiply (`intensity.ts`). Sidebar *pattern groups* (`effects/pattern.ts`, pattern unit `group` and "fixtures in each group") ignore links, so each fixture sits in one pattern group.
+- **Persistence**: `SerializedGroup.links` stores fixture ids. `deserializeSceneNodes` resolves them after the tree is built and drops links to missing fixtures or to the group's own members. The rebase adapters for `AddLinks` / `RemoveLink` / `MakePrimary` live in `sync/merge/adapters/scene.ts`.
 
 ## Fixture
 

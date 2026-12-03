@@ -1,10 +1,14 @@
-import type { Preset, PresetCategory, PresetChannelSnapshot } from '~/utils/engine/preset-types';
-import type { ModifierInstance } from '~/utils/engine/types';
-import { getCategoryType, getChannelFingerprint, getModifierIdentity } from './preset-helpers';
+import type { Preset, PresetCategory, PresetCategoryType, PresetChannelSnapshot } from '~/utils/engine/preset-types';
+import type { Effect } from '~/utils/effects/types';
+import { getCategoryType, getChannelFingerprint } from './preset-helpers';
+import { effectSlotKey, presetTypeForEffectCategory } from './preset-effects';
 
+/** Per-fixture view of a preset; a variant's entries override its base's. */
 interface SnapshotMaps {
+  /** `${fId}:${channelIndex}` → channel snapshot. */
   channels: Map<string, { fId: string | number; snap: PresetChannelSnapshot }>;
-  modifiers: Map<string, { fId: string | number; snap: ModifierInstance }>;
+  /** `${fId}:${effectCategory}` → effect snapshot (shared object per effect row). */
+  effects: Map<string, { fId: string | number; snap: Effect }>;
 }
 
 function flattenPreset(preset: Preset, maps: SnapshotMaps) {
@@ -13,8 +17,8 @@ function flattenPreset(preset: Preset, maps: SnapshotMaps) {
       for (const ch of cat.channels) {
         maps.channels.set(`${fId}:${ch.channelIndex}`, { fId, snap: ch });
       }
-      for (const mod of cat.modifiers) {
-        maps.modifiers.set(`${fId}:${getModifierIdentity(mod)}`, { fId, snap: mod });
+      if (cat.effect) {
+        maps.effects.set(effectSlotKey(fId, cat.effect), { fId, snap: cat.effect });
       }
     }
   }
@@ -45,7 +49,7 @@ export function resolvePreset(preset: Preset, allPresets: Preset[]): Preset {
 
   const resolvedBase = resolvePreset(base, allPresets);
 
-  const maps: SnapshotMaps = { channels: new Map(), modifiers: new Map() };
+  const maps: SnapshotMaps = { channels: new Map(), effects: new Map() };
   flattenPreset(resolvedBase, maps);
   flattenPreset(preset, maps);
 
@@ -75,38 +79,29 @@ export function resolvePreset(preset: Preset, allPresets: Preset[]): Preset {
       const key = `channel__${type}__${fingerprint}`;
       
       if (!categoriesMap.has(key)) {
-        categoriesMap.set(key, { type: type as any, fixtureIds: [], channels: snaps, modifiers: [], isModifier: false });
+        categoriesMap.set(key, { type: type as PresetCategoryType, fixtureIds: [], channels: snaps });
       }
       categoriesMap.get(key)!.fixtureIds.push(fId);
     }
   }
 
-  // Process modifiers
-  const fIdToModifiers = new Map<string | number, ModifierInstance[]>();
-  for (const { fId, snap } of maps.modifiers.values()) {
-    if (!fIdToModifiers.has(fId)) fIdToModifiers.set(fId, []);
-    fIdToModifiers.get(fId)!.push(snap);
+  // Process effects: fixtures that still share one snapshot object (one
+  // effect row of the base or the variant) form one row again, so an effect
+  // keeps its id. Empty "no effect" markers are kept: applying them releases
+  // the fixtures from their effects in that category.
+  const effectRows = new Map<Effect, (string | number)[]>();
+  for (const { fId, snap } of maps.effects.values()) {
+    if (!effectRows.has(snap)) effectRows.set(snap, []);
+    effectRows.get(snap)!.push(fId);
   }
-
-  for (const [fId, modifiers] of fIdToModifiers.entries()) {
-    for (const mod of modifiers) {
-      const type = getCategoryType(mod.targetChannels[0] ?? 'PAN');
-      const identity = getModifierIdentity(mod);
-      const key = `modifier__${type}__${identity}`;
-
-      if (!categoriesMap.has(key)) {
-        // Strip targetFixtureIds from the snapshot and leave it up to the category grouping
-        categoriesMap.set(key, { type, fixtureIds: [], channels: [], modifiers: [{ ...mod, targetFixtureIds: [] }], isModifier: true });
-      } else {
-        // Just ensure the modifier is kept updated (since we keyed by identity, we just take the first)
-        categoriesMap.get(key)!.modifiers[0] = { ...mod, targetFixtureIds: [] };
-      }
-      
-      const entry = categoriesMap.get(key)!;
-      if (!entry.fixtureIds.includes(fId)) {
-        entry.fixtureIds.push(fId);
-      }
-    }
+  let effectIdx = 0;
+  for (const [snap, fixtureIds] of effectRows) {
+    categoriesMap.set(`effect__${effectIdx++}`, {
+      type: presetTypeForEffectCategory(snap.category),
+      fixtureIds,
+      channels: [],
+      effect: snap,
+    });
   }
 
   // Map to the final array, providing a dummy label (used internally only)

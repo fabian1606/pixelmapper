@@ -1,18 +1,17 @@
 /**
  * Device flows against the fake bridge (plan M6.3, M6.4): Add / Add all as
  * one undo step with mode by personality and the device's address,
- * conflicts by footprint, Assign free address (fixture follows on ACK) and
- * Auto-address in canvas order (one undo step, failures per device).
+ * conflicts by footprint and Auto-address in canvas order (one undo step,
+ * failures per device). The "Set up devices" flow is in `setup/setup.test.ts`.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { getFixture, listFixtures } from '@pixelmapper/extension-api';
 import { useHistory } from '~/components/engine/composables/use-history';
 import { addDevices } from './add-devices';
-import { assignFreeAddress, autoAddress, presentDeviceSpans } from './addressing';
+import { autoAddress, presentDeviceSpans } from './addressing';
 import { conflictsOf, deviceSpanOf } from './conflicts';
 import { readLink } from './link';
 import { createHarness, stubEngineGlobals, type Harness } from './testing/harness.test-support';
-import { RDM_PID } from '../bridge/rdm-constants';
 
 const A = '7FF0:00000001';
 const B = '7FF0:00000002';
@@ -87,48 +86,6 @@ describe('Conflicts (M6.4)', () => {
     expect(conflictsOf(span(A), listFixtures(), spans)).toEqual(['device XBAR500 LED Tube (U1.10)']);
     expect(conflictsOf(span(C), listFixtures(), spans)).toEqual([]);
     expect(deviceSpanOf(C, 'c', null, h.runtime.store.get(C)!.info)).toBeNull(); // no universe, no span
-  });
-});
-
-describe('Assign free address (M6.4)', () => {
-  it('moves an unlinked device to the first free gap; no fixture step when nothing moves', async () => {
-    h = await createHarness((t) => {
-      t.add(A, 1, { dmxStartAddress: 1 });
-      t.add(B, 1, { dmxStartAddress: 5 });
-    });
-    await addDevices(h.runtime, [A]);
-    // Unlinked B: the first gap after A (1–12) is 13; no fixture involved.
-    const description = history.lastDescription.value;
-    expect(await assignFreeAddress(h.runtime, B)).toBe(13);
-    expect(h.tubes.devices.get(B)!.info.dmxStartAddress).toBe(13);
-    expect(history.lastDescription.value).toBe(description);
-
-    // Linked A drifted to 200 on the device: its own fixture does not block 1, so the device goes
-    // back to 1 where the fixture already is — no history step.
-    h.tubes.devices.get(A)!.info.dmxStartAddress = 200;
-    await h.runtime.store.readInfo(A);
-    await assignFreeAddress(h.runtime, A);
-    expect(h.tubes.devices.get(A)!.info.dmxStartAddress).toBe(1);
-    expect(fixtureOf(A)!.localAddress).toBe(1);
-    expect(history.lastDescription.value).toBe(description);
-  });
-
-  it('lets the linked fixture follow the device and is undoable', async () => {
-    h = await createHarness((t) => {
-      t.add(A, 1, { dmxStartAddress: 1 });
-      t.add(B, 1, { dmxStartAddress: 5 });
-    });
-    await addDevices(h.runtime, [B]); // B's fixture at 5–16
-    const sets = h.tubes.sets.length;
-    expect(await assignFreeAddress(h.runtime, B)).toBe(13); // A occupies 1–12
-    expect(fixtureOf(B)!.localAddress).toBe(13);
-    expect(h.tubes.sets.slice(sets).map(s => [s.uid, s.pid, s.value])).toEqual([[B, RDM_PID.DMX_START_ADDRESS, 13]]);
-    await h.settle();
-    expect(h.tubes.sets).toHaveLength(sets + 1); // the follow is not sent back
-    history.undo();
-    await h.settle();
-    expect(fixtureOf(B)!.localAddress).toBe(5);
-    expect(h.tubes.devices.get(B)!.info.dmxStartAddress).toBe(5); // undo is a local change → pushed
   });
 });
 

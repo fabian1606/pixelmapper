@@ -24,6 +24,7 @@ export class UpdateFixtureTypesCommand implements Command {
   private swap(from: Fixture[], to: Fixture[]) {
     for (let i = 0; i < from.length; i++) {
       this.replaceNodeInTree(this.sceneNodes, from[i]!.id, to[i]!);
+      transferLinks(from[i]!, to[i]!);
     }
   }
 
@@ -40,5 +41,17 @@ export class UpdateFixtureTypesCommand implements Command {
       }
     }
     return false;
+  }
+}
+
+/**
+ * Hands the group links of `from` over to its replacement `to`, keeping each
+ * link's position, so a fixture swapped for a new instance stays a linked
+ * member of the same groups.
+ */
+function transferLinks(from: Fixture, to: Fixture) {
+  for (const group of [...from.linkedIn]) {
+    const index = group.removeLink(from);
+    if (index !== -1) group.addLink(to, index);
   }
 }

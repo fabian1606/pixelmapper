@@ -114,18 +114,20 @@ describe.skipIf(!HAS_BUN)('MCP end to end (CLI over stdio ⇄ app bridge client)
     expect(firstText(result)).toContain('2 fixtures');
   });
 
+  // Uses project.setBpm: the modifiers.* mutations are parked (effect-editor plan D3).
   it('applies a change as one undo step attributed to agent:mcp:<client>', async () => {
+    const before = readApi.bpm();
     const result = await mcp.callTool({
       name: 'apply',
-      arguments: { label: 'Wave', ops: [{ op: 'modifiers.add', input: { plugin: 'waveform', targets: { groupIds: ['g-all'] } } }] },
+      arguments: { label: 'Tempo', ops: [{ op: 'project.setBpm', input: { bpm: before === 140 ? 141 : 140 } }] },
     });
     expect(result.isError).toBeFalsy();
-    expect(readApi.modifiers()).toHaveLength(1);
-    expect(useHistory().lastDescription.value).toBe('AI: Wave');
+    expect(readApi.bpm()).not.toBe(before);
+    expect(useHistory().lastDescription.value).toBe('AI: Tempo');
     const actors = new Set(eventLog.list({ kind: 'operation' }).map(e => e.actor));
     expect([...actors].some(a => a.startsWith('agent:mcp:e2e'))).toBe(true);
     useHistory().undo();
-    expect(readApi.modifiers()).toHaveLength(0);
+    expect(readApi.bpm()).toBe(before);
   });
 
   it('serves guide topics through describe', async () => {

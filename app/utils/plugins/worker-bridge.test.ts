@@ -77,6 +77,8 @@ describe('watchdog', () => {
     now = 1500;
     wd.check();
     expect(onStall).toHaveBeenCalledTimes(1);
+    now = 2000;
+    wd.check();
     now = 2600;
     wd.check();
     expect(onStall).toHaveBeenCalledTimes(2);

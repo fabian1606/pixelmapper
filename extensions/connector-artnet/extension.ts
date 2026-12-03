@@ -14,7 +14,8 @@
  * exists (`retainArtNetDiscovery`), so users who never use Art-Net get no
  * bridge connection and no browser local-network prompt.
  *
- * Slots: node suggestions on the Connectors page, the RDM status badge in
+ * Slots: node suggestions and the RDM setup line ("Set up devices…") on the
+ * Connectors page, the RDM status badge in
  * the fixture list (D15) and the RDM section of the fixture inspector
  * (`selection:after`, below address and mode, D18) for fixtures linked to
  * a device.
@@ -33,12 +34,13 @@ import { EXTENSION_VERSION } from './version';
 import NodeConnectorSettings from './components/NodeConnectorSettings.vue';
 import NodeSuggestions from './components/NodeSuggestions.vue';
 import RdmStatusBadge from './components/RdmStatusBadge.vue';
+import RdmSetupBar from './components/setup/RdmSetupBar.vue';
 import RdmInspectorSection from './inspector/RdmInspectorSection.vue';
 
 export default defineExtension({
   id: 'connector-artnet',
   version: EXTENSION_VERSION,
-  apiVersion: '^1.5.0',
+  apiVersion: '^1.12.0',
   displayName: 'Art-Net output',
   description: 'Sends DMX universes as Art-Net through the Art-Net bridge (built into the desktop app, pmnet-bridge in the browser): to devices found on the network, or to a device IP that does not answer ArtPoll.',
   contributes: {
@@ -59,6 +61,9 @@ export default defineExtension({
     slots: [
       // Discovered devices without a connector, above the output connectors.
       { slot: 'connections/outputs:before', component: NodeSuggestions },
+      // RDM across all nodes: Scan and "Set up devices…" (the only way devices
+      // come into the project), shown once a node connector exists.
+      { slot: 'connections/outputs:before', component: RdmSetupBar },
       // RDM status of fixtures linked to a device (D15), only for those.
       { slot: 'scene/fixture:badges', component: RdmStatusBadge, when: s => !!readLink(s.fixture?.extensionData as never) },
       // RDM section of the fixture inspector (D18), below address and mode: the

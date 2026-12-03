@@ -3,13 +3,15 @@ import type { LiveWidget, LivePage } from '~/utils/live/types';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { useLiveBusStore } from '~/stores/live-bus-store';
 import { useEngineStore } from '~/stores/engine-store';
-import { findSectionFor, resolveSectionSource, memberKey, type SectionMembership } from '~/utils/live/sections';
+import { findSectionFor, resolveSectionSource, memberKey } from '~/utils/live/sections';
 import { getPresetMainColor } from '~/utils/engine/preset-color';
 import { setActivePreset, pressFlashPreset, releaseFlashPreset } from '~/components/engine/composables/preset-activation';
 import { setColorOverride, getEffectiveRGB } from '~/composables/live-ops/color-override-ops';
 import type { Preset } from '~/utils/engine/preset-types';
 import type { RGB } from '~/utils/live/color-utils';
 import type { RecolorFixture } from '~/utils/live/preset-recolor';
+import { lookupBinding, type BoundSlot } from '~/utils/live/section-bindings';
+import { usePageBindings } from '~/composables/live-ops/use-page-bindings';
 import { getPresetNaturalRGB } from '~/utils/live/color-utils';
 import { sectionTrigger } from '~/utils/live/button-actions';
 import { recordLiveStep } from '~/composables/live-ops/live-history';
@@ -23,17 +25,14 @@ function rgbEquals(a: RGB | null, b: RGB | null): boolean {
   return Math.abs(a.r - b.r) <= 1 && Math.abs(a.g - b.g) <= 1 && Math.abs(a.b - b.b) <= 1;
 }
 
-export interface BoundSlot {
-  membership: SectionMembership;
-  preset: Preset;
-  colorOverride?: RGB;
-  /** Slot-specific label that overrides the preset name (e.g. color name for auto-color slots). */
-  label?: string;
-}
+// The slot type lives next to the page-wide resolver; re-exported for existing importers.
+export type { BoundSlot } from '~/utils/live/section-bindings';
 
 /**
  * Resolve a section-bound slot for a given widget / twin-control. Pure —
- * no reactive subscription. Use inside computed() to make reactive.
+ * no reactive subscription. Resolves the whole section per call: fine for a
+ * single press, but repaints of many widgets should read the shared
+ * `usePageBindings()` map instead (same result, each section resolved once).
  */
 export function findBoundPreset(
   page: LivePage,
@@ -175,18 +174,11 @@ export function useSectionBinding(args: {
   const liveStore = useLiveModeStore();
   const engineStore = useEngineStore();
 
+  // Shared page-wide resolution: a preset switch no longer re-resolves the section once per button.
+  const pageBindings = usePageBindings();
   const bound = computed(() => {
-    const page = liveStore.activePage;
-    if (!page) return null;
     const w = args.widget();
-    return findBoundPreset(
-      page,
-      w.id,
-      args.controlId?.(),
-      engineStore.savedPresets,
-      engineStore.selectedPresetId,
-      engineStore.flatFixtures,
-    );
+    return lookupBinding(pageBindings.value, w.id, args.controlId?.())?.bound ?? null;
   });
 
   const membership = computed(() => bound.value?.membership ?? null);

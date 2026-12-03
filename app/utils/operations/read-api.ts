@@ -38,14 +38,20 @@ export interface FixtureInfo {
   z: number;
   /** Yaw in degrees (0–360). */
   rotation: number;
+  /** Tilt in degrees about the fixture's own local x axis (fixture frame, R = Ryaw·Rtilt·Rroll). */
+  tiltX: number;
+  /** Roll in degrees about the fixture's own local y axis (fixture frame; 90° stands an x-bar upright). */
+  rollZ: number;
   /** Number of heads / pixels (beams); 1 for single-head fixtures. */
   heads: number;
   /** Signatures modifiers can target on this fixture. */
   signatures: Signature[];
   /** Non-fine channel types (scalar targets), deduplicated. */
   channelTypes: ChannelType[];
-  /** Ids of all groups containing the fixture (innermost first). */
+  /** Ids of the groups on the fixture's primary chain (innermost first). */
   groupIds: Array<string | number>;
+  /** Ids of groups the fixture is linked into (and their ancestors), beyond `groupIds`. */
+  linkedGroupIds: Array<string | number>;
   universe: number;
   /** 1-based DMX start address within the universe. */
   address: number;
@@ -57,8 +63,10 @@ export interface GroupInfo {
   id: string | number;
   name: string;
   parentId: string | number | null;
-  /** All fixtures inside the group (deep). */
+  /** All fixtures inside the group (deep), linked members included. */
   fixtureIds: Array<string | number>;
+  /** Fixtures linked directly into this group (their primary group is elsewhere). */
+  linkedFixtureIds: Array<string | number>;
 }
 
 /** Compact saved-preset view (live button actions pick their trigger from the type). */
@@ -114,6 +122,16 @@ function groupChain(node: SceneNode): Array<string | number> {
   return out;
 }
 
+/** Groups a fixture is linked into (plus their ancestors), not on its primary chain. */
+function linkedGroupChain(f: Fixture): Array<string | number> {
+  const primary = new Set(groupChain(f));
+  const out = new Set<string | number>();
+  for (const g of f.linkedIn) {
+    for (let p: FixtureGroup | null = g; p; p = p.parent) if (!primary.has(p.id)) out.add(p.id);
+  }
+  return [...out];
+}
+
 /** Projects a fixture into its compact view. */
 export function fixtureInfo(f: Fixture): FixtureInfo {
   return {
@@ -125,10 +143,13 @@ export function fixtureInfo(f: Fixture): FixtureInfo {
     y: f.fixturePosition.y,
     z: f.positionZ ?? 0,
     rotation: f.rotation,
+    tiltX: f.tiltX || 0,
+    rollZ: f.rollZ || 0,
     heads: Math.max(1, f.beams?.length ?? 0),
     signatures: fixtureSignatures(f),
     channelTypes: [...new Set(f.channels.filter(c => !c.isFine).map(c => c.type))],
     groupIds: groupChain(f),
+    linkedGroupIds: linkedGroupChain(f),
     universe: f.universe,
     address: f.localAddress,
     channelCount: f.channels.length,
@@ -139,15 +160,10 @@ export function fixtureInfo(f: Fixture): FixtureInfo {
 function collectGroups(nodes: readonly SceneNode[], parentId: string | number | null, out: GroupInfo[]): void {
   for (const n of nodes) {
     if (!(n instanceof FixtureGroup)) continue;
-    const fixtureIds: Array<string | number> = [];
-    const walk = (children: readonly SceneNode[]) => {
-      for (const c of children) {
-        if (c instanceof FixtureGroup) walk(c.children);
-        else fixtureIds.push(c.id);
-      }
-    };
-    walk(n.children);
-    out.push({ id: n.id, name: n.name, parentId, fixtureIds });
+    // Members deep, linked ones included (see FixtureGroup.getAllFixtures).
+    const fixtureIds = n.getAllFixtures().map(f => f.id);
+    const linkedFixtureIds = n.links.map(f => f.id);
+    out.push({ id: n.id, name: n.name, parentId, fixtureIds, linkedFixtureIds });
     collectGroups(n.children, n.id, out);
   }
 }

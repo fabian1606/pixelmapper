@@ -2,7 +2,7 @@
 
 ## Overview
 
-All configuration from the engine-store to the render engine uses one compact binary format. The TypeScript encoder (`app/utils/connectors/binary-encoder.ts`) is the single source of truth; the parsers live in `rs-engine/core/src/bin_protocol.rs`.
+All configuration from the engine-store to the render engine uses one compact binary format. The TypeScript encoder (`app/utils/connectors/binary-encoder.ts`) is the single source of truth; the parsers live in `rs-engine/core/src/bin_protocol.rs` and serve both engine hosts (ADR 0005 D4): the WASM engine in the web worker and the native engine in the desktop app (`engine_dispatch`, the payload as raw IPC body). Output to devices (Art-Net frame sets, ESP serial/WebSocket frames) uses other formats, see [engine.md](engine.md#output-sinks-adr-0005-d2-d5) and `extensions/connector-esp/protocol.ts`.
 
 > **Plugin-system change (plan P3):** `TYPE_FX_BIN` was replaced by `TYPE_MODIFIERS_BIN` (same id 0x16) and the layout packet moved to v2. The ESP32 firmware still parses the old formats, so on-device rendering is broken until plan P6.2 (the ESP becomes a pure output device per ADR 0001); DMX output streamed from the browser is unaffected.
 
@@ -19,30 +19,32 @@ Every packet is wrapped in a 5-byte header:
 - `len` — payload length as little-endian u16
 - `payload` — type-specific binary data
 
-The ESP32 strips the header via a state-machine parser (`processByte` in `main.cpp`), then passes only the raw payload to `engine_dispatch`. The WASM path calls `dispatch_bin` directly with `packet.subarray(5)` to skip the header.
+The ESP32 firmware strips the header via a state-machine parser (`processByte` in `main.cpp`). The engine hosts get the payload without the header: the worker calls `dispatch_bin`, the native host's `engine_dispatch` takes the packet type in a header.
 
 ## Packet Types
 
 | Constant | Value | Description |
 |----------|-------|-------------|
-| `TYPE_BPM` | `0x10` | Global BPM (f32 LE) |
-| `TYPE_TIMESYNC` | `0x13` | Clock alignment for ESP32 (f32 LE, elapsed ms) |
+| `TYPE_BPM` | `0x10` | Global BPM (f32 LE) — firmware only; the app sets the tempo with the host's `setBpm` |
+| `TYPE_TIMESYNC` | `0x13` | Clock alignment (f32 LE, elapsed ms) — firmware only, no longer sent by the app |
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
-| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel |
-| `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins) |
-| `TYPE_INTENSITY_BIN` | `0x17` | Intensity factors of master / group dimmers (ABI 4) |
+| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
+| `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v3 since ABI 7) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v6 since ABI 9) |
+| `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
+| `TYPE_OVERRIDES_BIN` | `0x19` | Fader overrides on the final output (ABI 10, ADR 0005 D1) |
+| `TYPE_HIGHLIGHT_BIN` | `0x1A` | Highlight blink slots on the final output (ABI 10, ADR 0005 D1) |
 
 Removed: `TYPE_FX_BIN` (0x16, legacy effects). The worker additionally receives plugin modules (`plugin-load`) and, next to each modifiers packet, the plugin table (index → content hash); these are worker messages, not framed packets.
 
 ## Send Policy
 
-Packets are sent **only on change**, tracked via revision counters in `engine-store.ts`:
+Packets are sent **only on change**, tracked via revision counters (and input identities for 0x18–0x1A) in `engine-store.ts`. Since ADR 0005 P1 a change is dispatched in a microtask of the same task (coalesced, one dispatch per packet type per task), not on the next animation frame (see [engine.md](engine.md#engine-storets--packets-and-dispatch)):
 
-- On first connect: all packets sent immediately
-- Subsequent frames: only the packet whose revision changed is sent
-- Timesync (ESP32 only): every 120 frames (~2 s at 60 fps)
+- On engine start (and on a worker respawn / native engine rebuild): all packets, replayed by the host
+- Afterwards: only the packet whose inputs changed
 
-This makes steady-state bandwidth negligible — typically just 9 bytes every 2 seconds.
+In steady state nothing is sent.
 
 ## Payload Formats
 
@@ -56,7 +58,7 @@ Total: 4 bytes payload.
 ```
 [elapsed_ms: f32 LE]
 ```
-ESP32-only. Used for clock alignment via exponential smoothing: `offset = offset * 0.85 + newOffset * 0.15`.
+Firmware only (not sent by the app). Used for clock alignment via exponential smoothing: `offset = offset * 0.85 + newOffset * 0.15`.
 
 ### TYPE_LAYOUT_BIN (0x14, v3)
 ```
@@ -86,7 +88,7 @@ Per fixture 8 bytes, per channel 24 bytes. Example: 20 fixtures × 4 channels = 
 
 v3 (ABI 1.3) added `meters_per_unit` and `world_z`. The engine derives the *room* (bounding box of all channel x/y) from the layout and passes it to plugins as `Frame.worldAspect`/`worldDepth`/`metersPerUnit` and per-sample `Sample.z`/`u`/`v` (see `architecture/adr/0001-*.md`, ABI 1.3).
 
-### TYPE_CHAN_BIN (0x15)
+### TYPE_CHAN_BIN (0x15, v2)
 ```
 [entry_count: u16 LE]
 for each entry:
@@ -103,28 +105,59 @@ for each entry:
 [step_duration: SpeedConfig]
 [fade_duration: SpeedConfig]
 [step_values: f32 LE] × steps_count
+[playback: u8]             // v2: 0 loop, 1 pingpong, 2 once-hold
+[cycle: f32 LE]            // v2: common restart length of the effect, step_duration's unit (0 = none)
+[length_count: u8]         // v2: own step lengths (0 = all steps last step_duration)
+[step_length: f32 LE] × length_count   // step_duration's unit; missing entries = step_duration
 ```
+
+v2 (ABI 2, effect-editor plan §3.1) appends the last four fields; there is no version byte, the ABI handshake guarantees both sides agree. The steps section is the sum of the step lengths; timing in [engine.md](engine.md#effect-timing-abi-2).
 
 **SpeedConfig encoding:**
 ```
-[mode: u8]                 // 0=Time, 1=Beat, 2=Infinite
+[mode: u8]                 // 0=Time, 1=Beat (2 = former Infinite: parsed as beat length 0 = static)
 [time_ms: f32 LE]
 [beat_value: f32 LE]
 [beat_offset: f32 LE]
 ```
 
-Channels with identical `chaserConfig` objects are grouped into a single entry by `buildChannelsBin`. This is critical for packet size: if all 80 channels have the same value (common case), the packet contains just **1 entry** regardless of fixture count.
+Channels with identical `chaserConfig` objects (all encoded fields, v2 fields included) are grouped into a single entry by `buildChannelsBin`. This is critical for packet size: if all 80 channels have the same value (common case), the packet contains just **1 entry** regardless of fixture count.
 
-### TYPE_INTENSITY_BIN (0x17)
+### TYPE_INTENSITY_BIN (0x18)
 
 `u32 count; { u32 dmxIndex; f32 factor (0..1) }` — replaces the whole list; channels not listed stay at full (an empty list = no dimming). Built by `utils/engine/intensity.ts` (factor = master × covering group levels; DIMMER channels, or COLOR channels of fixtures without one). The engine multiplies the working values after the modifiers, before the range remap, so the DMX output and the 2D canvas preview both show it.
 
+### TYPE_OVERRIDES_BIN (0x19)
+
+```
+[count: u32 LE]
+for each override:
+  [dmx_index: u32 LE]      // 0-based absolute buffer index
+  [value: u8]              // raw DMX value (the encoder rounds + clamps to 0–255)
+```
+
+Replaces the whole list; count 0 = no overrides. Built by `encodeOverrides(overrideMap)` (`utils/engine/overrides.ts`). The engine writes each value onto `dmx_buffer` after the range remap (patched or not; indexes beyond the buffer are ignored), so the DMX output and the canvas show it. Truncated payloads and trailing bytes are rejected (-1). 5 bytes per entry.
+
+### TYPE_HIGHLIGHT_BIN (0x1A)
+
+```
+[half_period_ms: f32 LE]   // blink half period (encoder: HIGHLIGHT_HALF_PERIOD_MS = 250; ≤ 0 / NaN → 250)
+[count: u32 LE]
+for each slot:
+  [dmx_index: u32 LE]      // 0-based absolute buffer index
+  [on: u8]                 // value in the lit half (white / open)
+  [off: u8]                // value in the dark half (0; shutter and color wheel keep their open value)
+```
+
+Replaces the whole list; count 0 = no highlight. Built by `encodeHighlight(buildHighlightSlots(fixtures))` (`utils/engine/highlight-overlay.ts`). Applied after the overrides (on top of everything): `on` while `floor(wall_ms / half_period_ms) % 2 == 0`, with `wall_ms` the worker's `Date.now()` passed by `WasmEngine.set_wall_clock` before each render. Truncated payloads and trailing bytes are rejected (-1). 8 + 6 bytes per slot.
+
 ### TYPE_MODIFIERS_BIN (0x16)
 ```
-[version: u8]              // 2 (version 1 with the direction block is still parsed and mapped)
+[version: u8]              // 3 (version 2 without the view byte and version 1 with the direction block are still parsed, view = top)
 [count: u16 LE]
 for each instance:
   [key: u32 LE]            // FNV-1a of the instance id (runtime instance id, seeds)
+  [view: u8]               // v3: view face (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right; unknown = top)
   [plugin_index: u16 LE]   // index into the plugin table sent with the packet
   [signature: u8]          // 0 = scalar, 1 = rgb, 2 = panTilt
   [output: u8]             // 0 = bipolar, 1 = absolute, 2 = scale (from the manifest)
@@ -149,9 +182,71 @@ for each instance:
   [param: f32 LE] × param_count          // manifest params, encoded in schema order
 ```
 
-Instances whose plugin manifest is unknown to the client are skipped until the plugin resolves. Ranks are resolved in TS (`resolveDistribution`) and sent for targeted fixtures only. Params are encoded by `encodeParams(schema, values, { ticks: rankCount })` (`@pixelmapper/plugin-toolchain/params`): number/int/bool/enum(index)/angle 1 slot, point 2, color 3, curve 128 (LUT over its domain), gradient 33, steps 18. Fixed size per instance: 66 bytes + 4 × rank entries + types + mask + 4 × params.
+Instances whose plugin manifest is unknown to the client are skipped until the plugin resolves. Ranks are resolved in TS (`resolveDistribution`, on the fixture origins projected onto the instance's view face) and sent for targeted fixtures only. The handle (`origin`/`end`) is in the canvas coordinates of the instance's face (see *View faces* below). Params are encoded by `encodeParams(schema, values, { ticks: rankCount })` (`@pixelmapper/plugin-toolchain/params`): number/int/bool/enum(index)/angle 1 slot, point 2, color 3, curve 128 (LUT over its domain), gradient 33, steps 18. Fixed size per instance: 67 bytes + 4 × rank entries + types + mask + 4 × params.
 
 **Size budget:** the u16 frame length caps the payload at 64 KB (the encoder throws beyond). Example: 8 ordered Wave instances on 200 fixtures (two curves each) stay below 16 KB.
+
+### TYPE_EFFECTS_BIN (0x17)
+
+Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the pattern `group` unit and the "fixtures in each group" repeat).
+
+Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture; the engine accepts only version 6.
+
+```
+[version: u8]              // 6
+[count: u16 LE]
+for each effect:
+  [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
+  [type_count: u8]
+  [channel_type_id: u8] × type_count     // the category's channel types (CHANNEL_CATEGORIES)
+  [mask_bytes: u16 LE]                   // always sent by the encoder (0 = all fixtures)
+  [mask: u8] × mask_bytes                // bit i → fixture with group_index i
+  [motion timing]                        // timing = SpeedConfig, [playback: u8], [cycle: f32 LE]
+  [texture timing]                       //   cycle: common restart in the layer's unit (0 = none)
+  [segment_count: u16 LE]
+  for each segment:
+    [start: f32][end: f32]               // window on the motion progress (0–1)
+    [view: u8]                           // v5: segment's view face (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right; unknown = top)
+    [blend: u8]                          // v6: 0 add, 1 multiply (mask), 2 subtract (cut out), 3 max, 4 min, 5 override; unknown = add
+    [row: u16 LE]                        // v6: timeline row (0 = top); the engine composites bottom → top
+    [kind: u8]                           // 0 travel, 1 expand, 2 rotate, 3 pattern
+    [front: u8]                          // 0 band, 1 ring, 2 spot (encoder: spot ⇔ width set on travel/rotate)
+    [origin_x, origin_y, target_x, target_y: f32]   // canvas coordinates of the segment's view face; no target → origin
+    [radius: f32]                        // expand; rotate spot: orbit radius (0 → |target − origin|, else 0.25)
+    [width: f32]                         // v2: spot width (world units), 0 = no spot
+    [attack, hold, release, gap: f32]    // envelope weights (normalized by the engine)
+    [repeat: u16]                        // ≥ 1
+    [easing: u8]                         // 0 linear, 1 ease-in, 2 ease-out, 3 ease-in-out
+    [strength: f32]                      // 0–1
+    [pattern_order: u8][pattern_fold: u8]    // 0 drawn, 1 patch; fold n = every n-th, 0 = pairs / halves / random (informational)
+    [rank_count: u16 LE]                 // v2: distinct folded ranks (s = rank / rank_count)
+    [rank_entries: u16 LE]               // pattern only: ranks resolved + folded in TS (effects/pattern.ts)
+    ([fixture_index: u16 LE][head: u16 LE][rank: u16 LE]) × rank_entries
+                                         // v3: head = beam index (layout head index), 0xFFFF = every head
+                                         //   of the fixture; a head rank wins over its fixture's rank;
+                                         //   samples without a rank stay dark
+  [texture_count: u16 LE]
+  for each texture:
+    [start: f32][end: f32]               // window on the texture progress (0–1)
+    [view: u8]                           // v5: texture's view face (area and noise positions in it; unknown = top)
+    [blend: u8]                          // v6: as for segments (encoder sends multiply, max, min or override)
+    [row: u16 LE]                        // v6: timeline row (0 = top)
+    [kind: u8]                           // 0 noise, 1 sparkle, 2 strobe
+    [anchor: u8]                         // 0 progress, 1 front (× summed motion mask), 2 space (× area weight)
+    [area_x, area_y, area_w, area_h: f32] // v2: center + full size of the space anchor, texture's face (zeros otherwise)
+    [strength: f32 LE] × 32              // strength curve sampled at i / 31 (empty curve = 1)
+    [param: f32 LE] × 8                  // noise: frequency, variation, coherence, sync, hardness, rate (steps per beat, default 8), 0, 0
+                                         // sparkle: density (0–1 per 1/8-beat slot), decay (0–1 → 0.05–2 beats), 0…
+                                         // strobe: rate (period in beats, or Hz in a time-mode texture layer; 0 = 1/4 beat / 10 Hz), flash (on fraction), scatter (0–1), 0…
+```
+
+Sizes: 47 bytes per effect + types + mask, 67 per segment (+ 6 per rank), 190 per texture.
+
+**Element blend (v6):** the parser sorts segments and textures by `row`, highest first (stable; texture seeds keep the wire index), and composites them bottom → top (`rs-engine/core/src/blend.rs`). Motion starts at 0 and blends each active content segment's value `v` (strength × envelope × spot falloff; 0 where a pattern has no rank), then multiplies by every multiply (Intersect) segment's `v` and every subtract segment's `1 − v` whatever their row; textures start at 1 and blend each gain `1 − k × (1 − n)` (textures with `k` 0 at a sample are skipped), and the mask is scaled by the texture result. Inactive elements are transparent. The defaults (motion `add`, texture `multiply`) reproduce v5. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
+
+### View faces (0x16 v3, 0x17 v5)
+
+Every modifier instance and every effect *element* (motion segment, texture, step gradient) computes in 2D on the projection of the heads onto its *view face* (view faces plan, Phase 5; table in `app/utils/views/view-faces.ts`, mirrored by `rs-engine/core/src/view.rs`, shared vectors `view_vectors.json`). The host stores the face on the instance (`ModifierInstance.view`) and on each element (`MotionSegment.view`, `Texture.view`, `StepGradient.view`; missing = top, a new element takes the current canvas face) and sends its id: 0x16 one byte per instance, 0x17 v5 one byte per segment and per texture (gradients are baked into the step values on the host, in the gradient's face). One effect can mix faces: segments in different rows still add up into one mask (e.g. a `pattern` in top selecting towers plus a `travel` in front sweeping floor → top). Origins, targets, handles, areas and pattern ranks are in the element's face canvas coordinates (u right, v down; side faces have v = −height); pattern ranks are computed per segment on the heads projected onto the segment's face. `top` is the identity, so top-view projects encode the same coordinates as before. The layout packet is unchanged: it carries the true 3D head positions and the engine projects them.
 
 ## Channel Type IDs
 
@@ -180,4 +275,4 @@ At 921,600 baud = **115,200 bytes/sec**:
 | 40 fixtures, 4ch, 8 steps (grouped) | layout ~3,527B + channels ~300B + modifiers ~800B | ~39 ms |
 | 40 fixtures, 4ch, 8 steps (all unique) | layout ~3,527B + channels ~9,600B + modifiers ~800B | ~120 ms |
 
-After the initial sync, only changed packets are sent. Moving a single fixture → only `TYPE_LAYOUT_BIN` + `TYPE_CHAN_BIN` resent. Changing a modifier → only `TYPE_MODIFIERS_BIN` resent.
+After the initial sync, only changed packets are sent. Moving a single fixture → only `TYPE_LAYOUT_BIN` + `TYPE_CHAN_BIN` resent. Changing a modifier → only `TYPE_MODIFIERS_BIN` resent. Changing an effect's motion or texture → only `TYPE_EFFECTS_BIN` resent.

@@ -24,6 +24,8 @@ export const FixtureInfoSchema = z.object({
   y: z.number().describe('Normalized world y 0–1 (top→bottom on the 2D canvas).'),
   z: z.number().describe('Height above the floor, normalized like x/y.'),
   rotation: z.number().describe('Yaw in degrees.'),
+  tiltX: z.number().describe('Tilt in degrees about the fixture\'s own local x axis (fixture frame: R = yaw · tilt · roll). A bar with heads along x keeps its heads level.'),
+  rollZ: z.number().describe('Roll in degrees about the fixture\'s own local y axis (fixture frame). 90° stands a bar with heads along x upright (heads run vertically).'),
   heads: z.number().int().describe('Number of heads / pixels.'),
   signatures: z.array(SignatureSchema),
   channelTypes: z.array(z.string()),

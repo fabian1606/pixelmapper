@@ -37,6 +37,16 @@ export function formatIpv4(value: number): string {
   return [v >>> 24, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff].join('.');
 }
 
+/**
+ * True when `text` is an IPv4 address a device can have: a dotted quad,
+ * neither the unspecified nor the limited broadcast address (Art-Net 4
+ * sends ArtDmx unicast only). Used by “Add by IP” and “Reconnect at IP”.
+ */
+export function isDeviceIp(text: string): boolean {
+  const value = parseIpv4(text);
+  return value !== null && value !== 0 && value !== 0xFFFFFFFF;
+}
+
 // ── Masks ──────────────────────────────────────
 
 /** Mask of a prefix length (0–32) as an unsigned 32-bit number. */

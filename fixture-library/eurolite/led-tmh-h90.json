@@ -1,0 +1,357 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "LED TMH-H90",
+  "shortName": "TMH-H90",
+  "categories": ["Moving Head", "Color Changer"],
+  "meta": {
+    "authors": ["Pixelmapper"],
+    "createDate": "2026-11-11",
+    "lastModifyDate": "2026-11-11"
+  },
+  "comment": "Hybrid spot/wash moving head: 90 W cold white COB spot (color wheel, static + rotating gobo wheel, 3-facet prism, focus) and a ring of 6 x 10 W RGBWA/UV wash LEDs. Channel layout from manual 00131337 v1.0 (25-channel mode). Wash beam angle 20°/38°.",
+  "links": {
+    "productPage": [
+      "https://www.steinigke.de/en/mpn51786077-eurolite-led-tmh-h90-hybrid-moving-head-spot-wash-cob.html"
+    ],
+    "other": [
+      "https://www.manualslib.de/manual/782462/Eurolite-Tmh-H90.html"
+    ]
+  },
+  "physical": {
+    "dimensions": [250, 360, 220],
+    "weight": 6.4,
+    "power": 135,
+    "DMXconnector": "3-pin",
+    "bulb": {
+      "type": "LED"
+    },
+    "lens": {
+      "degreesMinMax": [13, 13]
+    }
+  },
+  "wheels": {
+    "Color Wheel": {
+      "slots": [
+        { "type": "Open" },
+        { "type": "Color", "name": "Red", "colors": ["#ff0000"] },
+        { "type": "Color", "name": "Green", "colors": ["#00ff00"] },
+        { "type": "Color", "name": "Blue", "colors": ["#0000ff"] },
+        { "type": "Color", "name": "Yellow", "colors": ["#ffff00"] },
+        { "type": "Color", "name": "Orange", "colors": ["#ff8000"] },
+        { "type": "Color", "name": "Light blue", "colors": ["#80c0ff"] },
+        { "type": "Color", "name": "Magenta", "colors": ["#ff00ff"] }
+      ]
+    },
+    "Static Gobo Wheel": {
+      "slots": [
+        { "type": "Open" },
+        { "type": "Gobo", "name": "Gobo 1" },
+        { "type": "Gobo", "name": "Gobo 2" },
+        { "type": "Gobo", "name": "Gobo 3" },
+        { "type": "Gobo", "name": "Gobo 4" },
+        { "type": "Gobo", "name": "Gobo 5" },
+        { "type": "Gobo", "name": "Gobo 6" },
+        { "type": "Gobo", "name": "Gobo 7" }
+      ]
+    },
+    "Rotating Gobo Wheel": {
+      "slots": [
+        { "type": "Open" },
+        { "type": "Gobo", "name": "Rotating gobo 1" },
+        { "type": "Gobo", "name": "Rotating gobo 2" },
+        { "type": "Gobo", "name": "Rotating gobo 3" },
+        { "type": "Gobo", "name": "Rotating gobo 4" },
+        { "type": "Gobo", "name": "Rotating gobo 5" },
+        { "type": "Gobo", "name": "Rotating gobo 6" }
+      ]
+    }
+  },
+  "availableChannels": {
+    "Pan": {
+      "fineChannelAliases": ["Pan fine"],
+      "defaultValue": "50%",
+      "capability": {
+        "type": "Pan",
+        "angleStart": "0deg",
+        "angleEnd": "540deg"
+      }
+    },
+    "Tilt": {
+      "fineChannelAliases": ["Tilt fine"],
+      "defaultValue": "50%",
+      "capability": {
+        "type": "Tilt",
+        "angleStart": "0deg",
+        "angleEnd": "200deg"
+      }
+    },
+    "Pan/Tilt Speed": {
+      "capability": {
+        "type": "PanTiltSpeed",
+        "speedStart": "fast",
+        "speedEnd": "slow"
+      }
+    },
+    "Spot Dimmer": {
+      "capability": {
+        "type": "Intensity"
+      }
+    },
+    "Spot Strobe": {
+      "capabilities": [
+        {
+          "dmxRange": [0, 10],
+          "type": "ShutterStrobe",
+          "shutterEffect": "Open"
+        },
+        {
+          "dmxRange": [11, 255],
+          "type": "ShutterStrobe",
+          "shutterEffect": "Strobe",
+          "speedStart": "2Hz",
+          "speedEnd": "22Hz"
+        }
+      ]
+    },
+    "Color Wheel": {
+      "capabilities": [
+        { "dmxRange": [0, 4], "type": "WheelSlot", "slotNumber": 1, "comment": "Open / white" },
+        { "dmxRange": [5, 9], "type": "WheelSlot", "slotNumber": 1.5 },
+        { "dmxRange": [10, 14], "type": "WheelSlot", "slotNumber": 2 },
+        { "dmxRange": [15, 19], "type": "WheelSlot", "slotNumber": 2.5 },
+        { "dmxRange": [20, 24], "type": "WheelSlot", "slotNumber": 3 },
+        { "dmxRange": [25, 29], "type": "WheelSlot", "slotNumber": 3.5 },
+        { "dmxRange": [30, 34], "type": "WheelSlot", "slotNumber": 4 },
+        { "dmxRange": [35, 39], "type": "WheelSlot", "slotNumber": 4.5 },
+        { "dmxRange": [40, 44], "type": "WheelSlot", "slotNumber": 5 },
+        { "dmxRange": [45, 49], "type": "WheelSlot", "slotNumber": 5.5 },
+        { "dmxRange": [50, 54], "type": "WheelSlot", "slotNumber": 6 },
+        { "dmxRange": [55, 59], "type": "WheelSlot", "slotNumber": 6.5 },
+        { "dmxRange": [60, 64], "type": "WheelSlot", "slotNumber": 7 },
+        { "dmxRange": [65, 69], "type": "WheelSlot", "slotNumber": 7.5 },
+        { "dmxRange": [70, 74], "type": "WheelSlot", "slotNumber": 8 },
+        { "dmxRange": [75, 79], "type": "WheelSlot", "slotNumber": 8.5, "comment": "Magenta + white" },
+        {
+          "dmxRange": [80, 167],
+          "type": "WheelRotation",
+          "speedStart": "fast CW",
+          "speedEnd": "slow CW",
+          "comment": "Rainbow effect"
+        },
+        {
+          "dmxRange": [168, 255],
+          "type": "WheelRotation",
+          "speedStart": "slow CCW",
+          "speedEnd": "fast CCW",
+          "comment": "Rainbow effect"
+        }
+      ]
+    },
+    "Static Gobo Wheel": {
+      "capabilities": [
+        { "dmxRange": [0, 9], "type": "WheelSlot", "slotNumber": 1 },
+        { "dmxRange": [10, 19], "type": "WheelSlot", "slotNumber": 2 },
+        { "dmxRange": [20, 29], "type": "WheelSlot", "slotNumber": 3 },
+        { "dmxRange": [30, 39], "type": "WheelSlot", "slotNumber": 4 },
+        { "dmxRange": [40, 49], "type": "WheelSlot", "slotNumber": 5 },
+        { "dmxRange": [50, 59], "type": "WheelSlot", "slotNumber": 6 },
+        { "dmxRange": [60, 69], "type": "WheelSlot", "slotNumber": 7 },
+        { "dmxRange": [70, 79], "type": "WheelSlot", "slotNumber": 8 },
+        { "dmxRange": [80, 89], "type": "WheelShake", "slotNumber": 2, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [90, 99], "type": "WheelShake", "slotNumber": 3, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [100, 109], "type": "WheelShake", "slotNumber": 4, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [110, 119], "type": "WheelShake", "slotNumber": 5, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [120, 129], "type": "WheelShake", "slotNumber": 6, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [130, 139], "type": "WheelShake", "slotNumber": 7, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [140, 149], "type": "WheelShake", "slotNumber": 8, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [150, 202], "type": "WheelRotation", "speedStart": "fast CCW", "speedEnd": "slow CCW" },
+        { "dmxRange": [203, 255], "type": "WheelRotation", "speedStart": "slow CW", "speedEnd": "fast CW" }
+      ]
+    },
+    "Rotating Gobo Wheel": {
+      "capabilities": [
+        { "dmxRange": [0, 9], "type": "WheelSlot", "slotNumber": 1 },
+        { "dmxRange": [10, 19], "type": "WheelSlot", "slotNumber": 2 },
+        { "dmxRange": [20, 29], "type": "WheelSlot", "slotNumber": 3 },
+        { "dmxRange": [30, 39], "type": "WheelSlot", "slotNumber": 4 },
+        { "dmxRange": [40, 49], "type": "WheelSlot", "slotNumber": 5 },
+        { "dmxRange": [50, 59], "type": "WheelSlot", "slotNumber": 6 },
+        { "dmxRange": [60, 69], "type": "WheelSlot", "slotNumber": 7 },
+        { "dmxRange": [70, 79], "type": "WheelShake", "slotNumber": 2, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [80, 89], "type": "WheelShake", "slotNumber": 3, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [90, 99], "type": "WheelShake", "slotNumber": 4, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [100, 109], "type": "WheelShake", "slotNumber": 5, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [110, 119], "type": "WheelShake", "slotNumber": 6, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [120, 129], "type": "WheelShake", "slotNumber": 7, "shakeSpeedStart": "slow", "shakeSpeedEnd": "fast" },
+        { "dmxRange": [130, 192], "type": "WheelRotation", "speedStart": "fast CCW", "speedEnd": "slow CCW" },
+        { "dmxRange": [193, 255], "type": "WheelRotation", "speedStart": "slow CW", "speedEnd": "fast CW" }
+      ]
+    },
+    "Rotating Gobo Rotation": {
+      "capabilities": [
+        {
+          "dmxRange": [0, 127],
+          "type": "WheelSlotRotation",
+          "wheel": "Rotating Gobo Wheel",
+          "angleStart": "0%",
+          "angleEnd": "100%",
+          "comment": "Gobo indexing"
+        },
+        {
+          "dmxRange": [128, 190],
+          "type": "WheelSlotRotation",
+          "wheel": "Rotating Gobo Wheel",
+          "speedStart": "fast CW",
+          "speedEnd": "slow CW"
+        },
+        {
+          "dmxRange": [191, 192],
+          "type": "WheelSlotRotation",
+          "wheel": "Rotating Gobo Wheel",
+          "speed": "stop"
+        },
+        {
+          "dmxRange": [193, 255],
+          "type": "WheelSlotRotation",
+          "wheel": "Rotating Gobo Wheel",
+          "speedStart": "slow CCW",
+          "speedEnd": "fast CCW"
+        }
+      ]
+    },
+    "Focus": {
+      "capability": {
+        "type": "Focus",
+        "distanceStart": "far",
+        "distanceEnd": "near"
+      }
+    },
+    "Prism": {
+      "capabilities": [
+        {
+          "dmxRange": [0, 127],
+          "type": "NoFunction"
+        },
+        {
+          "dmxRange": [128, 136],
+          "type": "Prism",
+          "comment": "3-facet prism"
+        },
+        {
+          "dmxRange": [137, 255],
+          "type": "Prism",
+          "speedStart": "slow CW",
+          "speedEnd": "fast CW",
+          "comment": "3-facet prism rotation"
+        }
+      ]
+    },
+    "Internal Programs": {
+      "capabilities": [
+        { "dmxRange": [0, 5], "type": "NoFunction" },
+        { "dmxRange": [6, 55], "type": "Effect", "effectName": "Internal program 1" },
+        { "dmxRange": [56, 105], "type": "Effect", "effectName": "Internal program 2" },
+        { "dmxRange": [106, 155], "type": "Effect", "effectName": "Internal program 3" },
+        { "dmxRange": [156, 205], "type": "Effect", "effectName": "Internal program 4" },
+        { "dmxRange": [206, 255], "type": "Effect", "effectName": "Random internal program" }
+      ]
+    },
+    "Wash Dimmer": {
+      "capability": {
+        "type": "Intensity"
+      }
+    },
+    "Wash Strobe": {
+      "capabilities": [
+        {
+          "dmxRange": [0, 10],
+          "type": "ShutterStrobe",
+          "shutterEffect": "Open"
+        },
+        {
+          "dmxRange": [11, 255],
+          "type": "ShutterStrobe",
+          "shutterEffect": "Strobe",
+          "speedStart": "2Hz",
+          "speedEnd": "22Hz"
+        }
+      ]
+    },
+    "Red": {
+      "capability": { "type": "ColorIntensity", "color": "Red" }
+    },
+    "Green": {
+      "capability": { "type": "ColorIntensity", "color": "Green" }
+    },
+    "Blue": {
+      "capability": { "type": "ColorIntensity", "color": "Blue" }
+    },
+    "White": {
+      "capability": { "type": "ColorIntensity", "color": "White" }
+    },
+    "Amber": {
+      "capability": { "type": "ColorIntensity", "color": "Amber" }
+    },
+    "UV": {
+      "capability": { "type": "ColorIntensity", "color": "UV" }
+    },
+    "Wash Color Programs": {
+      "capabilities": [
+        { "dmxRange": [0, 49], "type": "NoFunction" },
+        { "dmxRange": [50, 99], "type": "Effect", "effectName": "Internal color program 1" },
+        { "dmxRange": [100, 149], "type": "Effect", "effectName": "Internal color program 2" },
+        { "dmxRange": [150, 199], "type": "Effect", "effectName": "Internal color program 3" },
+        { "dmxRange": [200, 249], "type": "Effect", "effectName": "Internal color program 4" },
+        { "dmxRange": [250, 255], "type": "Effect", "effectName": "Internal color program 5" }
+      ]
+    },
+    "Wash Program Speed": {
+      "capability": {
+        "type": "EffectSpeed",
+        "speedStart": "slow",
+        "speedEnd": "fast"
+      }
+    },
+    "Reset": {
+      "capabilities": [
+        { "dmxRange": [0, 25], "type": "NoFunction" },
+        { "dmxRange": [26, 76], "type": "Maintenance", "comment": "Reset others" },
+        { "dmxRange": [77, 127], "type": "Maintenance", "comment": "Reset Pan/Tilt" },
+        { "dmxRange": [128, 255], "type": "Maintenance", "comment": "Reset all" }
+      ]
+    }
+  },
+  "modes": [
+    {
+      "name": "25-channel",
+      "shortName": "25ch",
+      "channels": [
+        "Pan",
+        "Pan fine",
+        "Tilt",
+        "Tilt fine",
+        "Pan/Tilt Speed",
+        "Spot Dimmer",
+        "Spot Strobe",
+        "Color Wheel",
+        "Static Gobo Wheel",
+        "Rotating Gobo Wheel",
+        "Rotating Gobo Rotation",
+        "Focus",
+        "Prism",
+        "Internal Programs",
+        "Wash Dimmer",
+        "Wash Strobe",
+        "Red",
+        "Green",
+        "Blue",
+        "White",
+        "Amber",
+        "UV",
+        "Wash Color Programs",
+        "Wash Program Speed",
+        "Reset"
+      ]
+    }
+  ]
+}

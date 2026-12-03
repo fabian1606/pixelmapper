@@ -22,11 +22,18 @@ const TYPE_LABELS: Record<string, string> = {
   overwrite: 'Overwrite preset',
 };
 
+/** True for a captured effect snapshot (plain object). */
+function isEffectObject(value: unknown): boolean {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** "Color · Dimmer · 2 effects · 12 fixtures" (defensive against old snapshots). */
 export function presetSummary(preset: Preset): string {
   const cats = Array.isArray(preset.categories) ? preset.categories.filter(c => c && typeof c === 'object') : [];
-  const kinds = [...new Set(cats.filter(c => !c.isModifier).map(c => CATEGORY_LABELS[c.type] ?? 'Other'))];
-  const effects = cats.reduce((n, c) => n + (Array.isArray(c.modifiers) ? c.modifiers.length : 0), 0);
+  // Legacy snapshots may still contain modifier-only categories; they program no channel kind.
+  const kinds = [...new Set(cats.filter(c => !(c as { isModifier?: boolean }).isModifier).map(c => CATEGORY_LABELS[c.type] ?? 'Other'))];
+  // One effect per category at most (`PresetCategory.effect`).
+  const effects = cats.filter(c => isEffectObject((c as { effect?: unknown }).effect)).length;
   const fixtures = new Set(cats.flatMap(c => (Array.isArray(c.fixtureIds) ? c.fixtureIds.map(String) : []))).size;
   const parts = [...kinds];
   if (effects) parts.push(`${effects} ${effects === 1 ? 'effect' : 'effects'}`);

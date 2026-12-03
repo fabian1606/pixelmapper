@@ -2,13 +2,20 @@
 import { describe, expect, it } from 'vitest';
 import type { PresetCategory } from '~/utils/engine/preset-types';
 import { rebaseChange } from '../index';
-import { makeState, preset } from './test-state';
+import { eff, makeState, preset } from './test-state';
 
 /** Tests of the preset rebase adapters. */
 
-/** Category with a label and fixture ids. */
+/** Category with a label and fixture ids (no effect). */
 const cat = (label: string, fixtureIds: Array<string | number> = []): PresetCategory =>
-  ({ type: 'color', label, fixtureIds, channels: [], modifiers: [] });
+  ({ type: 'color', label, fixtureIds, channels: [] }) as unknown as PresetCategory;
+
+/** Category carrying an effect snapshot (`PresetCategory.effect`) whose motion section is `beats` long. */
+const effCat = (label: string, beats: number): PresetCategory => {
+  const effect = eff('E', { fixtureIds: [1] });
+  effect.motion.timing.speed.beatValue = beats;
+  return { ...cat(label, [1]), effect } as unknown as PresetCategory;
+};
 
 describe('OverwritePreset', () => {
   const payload = { presetId: 'p', presetName: 'P', oldCats: [cat('old')], newCats: [cat('new')] };
@@ -30,6 +37,17 @@ describe('OverwritePreset', () => {
 
   it('skips when the preset was deleted remotely', () => {
     expect(rebaseChange({ type: 'OverwritePreset', payload }, makeState()).skipped).toBeTruthy();
+  });
+
+  it('categories with effects: local effect snapshot is kept; a remote effect edit conflicts (local wins)', () => {
+    const p2 = { presetId: 'p', presetName: 'P', oldCats: [effCat('c', 4)], newCats: [effCat('c', 8)] };
+    const clean = rebaseChange({ type: 'OverwritePreset', payload: p2 }, makeState({ savedPresets: [preset('p', { categories: [effCat('c', 4)] })] }));
+    expect((clean.payload as any).newCats).toEqual([effCat('c', 8)]);
+    expect(clean.conflicts).toEqual([]);
+    const remote = rebaseChange({ type: 'OverwritePreset', payload: p2 }, makeState({ savedPresets: [preset('p', { categories: [effCat('c', 2)] })] }));
+    expect((remote.payload as any).newCats).toEqual([effCat('c', 8)]);
+    expect((remote.payload as any).oldCats).toEqual([effCat('c', 2)]);
+    expect(remote.conflicts).toMatchObject([{ entityId: 'p', path: ['p', 'categories'], kind: 'modify-modify' }]);
   });
 });
 

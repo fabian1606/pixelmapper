@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Art-Net Simulator</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Art-Net Simulator</h1>
+      <p id="node-info" class="muted">connecting…</p>
+    </div>
+    <p id="stats" class="muted mono"></p>
+  </header>
+  <main id="devices"></main>
+  <section class="universe">
+    <h2>Universe</h2>
+    <canvas id="universe" width="1024" height="64"></canvas>
+  </section>
+  <script type="module" src="./app.ts"></script>
+</body>
+</html>

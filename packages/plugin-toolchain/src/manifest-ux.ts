@@ -110,7 +110,7 @@ export function validateManifestUx(m: Partial<ContentPluginManifest>, errors: st
         }
       }
       if (p?.strength !== undefined && !(isNum(p.strength) && p.strength >= 0 && p.strength <= 1)) errors.push(`${where}: strength must be in [0, 1]`);
-      if (p?.speed !== undefined && !['time', 'beat', 'infinite'].includes(p.speed.mode)) errors.push(`${where}: speed.mode is invalid`);
+      if (p?.speed !== undefined && !['time', 'beat'].includes(p.speed.mode)) errors.push(`${where}: speed.mode is invalid`);
       if (p?.distribution?.mode !== undefined && !MODES.includes(p.distribution.mode)) errors.push(`${where}: distribution.mode is invalid`);
       if (p?.when?.kind && p.when.kind.some(k => !KINDS.includes(k))) errors.push(`${where}: when.kind must list ${KINDS.join(', ')}`);
     });

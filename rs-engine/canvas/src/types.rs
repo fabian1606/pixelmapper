@@ -128,6 +128,43 @@ impl HandleData {
     }
 }
 
+// ── Effect focus ─────────────────────────────────────────────
+
+/// Role of a fixture while an effect is focused in the effect timeline
+/// (member mode): members get the selection yellow, selected fixtures outside
+/// the effect a dimmed selection outline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EffectRole {
+    /// No effect focused, or the fixture is neither member nor selected.
+    #[default]
+    None,
+    /// Member of the focused effect.
+    Member,
+    /// Selected, but not a member of the focused effect.
+    Dimmed,
+}
+
+// ── Pick marks ───────────────────────────────────────────────
+
+/// Mark of a fixture in a pick view (e.g. "which fixture is this RDM
+/// device?"). Every mark is the same ring — only its colour differs:
+/// yellow = the current one, white = pickable; the badge adds "already
+/// taken" (a taken fixture stays clearly pickable).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PickMark {
+    /// No mark.
+    #[default]
+    None,
+    /// Pickable and free: bright ring.
+    Available,
+    /// Pickable but already taken: bright ring + check badge.
+    Taken,
+    /// The current one (e.g. the fixture the blinking device is on): the
+    /// same ring in the selection yellow.
+    Current,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FixtureCanvasData {
     pub id: String,
@@ -142,10 +179,40 @@ pub struct FixtureCanvasData {
     pub width: f32,
     pub height: f32,
 
-    pub rotation: f32, // in degrees
+    /// Projected fixture-local x and y axes `[a, b, c, d]` (world px per
+    /// local px; see `affine.rs`). Top view without tilt = `[cos, sin,
+    /// −sin, cos]` of the yaw. Kind fixtures send the identity.
+    #[serde(default = "identity_transform")]
+    pub transform: [f32; 4],
+
+    /// Depth of the fixture origin along the view direction (normalized
+    /// world units, smaller = closer to the camera). Drawn far → near; hit
+    /// tests prefer the smallest depth.
+    #[serde(default)]
+    pub depth: f32,
+
+    /// Covered by a nearer fixture (computed in `sync_fixtures`): the body
+    /// is drawn dimmed, the light color is not.
+    #[serde(skip)]
+    pub occluded: bool,
 
     #[serde(default)]
     pub selected: bool,
+
+    /// Greyed out (embedded views: e.g. fixtures that cannot be picked):
+    /// the whole fixture, light and label, is drawn faint.
+    #[serde(default)]
+    pub muted: bool,
+
+    /// Blinks white like the engine's Highlight (2 Hz, 50 % duty), drawn by
+    /// the canvas per fixture — independent of DMX, so fixtures sharing
+    /// addresses do not blink along (embedded views).
+    #[serde(default)]
+    pub highlighted: bool,
+
+    /// Pick mark (ring / ring + badge), see `PickMark`.
+    #[serde(default)]
+    pub mark: PickMark,
 
     /// Generic edit mode (second click on a selected kind fixture with
     /// non-anchor handles): all handles are drawn and hit-testable.
@@ -155,6 +222,10 @@ pub struct FixtureCanvasData {
     /// Remote collaborator selection color [r, g, b] — None if not selected by a remote user
     #[serde(skip)]
     pub remote_selection_color: Option<[u8; 3]>,
+
+    /// Role in the focused effect (set via `set_effect_focus`, not serialized).
+    #[serde(skip)]
+    pub effect_role: EffectRole,
 
     pub svg: Option<String>,
 
@@ -190,9 +261,26 @@ pub struct FixtureCanvasData {
     pub focused_handle: Option<String>,
 }
 
+/// Serde default of `FixtureCanvasData::transform`.
+fn identity_transform() -> [f32; 4] {
+    crate::affine::IDENTITY
+}
+
 impl FixtureCanvasData {
     /// True for fixtures drawn from kind primitives.
     pub fn is_kind(&self) -> bool {
         !self.body.is_empty() || self.beams.iter().any(|b| !b.emitters.is_empty())
+    }
+
+    /// Body half sizes in local pixels (rectangle footprint, 18 × size).
+    pub fn half_size(&self) -> (f32, f32) {
+        (self.width * 18.0, self.height * 18.0)
+    }
+
+    /// The fixture matrix, widened so a collapsed fixture keeps at least
+    /// `min_half` world px of thickness (unchanged when not degenerate).
+    pub fn matrix(&self, min_half: f32) -> crate::affine::Mat2 {
+        let (hw, hh) = self.half_size();
+        crate::affine::regularize(&self.transform, hw, hh, min_half)
     }
 }

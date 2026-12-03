@@ -15,6 +15,8 @@ import type { PmInputName } from './replaceables';
 import type { FixtureView, ScopeName, ScopeRef } from './scopes';
 import type { Platform } from './platform';
 import type { ConnectorSet } from './connectors';
+import type { SinkSocketApi } from './output-sinks';
+import type { HostViewName } from './host-views';
 import type { FixtureSummary } from './scopes';
 import type {
   AddressOccupant,
@@ -65,6 +67,13 @@ export interface HostApi {
   connectors: ConnectorSet;
   /** Key of the current user for per-user storage (API 1.4, `user.ts`). */
   getUserKey(): string;
+  /**
+   * WebSockets owned by the engine host (API 1.10, `output-sinks.ts`);
+   * absent on hosts that do not run sinks in a worker.
+   */
+  sinkSockets?: SinkSocketApi;
+  /** The app's editor components for embedding (API 1.12, `host-views.ts`); absent on headless hosts. */
+  hostViews?: Partial<Record<HostViewName, Component>>;
 }
 
 /** Shape of `globalThis.__PIXELMAPPER_SHARED__`. */

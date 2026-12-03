@@ -2,7 +2,7 @@
 
 ## Why Rust + WebAssembly?
 
-All DMX calculation runs in Rust (`rs-engine-core`), compiled to WASM and executed in a Web Worker (later natively for Tauri). The ESP32 is a pure output device and no longer runs the engine (ADR 0001).
+All DMX calculation runs in Rust (`rs-engine-core`), compiled to WASM and executed in a Web Worker on the web, and natively in the desktop app ([Native engine host](#native-engine-host-desktop-adr-0005-p5)). The ESP32 is a pure output device and no longer runs the engine (ADR 0001).
 
 1. **Performance**: the engine walks every target, chaser and modifier sample each frame without GC pauses.
 2. **Zero-copy DMX access**: `dmx_buffer` lives in WASM memory; `get_dmx_view()` returns a `Uint8Array` view into it.
@@ -17,46 +17,113 @@ main thread                                  engine worker (engine-worker.ts)
 ───────────                                  ────────────────────────────────
 engine-store.ts                              WasmEngine (rs-engine-core)
   build packets on change ──dispatch──────►    dispatch_bin(0x14 / 0x15)
+  buildEffectsBin ──syncEffects/dispatch──►    dispatch_bin(0x17)
   buildModifiersBin ──modifiers-sync──────►    WorkerPluginBridge.setTable + dispatch_bin(0x16)
   plugin-store loadWasm ──plugin-load─────►    WorkerPluginBridge.load (PluginInstance per instance)
-                                               setInterval(16 ms): render → canvas.draw
-  onFrame(dmx, elapsed, signatures) ◄─frame─   DMX copy (+ requested signature tuples)
-  → connectors, live hub, UI
-  Watchdog: no frame for 1 s → respawn worker, replay packets/plugins,
-            suspend non-built-in plugins (toast)
+  overrides / highlight / intensity ──────►    dispatch_bin(0x19 / 0x1A / 0x18)
+  OutputRouter ──sinks────────────────────►    SinkRuntime.setSinks (artnet/websocket, ws-frames)
+  connector ──socket.open + MessagePort───►    RelaySocket: the WebSocket to the bridge / strip node
+     (sinkSockets, control traffic) ◄─port─►     (control relayed, sink frames sent here)
+                                               setInterval(16 ms): set_wall_clock → render
+                                                 (final output incl. overrides + highlight)
+                                                 → SinkRuntime.frame (encode + send, every frame)
+                                                 → canvas.draw
+  onPreview(dmx, elapsed, sigs)   ◄─preview─   latest frame + clock + signature tuples,
+  → faders, live hub, agent           │        only after the previous preview was acked,
+    screenshots (outputBuffer),       │        ≤ ~60 Hz (PreviewThrottle)
+    legacy connectors (sendFrame /    │
+    notifyEngineState, no sink)   ──preview-ack─►
+  OutputRouter.handleEvent        ◄─sink.stats / sink.error─
+  Watchdog                        ◄─heartbeat── every 250 ms (any message counts)
+    silent 1 s → respawn worker, replay packets/plugins/sinks, close relays
+    (connectors reconnect), suspend non-built-in plugins (toast)
 ```
 
-`EffectEngine` (`app/utils/engine/engine.ts`) owns the worker: it caches every packet, plugin module and canvas message so a respawned worker is replayed to the same state, and bumps `generation` so `FixtureCanvas` re-transfers a fresh `OffscreenCanvas`.
+### Engine host (ADR 0005 D4)
+
+The engine is a platform capability. `EngineHost` (`app/utils/engine/engine-host.ts`) is the contract: packets (`dispatch`, `syncModifiers`, `syncEffects`, `reset`), plugins (`loadPlugin`, `unloadPlugin`, `hasPlugin`, `resumePlugins`, `isTrustedPlugin`), clock (`setBpm`, `setSpeed`, `setEpoch`, `alignBeat`), outputs (`setSinks`, optional `supportsSink` / `openSinkSocket`, `requestSignatures`, `onPreview`, `onEvent`) and the editor canvas (`canvas.init` / `post` / `capture`). Events are `plugin-error` / `plugin-log`, `engine.failed` (`EngineFailure`), `engine.respawned` (suspended plugin hashes) and the sink events `sink.error` / `sink.stats`.
+
+- **Web host:** `WorkerEngineHost` (`app/utils/engine/worker-engine-host.ts`) owns the worker. It caches every packet, plugin module, the sink set, the signature request and canvas messages so a respawned worker is replayed to the same state, and reports the respawn as `engine.respawned`. It runs `artnet` sinks over a WebSocket bridge and `ws-frames` sinks in the worker (`supportsSink` = `workerSupportsSink`, `sinks/support.ts`) and hands out worker-owned sockets (`openSinkSocket`, see *Output sinks*); a respawn reports every open relay closed (1006), so its connector reconnects to the new worker.
+- **Selection:** host code calls `createEngineHost()` from `#platform` (web: `app/platform/web/engine.ts` → `WorkerEngineHost`; desktop: `app/platform/tauri/engine.ts` → `TauriEngineHost`, see [Native engine host](#native-engine-host-desktop-adr-0005-p5)). Only the engine store creates the host. It is a host-only export like `getAppShell()`, not a field of the extension-visible `Platform`: extensions never drive the engine.
+- **`EffectEngine`** (`app/utils/engine/engine.ts`) is the facade the app uses, independent of the host: the modifier list and selection, the latest preview (`dmxBuffer`, `lastFrameAt`), tempo layers extrapolated from it (`clockAt`, `beatTimeAt`), `failure` / `generation` / `suspendedPlugins` refs (`generation` bumps on `engine.respawned`, so `FixtureCanvas` re-transfers a fresh `OffscreenCanvas`) and the canvas helpers. Feature code never sees the host or branches on the target.
+
+### Previews and the legacy path (ADR 0005 D3)
+
+Real-time output leaves the worker through its sinks (*Output sinks* below). The main thread only gets **previews**:
+
+| Message | Rate | Consumers |
+|---|---|---|
+| `preview` `{ dmx, elapsedMs, clock, signatures? }` | at most one per display frame, latest wins | `outputBuffer` / `bufferRevision` (faders, address grid, universe inspector, 3D viewport), `liveHub.ingest` (extension live values), `engine.dmxBuffer` / `lastFrameAt` (agent screenshots, serial store), clock extrapolation, and the **legacy connector path**: `connectionsStore.sendFrame` / `notifyEngineState` for every connector whose sink the host does not run (`OutputRouter.running()` is skipped) |
+| `heartbeat` | every 250 ms | watchdog liveness only |
+
+**Pacing (`PreviewThrottle`, `app/utils/engine/preview-throttle.ts`).** A preview goes out only when the main thread acknowledged the previous one (`preview-ack`, posted by `WorkerEngineHost` after the preview's consumers ran) and at least `PREVIEW_MIN_INTERVAL_MS` (10 ms: a cap above the 16 ms engine tick that tolerates timer jitter; the ack keeps the real rate at what the main thread consumes, i.e. at most the display rate) after the last one. A frame skipped while waiting for the ack is kept and posted as soon as the ack arrives (newest wins), so a slow ack costs one round trip, not a tick. While the main thread is busy no ack arrives, so the worker skips previews instead of queuing them, and posts the then-latest frame once the main thread is free. A preview without an ack for `PREVIEW_STALE_AFTER_MS` (1 s) counts as lost, so a missing ack cannot stop previews for good. The ack was chosen over a main-thread `requestAnimationFrame` because rAF stops in hidden windows, while agent screenshots, live collaboration and extensions read previews there too; message events are not throttled like timers. Signature tuples travel with previews only, so live values update at preview rate.
+
+**Legacy path (P3).** The full-rate `frame` message is gone (and `EngineHost.onLegacyFrame` with it). Connectors without a running sink — on the web the serial ones (`serial`, `espnow-bridge`, ADR 0005 O1), a `websocket` strip node in direct mode, third-party connectors; in the desktop app everything the native host does not run — get `sendFrame` / `onEngineState` once per preview. That is ~60 Hz while the main thread is idle and nothing while it is blocked: these connectors are documented as not real-time (D2).
+
+**Watchdog.** Every worker message is a heartbeat (`WorkerEngineHost` beats on any message; previews pause while the main thread is busy, so the worker also posts `heartbeat` every 250 ms). A blocked main thread is not a stall: the first check after the block may run before the queued heartbeats, so a check that itself ran more than the timeout late only re-baselines (`app/utils/plugins/watchdog.ts`). A real stall respawns the worker; the sink set is replayed and the relays are reported closed, so connectors open new worker sockets.
+
+**Hidden tab (browser limit).** The worker's `setInterval(16)` is the output clock. Chromium does not throttle dedicated-worker timers in a visible tab, and a main-thread block no longer touches sink output; a hidden tab may still be throttled by the browser (intensive timer throttling, energy saving), which no architecture can avoid on the web. Use the desktop app (native engine thread, P5) for shows that must run in the background. There is no UI hint for this yet (no existing place for such hints).
+
+### Output sinks (ADR 0005 D2, D5)
+
+`OutputRouter` (`app/utils/engine/output-router.ts`, started by `initEngine`) watches the connector set, each connector's `sinkRevision` and the reactive state its `outputSink()` reads, builds `{ connectorId, spec }[]` (`collectSinks`; a throwing `outputSink()` counts as no sink and is logged once) and calls `engine.setSinks` only when the set changed by value. Specs are plain JSON (`OutputSinkSpec` in `packages/extension-api/src/output-sinks.ts`, see [connectors.md](connectors.md#output-sinks-adr-0005-d2)). `running()` = the connectors whose spec the host supports (`supportsSink`); they get no legacy output.
+
+**Web: sinks in the worker (P3, `app/utils/engine/sinks/`).**
+- `SinkRuntime` (`sink-runtime.ts`) groups the supported sinks by kind and socket URL into drivers and calls them for **every rendered frame**, synchronously inside the tick, before the canvas draw. Nothing waits: no socket, not ready, or more than `MAX_BUFFERED_BYTES` (256 KiB) in the socket's `bufferedAmount` → the frame is dropped (latest state wins with the next frame) and counted. `sink.stats` (fps, drops, last send) per connector about once per second, `sink.error` from the drivers.
+- **Worker-owned sockets** (`relay-socket.ts`, extension API 1.10 `sinkSockets`): a connector calls `sinkSockets.open(url, handlers)`; the host (`sink-socket-relay.ts`) creates a `MessageChannel` and posts `socket.open { url, port }` to the worker, which opens the WebSocket. The connector's control messages go out unchanged, everything the peer sends comes back over the port (protocol: `relay-protocol.ts`), and the drivers of that URL send their frames into the same socket once the connector called `setReady(true)` (after its handshake). The peer sees one client, and the order of control and frame messages is the order of one socket. One socket per URL; a second `open` replaces the first.
+- **`ArtNetDriver`** (`artnet-driver.ts`): all `artnet` sinks of one bridge URL → ONE frame set per frame (`frame-set.ts`, parity-tested against the connector's encoder). The driver owns the connection's `dmxRoutes` table (stable route ids, re-sent before the next frame set when it changed or the socket became ready), sends it with command ids from `0x80000000` (the backend counts from 1) and consumes the results of those ids (a rejection = non-fatal `sink.error` of every connector on that bridge). Targets the bridge would refuse (Port-Address range, missing node id, not IPv4, broadcast — interfaces read from `hello` / `bridgeStatus`) never enter the table. The bridge limits the rate per node (RefreshRate, keepalive).
+- **`WsFramesDriver`** (`ws-frames-driver.ts`): `TYPE_STRIP_SLOTS` when the layouts change or the socket becomes ready, then one `TYPE_PIXEL_FRAME` per slot (`esp-encoding.ts`, parity-tested against `connector-esp/protocol.ts`).
+- Not run in the worker: `serial-esp` (O1, below) and `artnet` over the in-process bridge (desktop; the native host runs it).
+
+**O1 — serial in the worker: not done.** A transferred `port.writable` does not help: the WHATWG transfer steps pipe the cross-realm stream into the original stream in the original realm, so the underlying serial write still runs on the main thread's event loop, and Chromium's serial writable has no transfer optimizer. Measured in headless Chromium 151 with a main-thread `WritableStream` transferred to a worker that writes every 16 ms: worker writes max 20 ms apart, sink writes stalled for the whole 500 ms block and then burst (max 517 ms gap). The main thread also loses direct writes (the original stream is locked). A worker-owned port (`navigator.serial.getPorts()` in the worker, exposed in dedicated workers since Chrome 89, with control traffic relayed like the sockets) is viable but needs port re-identification and hardware validation; it is left for later. Web serial connectors stay on the legacy path.
+
+**Measured (P3 exit criterion, headless Chromium, `dev:nuxt`, real `pmnet-bridge serve` + `pmnet sim` behind a UDP relay counting ArtDmx per Port-Address):** before P3 (P2 legacy path) 41 ArtDmx/s idle, 3.6–4.0/s while the main thread runs 500 ms busy loops (gaps of ~500 ms); with the worker sink 41/s idle and 40.8–41.2/s blocked, max gap 37 ms, no gap over 100 ms. 41 instead of 44 is the bridge's 44 Hz cap on a 16 ms tick (frames at 16/32 ms spacing). Opt-in e2e of the same path in Node: `extensions/connector-artnet/e2e/worker-sinks.e2e.test.ts`.
+
+Sink events map back onto the connector (`applySinkEvent`): a fatal `sink.error` appends `[sink] stopped: …` to `logs` and sets `status = 'error'` + `errorMessage`; a non-fatal one only logs (the same message at most once per 5 s); `sink.stats` is kept per connector (fps, drops, total drops, last send), and the first send after a fatal sink error clears it again (`status = 'connected'`). A status the connector set itself (e.g. Art-Net node offline) is never touched.
+
+**Hand-over (P7).** After each `setSinks` the router calls `onSinkRunning(true | false)` (API 1.11) on connectors entering or leaving `running()`, so they release legacy output state that keeps sending on its own (the Art-Net connector's routes on its bridge session, which the bridge would refresh every second — a second source next to the sink). The sink side cleans up too: the worker's `ArtNetDriver` sends an empty `dmxRoutes` when the last sink of a bridge goes (the relay socket stays open for control), the native host sends the reduced table per removed connector and closes its session with the last spec. Details: [connectors.md](connectors.md#output-sinks-adr-0005-d2).
 
 ### Build location and handshake
 
 The WASM packages are built by `bun run build:wasm` (`scripts/build-wasm.ts`) into `rs-engine/core/pkg` and `rs-engine/canvas/pkg` and imported as `rs-engine-core` / `rs-engine-canvas` through an alias (`scripts/engine-packages.ts`, used by `nuxt.config.ts` and `vitest.config.ts`). They are **not** in `node_modules` and not in `package.json`: `bun install` deleted the builds there (black output after every install), and bare resolution in a worktree nested in the main checkout (`.claude/worktrees/*`) fell back to the parent's stale build. `dev`, `dev:nuxt` (and so `dev:tauri`), `build` and `generate` run `ensure:wasm` (`--if-stale`: rebuild when the output is missing or older than the crate sources). The Vite plugin `scripts/vite-project-guard.ts` refuses any module loaded from a `node_modules` outside the checkout.
 
-On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`): `engine_abi_version()` must equal the host's `ENGINE_ABI_VERSION` (Rust: `rs-engine/core/src/lib.rs`; bump both on incompatible changes to the bindings or packet formats) and all `WasmEngine`/`WasmCanvas` methods the host calls must exist. Failures are posted as `engine-error` (`EngineFailure`: `load`, `abi` fatal; `render`, `dispatch` (packet returned -1) non-fatal, each reported once); a worker that fails to load at all surfaces through `worker.onerror`. `EffectEngine.failure` holds the fatal cause, the store shows a toast (`initEngine`), and live observations return `engine-unavailable` instead of measuring the all-zero buffer.
+On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`): `engine_abi_version()` must equal the host's `ENGINE_ABI_VERSION` (Rust: `rs-engine/core/src/lib.rs`; bump both on incompatible changes to the bindings or packet formats) and all `WasmEngine`/`WasmCanvas` methods the host calls must exist. Failures are posted as `engine-error` (`EngineFailure`: `load`, `abi` fatal; `render`, `dispatch` (packet returned -1) non-fatal, each reported once); a worker that fails to load at all surfaces through `worker.onerror`. `EffectEngine.failure` holds the fatal cause (the host reports failures as `engine.failed` events), the store shows a toast (`initEngine`), and live observations return `engine-unavailable` instead of measuring the all-zero buffer.
 
 ## rs-engine-core
 
 | Module | Role |
 |--------|------|
 | `engine.rs` | `EffectEngine`: targets, heads, instances, `render`, blending, signature readback |
-| `bin_protocol.rs` | Payload parsers for 0x14 / 0x15 / 0x16 (see [binary-protocol.md](binary-protocol.md)) |
+| `bin_protocol.rs` | Payload parsers for 0x14 / 0x15 / 0x16 / 0x17 / 0x18 (see [binary-protocol.md](binary-protocol.md)) |
+| `timing.rs` | Layer timing of the effect editor: clock, common cycle, playback, per-step positions (§ Effect timing); mirrored in `app/utils/effects/timing.ts`, parity-tested on `timing_vectors.json` |
+| `effects.rs` | Effects stage: targets of an effect, mask + textures on intensity channels |
+| `view.rs` | View faces: `ViewFace` (wire ids, unknown = top), `project(x, y, z) → (u, v)`, `ViewCache` (projected targets / heads + `Room` per face in use); mirrored in `app/utils/views/view-faces.ts`, parity-tested on `view_vectors.json` (see *View faces*) |
+| `motion.rs` | Motion segments: spatial position, easing, envelope, mask |
+| `texture.rs` | Textures: strength LUT, native Noise (port of `plugins/noise`), Sparkle, Strobe, anchor weights (front / space area) |
 | `signatures.rs` | `Signature` (scalar / rgb / panTilt), color-system read/write (RGB, RGBW, RGBA, CMY), 16-bit pairs, range remap |
-| `phase.rs` | Speed phase (time / beat / infinite) and phase speed |
+| `phase.rs` | Speed phase (time / beat; a length of 0 is frozen) and phase speed |
 | `distribution.rs` | Per-sample `spatial`, `rank`, `distGroup` of an instance's distribution (ADR A20); mirrored in `app/utils/engine/distribution/sample.ts`, parity-tested on `distribution_table.json` |
 | `beat_clock.rs` | Piecewise BPM integral (`set_bpm_at`) so beat time is continuous across tempo changes; `align_to` (tap alignment) slides the grid onto a tap by running ±(error/4) faster for `NUDGE_BEATS` = 4 beats — no phase jump, presets keep running |
 | `speed_layer.rs` | Global speed multiplier on top of the base beat: effective beat `E` and speed time `T`; changes switch on the next common beat (see *Tempo layers*) |
 | `runtime.rs` | `ModifierRuntime` trait, `FrameCtx` / `Sample` (16 f32 each), `NullRuntime` |
 | `runtime_js.rs` + `js/plugin-bridge.js` | Browser runtime: calls `globalThis.__pmPluginBridge` (the worker's `WorkerPluginBridge`) |
+| `output_layers.rs` | Output layers after the remap (ADR 0005 D1): fader overrides (0x19) and the highlight blink (0x1A) on the host wall clock; golden vectors `output_layers_vectors.json` shared with vitest |
+| `runtime_wasmtime/` | Native runtime (feature `native-runtime`, non-wasm32 only): `WasmtimeRuntime`, the wasmtime twin of `WorkerPluginBridge` (see *Native plugin runtime*) |
 | `wasm_bindings.rs` | `WasmEngine` for the worker |
 
 ### Render pipeline (`EffectEngine::render`)
 
-1. **Base values** — every target's chaser value (0–255) into `base_buffer` and `render_buffer`.
-2. **Modifiers, in list order** — for each enabled instance:
+1. **Base values** — every target's chaser value (0–255) into `base_buffer` and `render_buffer` (step at the layer clock, see Effect timing; a step fades in from the previous step in play order over `fadeDuration`).
+2. **Effects** (packet 0x17, `effects.rs`) — for each effect, every coarse channel of its category types on its fixtures that is an *intensity* channel (color types RED…INDIGO and DIMMER, ids 0–13; others pass through, plan D7) is multiplied by:
+   - positions are the targets' projection onto the **view face of each element** (every segment and texture reads its own face, see *View faces*; `top` = world x/y);
+   - the **motion mask** at the motion progress: 1 without segments; else the active segments composited bottom → top by timeline row (the parser sorts by `row`, highest first) with each content segment's blend mode starting from 0 (`blend.rs`, ABI 9: add, max = union, min, override), then multiplied by every Intersect (multiply) segment's value and by `1 − v` of every Subtract segment, whatever their row (an Intersect without content shows itself); all `add` = the sum clamped to 0–1, 0 outside every segment. Segment value = `strength × envelope(frac(phase))` with `q` = eased local progress in the segment window and `s` = the sample's spatial position (`distribution.rs`: travel = linear origin→target, expand = radial with the radius as handle length, rotate = conical, pattern = folded rank / rank count). Travel/expand: `phase = q × (repeat + 1) − s`, 0 outside `0..repeat` (every sample with s in 0–1 gets `repeat` full passes inside the segment); rotate and pattern: `phase = q × repeat − s`, cyclic (pattern = one round through the ranks per repeat; ranks resolved and folded in TS, `app/utils/effects/pattern.ts`, per fixture or per head — `Segment::pattern_rank(fixture, head)` takes the head rank, else the fixture rank; samples without a rank stay dark). `front: spot` (width > 0, travel/rotate) multiplies the segment value by `1 − smoothstep(w/4, w/2, d)`: travel `d` = distance from the arrow line, rotate `d` = distance from the orbit ring (radius, else |target − origin|, else 0.25) — an orbiting spot. The envelope normalizes attack/hold/release/gap to one pass (linear ramps; all 0 = hold);
+   - every active **texture** (window on the texture progress) has the gain `1 − k × (1 − n)`; the gains are composited bottom → top by timeline row with each texture's blend mode starting from 1 (`blend.rs`; default `multiply` = `v ← v × (1 − k × (1 − n))`), `k` = strength LUT at the texture's local progress, `n` = texture value. Noise is keyed per fixture head (fixture hash, head, texture seed) and steps `rate` times per beat (default 8); coherence uses Perlin patches at the sample position. Sparkle (per head, seeded): 8 slots per beat, a slot flashes with probability `density` at a random point inside it, the flash decays as `(1 − age/decay)²` over 0.05–2 beats; `n` = flash level (0 between flashes). Strobe: `n = frac(phase + scatter × hash(head)) < flash ? 1 : 0`, phase = beat time / rate (beats) or `time_ms / 1000 × rate` (Hz) when the texture layer is in time mode. Anchors weight `k`: `progress` × 1, `front` × the (blended) motion mask of the sample, `space` × the area weight (1 inside the rectangle, smoothstep to 0 over a soft edge of 15 % of its smaller side, min 0.01).
+   The result also becomes the modifiers' base (`base_buffer`).
+3. **Modifiers, in list order** — for each enabled instance:
    1. *Collect samples* by signature: `scalar` → one sample per targeted channel (filtered by channel types and fixture mask); `rgb` → one per head with a color system; `panTilt` → one per head with pan + tilt.
    2. *Fill `FrameCtx`*: time, beat time, BPM, phase speed, arity, instance seed, strength, and (v1.1) `timePhase`, `rankCount`, `distGroupCount`, (v1.2) `spread` and the handle.
    3. *Fill samples*:
-      - world x/y;
+      - x/y on the instance's view face (`top` = world x/y), the true height `z`, and `u`/`v` in that face's room;
       - the distribution values (`spatial`, `rank`, `distGroup`, see below) and the legacy `phase = timePhase − spatial`;
       - rank among targeted fixtures, head index/count;
       - a stable 24-bit seed of (fixture id hash, head, instance);
@@ -67,12 +134,16 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
       - `scale` (A20): `factor = 1 − strength + strength × out`, `mapped = base × factor`; `add` applies `prev + (mapped − base)`, `multiply` `prev × factor`, others combine `prev` and `mapped`.
       - `absolute`: `mixed = blendOp(prev, out)`, then `prev + (mixed − prev) × strength`.
       - rgb heads write through their color system (RGBW white = min(r, g, b), CMY inverted); pan/tilt write 16-bit pairs when a fine channel exists.
-3. **Intensity** — `render_buffer` values multiplied by the master / group dimmer factors (`set_intensity`, packet 0x17; unlisted channels stay at full). Programmed values and modifier state are untouched; signature readback sees the dimmed values.
-4. **DMX** — `render_buffer` remapped to each channel's `[rangeMin, rangeMax]` into `dmx_buffer`.
+4. **Intensity** — `render_buffer` values multiplied by the master / group dimmer factors (`set_intensity`, packet 0x18; unlisted channels stay at full). Programmed values and modifier state are untouched; signature readback sees the dimmed values.
+5. **DMX** — `render_buffer` remapped to each channel's `[rangeMin, rangeMax]` into `dmx_buffer`.
+6. **Output layers** (ADR 0005 D1, ABI 10; `output_layers.rs`) — written onto `dmx_buffer` after the remap, so `get_dmx_view()` is the final output and the host never modifies frames:
+   - *fader overrides* (packet 0x19): each `(dmx index, value)` replaces the byte (also on unpatched channels; indexes beyond the buffer are ignored);
+   - *highlight* (packet 0x1A): on top of everything, each slot gets its `on` value while `floor(wall_ms / halfPeriod) % 2 == 0`, else its `off` value (2 Hz at the default 250 ms). `wall_ms` is the host's wall clock (`Date.now()`, f64) set with `set_wall_clock` before each render — the same phase as the former `highlightPhaseOn(Date.now())` on the main thread. The engine clock (`time_ms`, f32 since the project's clock epoch) is not used on purpose: an epoch restored from an old snapshot is days in the past and f32 then loses the millisecond precision the 250 ms halves need.
+   The worker draws the canvas from the same view, so the 2D editor now shows overrides and the highlight blink as well (before P1 it showed the engine output without them). Signature readback (`read_signatures`) reads `render_buffer` and is unaffected, as before.
 
 ### Signature readback (live values)
 
-`read_signatures(requests)` returns the normalized tuple of each requested `(group index, signature)` after the last render — 3 f32 per request, NaN when the fixture lacks the channels. `scalar` reads the DIMMER channel (else the first channel), `rgb`/`panTilt` the first matching head. The worker attaches the tuples to frame messages only while extensions subscribe to `signature` live targets (see [extensions.md](extensions.md)).
+`read_signatures(requests)` returns the normalized tuple of each requested `(group index, signature)` after the last render — 3 f32 per request, NaN when the fixture lacks the channels. `scalar` reads the DIMMER channel (else the first channel), `rgb`/`panTilt` the first matching head. The worker attaches the tuples to previews only while extensions subscribe to `signature` live targets (see [extensions.md](extensions.md)).
 
 `read_head_signatures(requests)` is the per-head variant used by observation previews ([observability.md](observability.md)): flat `(group index, head index, signature id, channel type id or 255)` quads, 3 f32 each (NaN = unavailable); scalar reads the head's channel of the given type (255 = DIMMER, else the head's first channel).
 
@@ -81,6 +152,7 @@ On start the worker checks the loaded modules (`app/utils/engine/engine-abi.ts`)
 ```rust
 pub fn dispatch(&mut self, packet_type: u8, data: &[u8]) -> i32   // count or -1
 pub fn render(&mut self, time_ms: f32, delta_time_ms: f32)
+pub fn set_wall_clock(&mut self, wall_ms: f64)                     // ABI 10: Date.now() for the highlight blink (before render)
 pub fn set_bpm_at(&mut self, bpm: f32, at_ms: f32)                 // base tempo change on the beat clock
 pub fn align_beat(&mut self, tap_ms: f32, now_ms: f32)             // tap alignment: nudge the base beat grid onto a tap
 pub fn request_speed(&mut self, speed: f32, now_ms: f32)           // speed multiplier, switches on the next common beat
@@ -92,35 +164,180 @@ pub fn reset_clock(&mut self, bpm: f32)                            // new clock 
 pub fn retry_disabled(&mut self)                                   // after plugin loads
 pub fn read_signatures(&self, requests: &[u32]) -> Vec<f32>
 pub fn read_head_signatures(&self, requests: &[u32]) -> Vec<f32>
-pub fn get_dmx_view(&self) -> js_sys::Uint8Array                   // zero-copy
+pub fn get_dmx_view(&self) -> js_sys::Uint8Array                   // zero-copy, final output (output layers applied)
 pub fn engine_abi_version() -> u32                                  // free function: host handshake
 ```
 
+## View faces (ABI 8: per element)
+
+Modifier instances and effect elements (motion segments, textures, step gradients; per element since ABI 8, before ABI 8 per effect) compute in 2D on the projection of the heads onto their *view face* (view faces plan, Phase 5; [view-faces-implementation-plan.md](view-faces-implementation-plan.md)). Depth is ignored; plugins are unchanged: `Sample.x/y` are the projected (u, v), `Sample.z` stays the true height, `Sample.u/v`, `Frame.worldAspect/worldDepth` come from the room of the face.
+
+| face | u | v |
+|------|---|---|
+| top | x | y |
+| bottom | x | 1 − y |
+| front | x | −z |
+| back | 1 − x | −z |
+| right | 1 − y | −z |
+| left | y | −z |
+
+- **Data model:** `MotionSegment.view` / `Texture.view` / `StepGradient.view` / `ModifierInstance.view` (missing = top); `Effect` has no face. A new element takes the current canvas face (`useCanvasViewStore().face`) when it is created and keeps it forever; split copies, presets and snapshots copy it (plain JSON). One effect can mix faces: motion segments in different rows run at the same time and add up, e.g. a `pattern` segment in top (selecting towers) plus a `travel` segment in front (floor → top sweep). `top` is never stored, so top-view projects serialize unchanged. Agent ops: `modifiers.add { view }` (validated with `isViewFace`, default top; the spread axis and ranks are computed on that face); `modifiers.list` reports `view`.
+- **Packets:** one `u8` view id per motion segment and per texture (0x17 v5) and per instance (0x16 v3), see [binary-protocol.md](binary-protocol.md#view-faces-0x16-v3-0x17-v5). The layout packet already carries the true 3D head positions.
+- **Engine cache:** `EffectEngine::views` (`ViewCache`) holds, per face that any segment / texture of an effect (`EffectDef::faces()`, a `u8` face set) or an enabled instance uses, the projected (u, v) of every target and head and a `Room::from_points` of the projected targets. It is cleared on layout sync and rebuilt lazily at the start of the next frame (`ensure_views`), so frames do no projection work or allocation. `top` is never cached: it reads `world_x/y` and the layout room directly, bit-identical to the engine before view faces. Per frame, `render_effects` fills a stack `FacePoints` (one (u, v) per face in the effect's face set) for each target; `motion::mask` reads `points.get(seg.view)` per segment, and each texture its own face for the space-anchor area and noise position (the `front` anchor uses the summed mask, which is face-independent).
+- **Host mirrors:** pattern ranks per segment on the segment's face (`patternFixtures(fixtures, face)`, cached per face per packet in `buildEffectsBin`: top = heads' x/y with the fixture rotation frame; other faces = projected `beamWorld3` heads in a canvas-aligned frame), modifier order ranks (`resolveDistribution` projects the fixture origins with `m.view`), step gradients on the gradient's own face (`gradientChannels(…, viewFaceOrDefault(g.view))` in `applyEffectGradients`), the observation preview (`withSpread` projects the head samples) and `sampleDistribution` (inputs are face coordinates).
+- **Tests:** `view.rs` / `view-vectors.test.ts` (shared vectors), `view_engine_tests.rs` (six upright bars: a front-face gradient top → bottom runs along every bar in sync, equals the same rig laid flat in top; top keeps one value per bar), a mixed effect (pattern in top + travel in front, same window) whose mask is the clamped sum of both parts, an all-top effect independent of height with no face cached; encoder tests for the per-element view bytes, per-segment pattern ranks and versions, a WASM round trip with a front-face spot.
+
 ## Tempo layers
 
-Three layers produce the clock of every frame (ABI 3):
+Three layers produce the clock of every frame (ABI 4):
 
 ```
 t (ms since epoch, wall)
  └─ Layer 1  BaseClock (beat_clock.rs)   B(t): base BPM segments + tap nudges = the music
      └─ Layer 2  SpeedLayer (speed_layer.rs), multiplier m switched at base beats b0
            E(B) = e0 + m·(B − b0) + nudge   effective beat  → beat-mode phase, plugin BEAT_TIME, BPM = base·m
-           T(t) = t0 + m·(t − ts)           speed time (ms) → time-mode phase, chasers
+           T(t) = t0 + m·(t − ts)           speed time (ms) → time-mode phase, chasers, effects
 ```
 
 - **Base tempo** (`set_bpm_at`) and **tap alignment** (`align_beat`) only touch layer 1. The tap nudge runs the base clock ±(error/4) for 4 beats until the tap sits on a whole beat. The clock epoch is never re-anchored, so presets never restart.
 - **Speed** (`request_speed`) is quantized: it switches at the next *common* beat, a whole base beat where `E` is whole as well. ×1→×2 switches on the next base beat; ×1→×½ switches within 2 beats. `E` and `T` stay continuous, and the new grid is phase-locked to the music. Without a common beat (unfreeze, continuous fader values such as ×1.37), the switch happens at the next base beat. A 4-beat nudge then slides `E` onto a whole beat when the new speed can lock (×n, ×1/n). A newer request replaces a pending one.
 - Plugins still get wall time as `TIME_MS`, because trigger edges are stamped with it. Only the speed phase uses `T`. For time-mode instances, `PHASE_SPEED` is scaled by `m`.
-- The worker sends `{ beatTime, baseBeat, speedTimeMs, speed }` with every frame. `EffectEngine.clockAt()` on the main thread extrapolates from it.
+- The engine host sends `{ beatTime, baseBeat, speedTimeMs, speed }` with every preview. `EffectEngine.clockAt()` on the main thread extrapolates from it.
   - Beat indicators (`useBeatPulse`), BPM displays, the live hub `beat` and the project scope use **B** / base BPM.
   - Previews (`sampleClock`) use `E` / `T`.
 - The store sends base BPM (`postBpm`) and multiplier (`postSpeed`) separately. Snapshots store the base BPM.
+
+The effect timeline playhead (plan §4.4) reads `EffectEngine.clockAt()` (see Tempo layers): beat-unit layers follow `beatTime` (E), ms-unit layers `speedTimeMs` (T) — the same clocks the engine renders chasers and effects with.
+
+## Effect timing (ABI 2)
+
+Steps (chasers), motion and texture share one timing model (`timing.rs` ⇄ `app/utils/effects/timing.ts`, effect-editor plan §2.3):
+
+```
+clock  = beatTime + beatOffset (beat mode) or speed time T (time mode)
+length = speed length (beatValue / timeMs); steps: sum of the step lengths
+c      = clock mod cycle                     (cycle 0 = no common restart)
+n, p   = floor(c / length), frac(c / length)
+loop → p   pingpong → n odd ? 1 − p : p   once-hold → n ≥ 1 ? 1 : p
+```
+
+`cycle` is the effect's common restart length per unit: the longest *non-empty* layer of that unit (steps only while playing with ≥ 2 steps, motion/texture only with elements; `effectCycle` in timing.ts). The host writes it into `ChannelChaserConfig.cycle` (unit of `stepDuration`); `buildEffectsBin` computes it for the motion and texture timings (steps read from the chaser of the effect's first category channel). Layers of different units run separately.
+
+Chasers: `stepLengths[i]` (in `stepDuration`'s unit; missing = `stepDuration`) give each step its own length; the step at `p × total` is shown, fading in from the previous step in play order (loop wraps; pingpong/once-hold have no fade source at the section edge; steps without length are skipped). Beat-mode chasers now count on the beat clock (`beatTime`, continuous across tempo changes) instead of `timeMs × bpm`, and step 0 starts at beat 0 (before ABI 2 the fade-in target was the *next* step, i.e. every step was shown one slot early). Elements (segments, textures) map `start..end` onto `p` (half-open, a window ending at 1 includes 1). `infinite` is gone: the wire id 2 parses as a beat length of 0 (static).
 
 ## Plugin runtime
 
 Plugins are content-addressed packages (`sha256:` over manifest ‖ wasm ‖ ui). The worker loads modules by hash (`plugin-load`); the modifiers packet references plugins by index into a per-packet plugin table sent alongside (`modifiers-sync`). `WorkerPluginBridge` keeps one `PluginInstance` (from `@pixelmapper/plugin-toolchain/runtime`) per modifier instance, calls `pm_prepare(params)` when params change and `pm_render(ctx, samples, count, out)` each frame.
 
 Safety (ADR §6.7): modules may only import `env.memory`, `env.abort`, `pm.budget`, `pm.log`; the toolchain instruments every loop and call with a budget counter (`pm.budget`), so an infinite loop traps instead of hanging; memory is capped at 256 pages. Traps, aborts and budget overruns post `plugin-error` to the main thread (toast) and disable that instance only. A worker that stops producing frames altogether is killed by the watchdog (above).
+
+### Native plugin runtime (`WasmtimeRuntime`, ADR 0005 D7)
+
+For the native engine host (desktop, ADR 0005 P5) `rs-engine-core` has a second `ModifierRuntime`: `runtime_wasmtime/` behind the cargo feature `native-runtime` (wasmtime 47, features `cranelift` + `runtime` + `std` only; the dependency is declared for non-wasm32 targets, so `bun run build:wasm` is unaffected). It mirrors `WorkerPluginBridge` + `PluginInstance` exactly:
+
+- **Imports / ABI:** only `env.memory`, `env.abort`, `pm.budget`, `pm.log`; `pm_abi_version() == 103`; buffers through `pm_alloc` with the same region growth (`max(16, slots, 2 × cap)`), order and f32 layout as the JS runtime. Any change to `packages/plugin-toolchain/src/runtime.ts` MUST be mirrored in `runtime_wasmtime/instance.rs`.
+- **Budget:** start code 1 000 000, `pm_prepare` 50 000, `pm_render` 50 000 + 2 000 × samples, `pm_alloc` unlimited (`RuntimeConfig`).
+- **Memory:** imported memory with the module's minimum and max 256 pages, plus a `ResourceLimiter` that refuses growth beyond the cap.
+- **Runaway guard:** epoch interruption (guard thread, 10 ms tick, 1 s per call by default) catches code that is not instrumented; it is defence in depth, the budget stays the primary limit.
+- **Failures:** trap / abort / budget / timeout → `RuntimeError::Trap`, the instance is dropped and `RuntimeEvent::PluginError { instance, hash, message, reason }` goes to the event sink (default: `eprintln!` with a `[pm-plugin]` prefix). `pm.log` becomes `RuntimeEvent::PluginLog` (10 per plugin per second). Events are delivered after the call, outside the runtime lock.
+
+Host API (P5 builds on it). `WasmtimeRuntime` is a cheap `Clone` handle: keep one, box another into the engine.
+
+```rust
+let rt = WasmtimeRuntime::new()?;                 // or with_config(RuntimeConfig { .. })
+rt.set_event_sink(|e: RuntimeEvent| { /* → plugin-error / plugin-log */ });
+let mut engine = EffectEngine::with_runtime(Box::new(rt.clone()));
+// modifiers sync: compile what is not cached (by hash), table = blobs in order
+rt.sync_plugins(&[PluginBlob { hash: "sha256:…".into(), wasm }]);
+engine.dispatch_bin(0x16, &modifiers_payload);
+// finer-grained, like the worker messages:
+rt.load(hash, &wasm)?; rt.unload(hash); rt.set_table(&hashes); rt.set_suspended(&hashes);
+rt.compile(hash, &wasm)?;                          // like load, but without holding the runtime lock (other thread)
+engine.retry_disabled();                           // after late loads / un-suspending
+```
+
+**Parity (ADR 0005 D9):** `rs-engine/core/tests/parity.rs` replays the golden fixtures in `rs-engine/core/tests/fixtures/parity/` (one scenario per built-in plugin plus a stack of all six with a mid-sequence param change, removal and plugin swap; 120 frames at a fixed 16 ms clock) through `EffectEngine` + `WasmtimeRuntime` and requires every DMX frame to match byte for byte. The fixtures (packets, expected DMX, and the plugin wasm they ran) are produced by the WASM engine + JS bridge in `app/utils/engine/parity-fixtures.test.ts`, which also re-verifies them on every `bunx vitest run`. Regenerate after packet-format, engine or built-in plugin changes:
+
+```bash
+bun run build:wasm && bun run build:plugins   # inputs
+bun run gen:parity                            # rewrites tests/fixtures/parity/
+cd rs-engine && cargo test --features native-runtime
+```
+
+## Native engine host (desktop, ADR 0005 P5)
+
+In the desktop app the engine runs natively in `src-tauri/src/engine/` instead of the WASM worker: `rs-engine-core` (feature `native-runtime`) on a dedicated thread, with real-time sinks fed from that thread. No JavaScript is in the frame path. *Status:* done — the Rust side (P5a), the native serial ESP sink (P6) and the TypeScript host (P5b, [below](#typescript-host-taurienginehost-p5b)).
+
+| Module | Role |
+|---|---|
+| `core.rs` | `EngineCore`: the worker's message handling + `renderFrame` (`set_bpm_at` → `set_wall_clock` → `render(elapsed, delta)` → final DMX, tempo layers, signatures). No thread, takes the wall clock as an argument. Keeps the replay cache (packets in first-dispatch order, modifiers packet + table, tempo, speed) for `rebuild`. |
+| `runner.rs` | The engine thread: drain commands (≤ 4 ms per frame, a state command directly followed by one of the same kind is skipped), render in `catch_unwind`, `SinkSet::submit`, maybe a preview, `sink.stats` every second, App Nap activity while sinks run. |
+| `timer.rs` | `FRAME_PERIOD` = 16 ms (as the worker's `setInterval(16)`), absolute deadlines, sleep until 1.5 ms before, then spin; a deadline missed by more than a period restarts the grid (`overruns`). `TimingStats` → `engine_timing`. |
+| `activity.rs` | `NSProcessInfo beginActivityWithOptions:(UserInitiated \| LatencyCritical)` while ≥ 1 sink runs, ended when the last one goes; engine thread at user-interactive QoS plus the Mach time-constraint policy (period 16 ms, 5 ms computation; the kernel demotes the thread if a frame takes longer). |
+| `preview.rs`, `ui.rs` | Binary previews + flow control; a delivery thread moves previews/events from a bounded queue to the Tauri `Channel` (the engine thread never touches the webview). Events raised without a subscriber are kept (64) until the next `engine_subscribe`. |
+| `sinks/` | `SinkSet` parses each `OutputSinkSpec` on its own. Native kinds (`NATIVE_SINK_KINDS`, TS mirror `app/platform/tauri/native-sinks.ts` → `isNativeSinkSpec`): `artnet` over `in-process` (P5), `serial-esp` with `esp-dmx` and `esp-color` on native port tokens (P6). Every other spec (`ws-frames`, `artnet` over WebSocket) → fatal `sink.error`; the TS host keeps those connectors on the legacy path. |
+| `command.rs`, `ipc.rs` | Tauri commands: decode, queue, return (never wait for the engine). The thread starts on the first command. |
+
+**Clock.** Wall clock = `Date.now()` equivalent (whole ms, injectable `WallClock` for tests); elapsed = now − epoch, delta = now − previous frame, exactly as the worker. Scheduling uses `Instant`.
+
+**Commands.** Raw IPC bodies carry bytes, headers the parameters (like `midi_send`):
+
+| Command | Arguments |
+|---|---|
+| `engine_subscribe` | `onMessage: Channel` → `{ abiVersion, framePeriodMs, previewMinIntervalMs, previewMaxInFlight }` |
+| `engine_unsubscribe`, `engine_reset` | – |
+| `engine_preview_ack` | `{ seq }` (cumulative) |
+| `engine_dispatch` | body = packet payload (header stripped); header `x-packet-type` (`23` or `0x17`) |
+| `engine_sync_modifiers` | body = 0x16 payload; header `x-plugins` = JSON array of plugin hashes (table order) |
+| `engine_sync_effects` | body = 0x17 payload |
+| `engine_load_plugin` | body = wasm; header `x-plugin-hash`. Compiled on a blocking worker, then queued (no frame stall) |
+| `engine_unload_plugin` / `engine_suspend_plugins` | `{ hash }` / `{ hashes }` (empty = resume all) |
+| `engine_set_bpm` / `engine_set_speed` / `engine_set_epoch` / `engine_align_beat` | `{ bpm }` / `{ speed }` / `{ epoch }` / `{ tapMs }` |
+| `engine_request_signatures` | body = u32 LE (group, signature id) pairs; header `x-generation` |
+| `engine_set_sinks` | `{ sinks: [{ connectorId, spec: OutputSinkSpec }] }` |
+| `engine_timing` | → `{ frames, samples, p50Ms, p99Ms, maxMs, minMs, overruns }` or null |
+
+**Channel messages.** Events are JSON objects shaped like the web host's `EngineEvent` (`plugin-error` with `instance` −1 for compile failures, `plugin-log`, `engine.failed`, `engine.respawned`, `sink.error`, `sink.stats`). Previews are `ArrayBuffer`s, little endian:
+
+```
+ 0 u8 kind = 1 | 1 u8 version = 1 | 2 u16 flags (bit 0: signatures present)
+ 4 u32 seq            8 f64 elapsedMs        16 f64 wallMs (Date.now() of the frame)
+24 f32 beatTime      28 f32 baseBeat         32 f32 speedTimeMs     36 f32 speed
+40 u32 signature generation   44 u32 n = signature f32 count   48 u32 m = DMX length   52 u32 0
+56 f32 × n signature values (NaN = unavailable)   56 + 4n: u8 × m final DMX
+```
+
+**Preview pacing (D3).** At most one preview per 10 ms (below the 16 ms tick, so jitter never skips a frame) and at most 2 unacked; while 2 are in flight newer frames are dropped, not queued. The UI acks the newest preview it handled; an unacked preview is written off after 1 s. Two credits instead of the web's one cover the IPC round trip of the ack. Connectors without a native sink are fed from these previews by the engine store like on the web (one per engine frame while the UI keeps up); there is no separate full-rate path.
+
+**Panics** (engine bugs; plugins trap inside wasmtime) → `engine.failed` (non-fatal, once per message), engine rebuilt from the replay cache → `engine.respawned { suspended: [] }`. After 3 failed frames in a row rendering pauses until the next engine command.
+
+**Art-Net sink.** Reproduces the TS path (`ArtNetNodeConnector.sendFrame` → `WsBridgeBackend` → `DmxRouter` → `encodeFrameSet`): every route `{ universe, target: { nodeId | ip, portAddress } }` gets a stable route id per distinct target (over all connectors; a target listed twice carries its last universe), the table goes to the bridge as `dmxRoutes` before the next frame set whenever it changes or a session is new, and every frame becomes one frame set with each route's 512 slots (universes past the frame skipped) and the spec's ArtSync flag. One client session on the in-process bridge core (`ArtNetBridge::bridge()`, shared with `artnet.rs`) serves all Art-Net sinks; the bridge's `DmxRouter` limits each route to the node's RefreshRate and refreshes idle routes every second. The engine thread writes the frame set into a latest-wins slot that a Tokio task drains (an unconsumed, replaced frame counts as a drop). `sink.stats.fps` = frame sets handed to the bridge (≈ 62.5), before the bridge's per-node limit. Removing one connector's spec re-sends the reduced table (the bridge drops those routes and their refresh); removing the last Art-Net spec closes the session, so no orphaned refresh keeps a second source alive at the node.
+
+**Serial ESP sink (P6).** `sinks/serial_esp.rs` + `esp_protocol.rs` + `serial_port_writer.rs`. `esp_protocol.rs` is a byte-exact port of `protocol.ts` and of the connectors' legacy per-frame logic: `esp-dmx` sends one `TYPE_DMX_FRAME` per spec universe (in order, duplicates twice, universes past the rendered frame skipped), preceded by `TYPE_UNIVERSE_MAP` of all spec universes whenever that list differs from the one last written to this port, and only in a frame that sends at least one universe (as `EspSerialConnector.sendFrame`); `esp-color` sends `TYPE_COLOR_CMD` of the fixture's R/G/B/dimmer (missing channel 0, missing dimmer 255) on change or after `heartbeatMs` (as `EspNowBridgeConnector.onEngineState`, on a monotonic clock instead of the engine's elapsed time). Golden vectors: `sinks/esp_vectors.json`, generated from `protocol.ts` and the real connectors by `extensions/connector-esp/sink-vectors.test.ts` (`PM_WRITE_ESP_VECTORS=1` to regenerate), replayed by `cargo test`.
+- *Port token.* `portToken` = `native-serial:<handle>` on desktop: the Tauri serial API sets `SerialConnection.portToken` (API 1.9) from the handle `serial_open` returned and `SerialPortConnector` uses it instead of its own `<id>#<n>`. `SerialPorts::writer_by_token` resolves it; handles are never reused, so a reopen yields a new token and a stale one never resolves. An unresolvable token (closed, unplugged, a web token) is a fatal `sink.error`.
+- *Writer thread.* The engine thread only encodes and puts the frame into a one-entry slot per connector (latest wins, a replaced job is a drop); a dedicated thread per port writes it with `SerialWriter::write_all`, under the port's writer lock, so frames never interleave with the connector's own writes (version requests, OTA). The universe-map state lives in that thread, so a dropped frame never loses a pending map. `Closed` (port closed or unplugged) → one fatal `sink.error`, the thread ends and the sink stops counting as active (App Nap, stats); other write errors (timeouts) → one non-fatal `sink.error` per streak, counted as drops. A spec update with the same token keeps the thread; a removed spec (connector closed, `outputSink()` null while flashing) drops it: the pending job is discarded and nothing is written after the write in progress (the firmware ignores DMX frames during OTA anyway). The thread is not joined, so removal never waits for a blocked write.
+- *Not native: `ws-frames`.* The strip node firmware (`pio-ws`) pushes the binary data of *all* WebSocket clients into one shared byte ring with one parser and resets it when any client disconnects; a native data client next to the connector's own socket (version requests, logs) could interleave partial packets or cut a frame. The connector keeps its socket and the legacy path on desktop; doing it natively needs either the node to accept a dedicated data client or the connector to hand its socket to the engine.
+
+**Measurements** (debug build, M-series Mac, load average 4–20 from parallel builds): frame interval p50 16.000 ms, p99 16.000–16.002 ms, max 16.003 ms over 250 frames (time-constraint policy; without it p99 was 18–21 ms under the same load). Art-Net end to end against `pmnet sim` (`tests/artnet_e2e.rs`, real `PixelmapperNetBackend` over UDP): the node receives 42–42.3 ArtDmx/s idle and 42.0–42.3/s while two threads flood ~17 000 commands/s into the command layer (the bridge's 44 Hz limit on Tokio's ms timer); engine frame interval max 16.00 ms during the flood. Parity: all 840 fixture frames match the WASM engine through `EngineCore`, and through the running thread. Serial end to end over a pty (`tests/serial_e2e.rs`: the slave registered in `SerialPorts` like a connector's port, the master decoding packets as the ESP): 62.6 DMX frames/s idle and 62.3/s while two threads flood ~17 000 engine commands/s and a third writes a version request to the same port every millisecond; 0 bytes outside well-formed packets, every connector write arrives intact, the universe map once, `sink.stats` fps 62.5 with 0 drops; writing stops within one stats window after the spec is removed, closing the port gives one fatal `sink.error`; `esp-color` sends the first color plus one heartbeat per `heartbeatMs` on a static frame.
+
+
+### TypeScript host (`TauriEngineHost`, P5b)
+
+`app/platform/tauri/engine.ts` implements `EngineHost` over the commands above; the Tauri `#platform` exports it as `createEngineHost()`, so the WASM engine worker is never started in the desktop app (main-thread `rs-engine-core` uses — preview observations, version previews — are unaffected).
+
+| File | Role |
+|---|---|
+| `engine.ts` | `TauriEngineHost`: start-up, handshake, command encoding, channel routing, plugins, sinks. |
+| `engine-commands.ts` | `CommandLane`: one engine command in flight at a time. Tauri runs `async` commands as separate tasks, so back-to-back `invoke`s could reach the engine out of order (a stale override winning, a dispatch before `engine_reset`). A state command queued directly behind one of the same key (packet type, modifiers, bpm, signatures, sinks) replaces it — the engine thread's own rule. Plugin loads (the command waits for the compile) and preview acks (cumulative, stale ones ignored natively) bypass the lane; an unload waits for a running load of the same hash. |
+| `engine-preview.ts` | Decoder of the binary preview (`DataView` header; signature values and DMX copied into own, aligned buffers). |
+| `engine-canvas.ts`, `engine-canvas-worker.ts` | `PreviewCanvasHost`: the editor canvas. A webview worker that loads only `rs-engine-canvas` (created on the first `canvas.init`), takes the same `canvas.*` messages as `engine-worker.ts` and draws each preview once (`frame` message, DMX copied and transferred); `capture` redraws the latest preview and encodes PNG (agent screenshots). Canvas state is cached per message type; on `engine.respawned` the worker is replaced and `FixtureCanvas` transfers a fresh `OffscreenCanvas` (generation bump). |
+| `native-sinks.ts` | `isNativeSinkSpec` (mirror of Rust `NATIVE_SINK_KINDS`). |
+
+- **Handshake:** `engine_subscribe` → `abiVersion` must equal `ENGINE_ABI_VERSION`; a mismatch (or a missing command, i.e. an old binary) is a fatal `engine.failed` (`abi` / `load`) like the worker's, `ready` stays pending and further commands are dropped.
+- **Previews:** each one goes to the `onPreview` listeners (UI, live hub, legacy connectors), then to the canvas worker; the ack follows in a `finally`, so the engine sends the next preview only after the main thread handled this one. A busy main thread therefore only freezes previews and the canvas, never output.
+- **Sinks:** `setSinks` forwards only specs passing `isNativeSinkSpec` (Art-Net over the built-in bridge, `serial-esp` on a `native-serial:` port); `supportsSink` uses the same predicate, so `OutputRouter.running()` takes exactly those connectors off the legacy `sendFrame` / `onEngineState` path — no frame goes out twice — and everything else (`ws-frames`, WebSocket Art-Net, web port tokens) stays legacy instead of ending in a fatal "not supported" `sink.error`. `openSinkSocket` is not implemented (connectors keep their own sockets).
+- **Page load:** the native engine and its sinks outlive the page. A new host subscribes, then sends `engine_reset`, bpm 120, epoch = now, speed 1, `engine_suspend_plugins([])`, empty signature requests and `engine_set_sinks([])` (a fresh worker's state); the store's dispatch bookkeeping starts empty, so the next dispatch carries the full state, plugins are loaded again (`hasPlugin` is per page; compiles are cached natively by hash) and the `OutputRouter` sends its sinks. `pagehide` → `engine_unsubscribe` (the native page-load hook unsubscribes as well).
+- **Measured** (debug build via `tauri dev`, M-series Mac, Art-Net connector with a manual target 127.0.0.1, counted by a UDP listener at 127.0.0.1:6454 — `pmnet sim` cannot share port 6454 with another running app): 41.5–41.7 ArtDmx/s visible, hidden (`document.hidden`, app hidden via System Events), main thread blocked 10 s, and hidden + blocked (41.5/s, max gap 54 ms); `sendFrame` of the Art-Net connector was never called while its native sink ran; 62.6 previews/s also with the window hidden; `engine_timing` p50/p99 16.00 ms, max 16.002 ms, 0 overruns over the whole session. Page reload: output continues until the new page's reset (≈ 1 s), then ≈ 90 ms black and a 212 ms gap while the sink set is rebuilt. The editor canvas capture showed the same colors as the engine DMX.
 
 ## ABI v1 … v1.3
 
@@ -162,14 +379,22 @@ The store builds binary packets when the model changes and dispatches only chang
 | Watcher | Rebuilds |
 |---------|----------|
 | fixtures (deep) | layout (0x14) + channels (0x15) |
+| effects | effects (0x17) via `buildEffectsBin(effects, flatFixtures)` → `engine.syncEffects(packet)` (framed packet; cached and replayed on respawn) |
 | global bases | channels |
 | `modifiers` (deep) | modifiers (0x16) + plugin table; ensures the referenced plugins are loaded into the worker |
+| master / group levels, layout | intensity (0x18), compared on dispatch |
+| `overrideMap` (replaced on every write) | overrides (0x19, `utils/engine/overrides.ts`) |
+| `highlightedFixtureIds`, layout | highlight (0x1A, `buildHighlightSlots` → `encodeHighlight`) |
 
-A light rAF loop forwards changed packets to the worker (`subarray(5)` strips the framing header); `flushEngineOutput()` forces an immediate rebuild + dispatch during drags. The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Frames come back via `engine.onFrame` and fan out to connectors (`sendFrame`), the live hub and UI.
+**Dispatch without rAF (ADR 0005 D8, P1).** A `flush: 'sync'` watcher on every packet input (the revision refs, levels, `overrideMap`, `highlightedFixtureIds`) schedules `dispatchChanged()` through `createMicrotaskCoalescer` (`utils/engine/dispatch-scheduling.ts`): all changes of one task go to the worker together in a microtask at the end of that same task, once per packet type, whatever wrote the ref (store action, watcher, live op, MIDI handler, timer). `subarray(5)` strips the framing header. Before P1 a `requestAnimationFrame` loop did this, which stopped in a hidden window and waited behind long tasks. `flushEngineOutput()` keeps its semantics — rebuild + immediate dispatch, leading + trailing throttle over one 16 ms window — but the trailing flush is a `setTimeout` (`createFlushThrottle`), and a call after the window has passed runs at once even when the timer is late; the old rAF-based throttle stalled every flush after the first one while the window was hidden. After `engine.reset()` (project load) `invalidateDispatched()` makes the next dispatch re-send every packet, including intensity, overrides and highlight.
+
+**Pure consumer.** `engine.onPreview` (latest frame → `outputBuffer`, `bufferRevision`, live hub, and the legacy connectors via `sendFrame` / `notifyEngineState`, skipping `outputRouter.running()`) runs on the main thread (`onmessage`, so a busy thread delays it) and never modifies the frame. Overrides and the highlight are applied in the engine (D1). Real-time output does not pass through here (sinks in the engine host). See *Previews and the legacy path*.
+
+**Long-task monitor (dev only).** `plugins/long-task-monitor.client.ts` → `utils/long-task-monitor.ts` logs main-thread tasks over 50 ms as `[perf] long task N ms (…)`, with the `trace()` measures (`utils/perf.ts`: packet builds, flushes) that overlap the task as a hint at the cause. It uses `PerformanceObserver` `longtask` where available (Chromium); WebKit / WKWebView has no `longtask`, so there a 20 ms `setTimeout` probe reports how late it fired (skipped while the document is hidden, where timers are throttled anyway). The layout build is skipped while a fingerprint of the layout-relevant fixture fields is unchanged; the fingerprint starts as `null` (not built yet), so an empty project still gets its first, valid layout packet (`metersPerUnit`, count 0 — the engine accepts it with 0 fixtures). The packet caches start as valid empty packets, never as 0-byte payloads: the engine rejects truncated payloads (`dispatch` returns -1), and the worker reports a 0-byte payload as "empty packet (never built)" rather than a format mismatch. Results come back as previews (UI, live hub, legacy connectors), unchanged.
 
 ## Modifier instances (TS model)
 
-`ModifierInstance` (`app/utils/engine/types.ts`, ADR §6.3/A20): `id`, `plugin` (hash), `signature`, `targetChannels`, `targetFixtureIds?`, `blendMode`, `strength` (0–1), `speed`, `distribution`, `params`. Instances are plain JSON (cloned with `cloneModifier`); `createModifier(hash)` fills manifest defaults (params and `distribution.default`). On add, the recipe matching the selection is applied and placed on it (`use-chaser-modifiers.ts`, `recipes.ts`). Cards (`modifier-card/ModifierCard.vue`) render recipes, `ParamForm` v2 (composite editors, tiers, `when`), the tempo row, the shared `DistributionSection` and "More" (blend mode).
+`ModifierInstance` (`app/utils/engine/types.ts`, ADR §6.3/A20): `id`, `plugin` (hash), `signature`, `targetChannels`, `targetFixtureIds?`, `blendMode`, `strength` (0–1), `speed`, `distribution`, `params`, `view?` (view face, see *View faces*). Instances are plain JSON (cloned with `cloneModifier`); `createModifier(hash)` fills manifest defaults (params and `distribution.default`). On add (operations layer), the recipe matching the selection is applied and placed on it (`recipes.ts`). The modifier card UI (cards, recipe bar, Distribution section, canvas overlays) was removed in effect-editor Phase 1 (D2); modifiers remain an engine concept.
 
 ### Distribution
 
@@ -189,7 +414,7 @@ Grouping (recipes only) maps ranks to groups (`spatial = group / n`); `reverse` 
 ### SpeedConfig
 
 ```ts
-{ mode: 'time' | 'beat' | 'infinite'; timeMs: number; beatValue: number; beatOffset: number }
+{ mode: 'time' | 'beat'; timeMs: number; beatValue: number; beatOffset: number }
 ```
 
-`time`: phase = timeMs / speed.timeMs. `beat`: phase = (beatTime + beatOffset) / beatValue. `infinite`: phase 0 (frozen).
+`time`: phase = timeMs / speed.timeMs. `beat`: phase = (beatTime + beatOffset) / beatValue. A length of 0 (and the former `infinite`, wire id 2) is frozen at phase 0.

@@ -3,7 +3,8 @@ import type { Vec2 } from '@pixelmapper/extension-api';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { buildBeamPhotometry, type BeamPhotometry } from '~/utils/engine/core/photometry';
 import { WORLD_WIDTH, WORLD_HEIGHT, FIXTURE_RADIUS, STAGE_SIZE_METERS } from '~/utils/engine/constants';
-import { PIXELS_PER_METER, kindToWorld } from '~/utils/kinds/kind-host';
+import { PIXELS_PER_METER } from '~/utils/kinds/kind-host';
+import { fixtureLocalToWorld3, type Vec3 } from '~/utils/geometry/fixture-world-3d';
 import { resolveCssColor } from '~/utils/kinds/kind-canvas';
 import {
   DEFAULT_PAN_RANGE_DEG,
@@ -67,6 +68,11 @@ export function fixtureEuler(f: Fixture): Euler {
     (f.rollZ || 0) * DEG2RAD,
     'YXZ',
   );
+}
+
+/** Normalized world point (x/y as on the canvas, z = height) → stage meters. */
+export function normalizedToMeters(p: Vec3): Vector3 {
+  return new Vector3(normToMeters(p.x), p.z * STAGE_SIZE_METERS, normToMeters(p.y));
 }
 
 export function fixtureWorldPosition(f: Fixture): Vector3 {
@@ -252,16 +258,10 @@ export function buildSceneModel(fixtures: Fixture[]): SceneModel {
     const compiled = f.kind?.compiled;
     if (compiled) {
       // Kind fixture (ADR §5.6): everything comes from the compiled build in
-      // fixture-relative world pixels. Position + yaw via kindToWorld (same
-      // as 2D), then tilt/roll about the fixture origin.
-      const tilt = new Euler((f.tiltX || 0) * DEG2RAD, 0, (f.rollZ || 0) * DEG2RAD, 'YXZ');
-      const oriented = tilt.x !== 0 || tilt.z !== 0;
-      const toWorld = (p: Vec2): Vector3 => {
-        const w = kindToWorld(f, p);
-        const v = new Vector3(worldPxToMeters(w.x) - pos.x, 0, worldPxToMeters(w.y) - pos.z);
-        if (oriented) v.applyEuler(tilt);
-        return v.add(pos);
-      };
+      // fixture-relative world pixels. The true 3D position comes from
+      // fixtureLocalToWorld3 (R = Ryaw·Rtilt·Rroll in the fixture frame, the
+      // same convention as classic fixtures and the engine's layout packet).
+      const toWorld = (p: Vec2): Vector3 => normalizedToMeters(fixtureLocalToWorld3(f, p));
 
       // Emitters: one point per physical emitter, colored by its beam.
       for (const b of f.beams) {

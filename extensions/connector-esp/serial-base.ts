@@ -19,6 +19,13 @@ export abstract class SerialPortConnector extends ConnectorBase {
   private connection: SerialConnection | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private lineWaiters: ((line: string) => void)[] = [];
+  /** Connections opened so far (makes every `portToken` unique). */
+  private openCount = 0;
+  /**
+   * Token of the open connection for output sinks (ADR 0005 D2), null while
+   * closed. Changes on every (re)open so the engine host rebinds the port.
+   */
+  protected portToken: string | null = null;
   /** Text decoder and unterminated rest of the current line. */
   private decoder = new TextDecoder();
   private partial = '';
@@ -55,6 +62,10 @@ export abstract class SerialPortConnector extends ConnectorBase {
         onData: chunk => this.handleChunk(chunk),
         onDrop: error => this.handleDrop(error),
       });
+      // The desktop app names the native connection (the engine writes to it
+      // directly, ADR 0005 P6); elsewhere the token only has to change per open.
+      const openCount = ++this.openCount;
+      this.portToken = this.connection.portToken ?? `${this.id}#${openCount}`;
       this.onOpen();
       await this.waitForLine(l => this.bootMarkers.some(m => l.startsWith(m)), 3000).catch(() => {
         this.pushLog(`[${this.tag}] boot wait timed out — proceeding`);
@@ -62,6 +73,7 @@ export abstract class SerialPortConnector extends ConnectorBase {
       this.status.value = 'connected';
       this.autoReconnect.value = true;
       this.pushLog(`[${this.tag}] ready`);
+      this.bumpSinkRevision();
       this.onReady();
     }
     catch (e) {
@@ -138,6 +150,10 @@ export abstract class SerialPortConnector extends ConnectorBase {
   private async teardownHandles() {
     const connection = this.connection;
     this.connection = null;
+    if (this.portToken) {
+      this.portToken = null;
+      this.bumpSinkRevision();
+    }
     try { await connection?.close(); } catch { /* already closed */ }
   }
 

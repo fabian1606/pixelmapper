@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, toRaw, watch } from 'vue';
 import type { LiveWidget } from '~/utils/live/types';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { useLiveBusStore } from '~/stores/live-bus-store';
@@ -10,14 +10,14 @@ import { onWidgetTrigger, onWidgetSlide } from '~/composables/live-ops/live-widg
 import { registerTwinState } from '~/composables/live-ops/twin-state-hub';
 import { SetSectionMembersCommand } from '~/components/engine/commands/live-widget-commands';
 import { useHistory } from '~/components/engine/composables/use-history';
-import { findBoundPreset, sectionPress, sectionRelease } from '~/composables/live-ops/use-section-binding';
+import { sectionPress, sectionRelease } from '~/composables/live-ops/use-section-binding';
+import { useTwinPadState } from '~/composables/live-ops/use-twin-pad-state';
 import { applyMapping } from '~/composables/live-ops/apply-mapping';
 import { hasPendingLongPress, isButtonActive, longPressProgress, pressButton, releaseButton } from '~/composables/live-ops/button-runtime';
-import { appearanceLevel, autoColor, autoLabel, isAnimatedLook, sectionTrigger } from '~/utils/live/button-actions';
-import { getPresetMainColor } from '~/utils/engine/preset-color';
-import { memberKey, findSectionFor } from '~/utils/live/sections';
+import { isAnimatedLook } from '~/utils/live/button-actions';
+import { createCoalescedFlush, createLedFeedbackCache, ledFeedbackState } from '~/utils/live/led-feedback';
 import { formatSpeed, speedToFader } from '~/utils/live/speed-fader';
-import type { ControlFeedbackState, ControlInputEvent, ControllerControl } from '~/utils/controllers/types';
+import type { ControlInputEvent, ControllerControl } from '~/utils/controllers/types';
 
 const props = defineProps<{
   widget: LiveWidget;
@@ -43,6 +43,8 @@ const pressedControls = ref<Set<string>>(new Set());
 const faderValues     = ref<Map<string, number>>(new Map());
 
 function setPressed(id: string, active: boolean) {
+  // No-op when unchanged (the bus echoes our own triggers back): avoids a needless repaint.
+  if (pressedControls.value.has(id) === active) return;
   const next = new Set(pressedControls.value);
   if (active) next.add(id); else next.delete(id);
   pressedControls.value = next;
@@ -52,18 +54,19 @@ function setFaderValue(id: string, v: number) {
   next.set(id, Math.max(0, Math.min(1, v)));
   faderValues.value = next;
 }
-function getChild(id: string) {
-  return props.widget.controllerChildren?.find(c => c.controlId === id);
-}
+
+// Pad look helpers: section slots come from the shared page-wide bindings map
+// (each section resolved once per change), children / controls from id maps.
+const pad = useTwinPadState({
+  widget: () => props.widget,
+  definition: () => definition.value,
+  pressed: () => pressedControls.value,
+});
+const { getChild, getControl, padKey, isPadActive, padAppearance, padLevel, isFlashControl, boundColorFor } = pad;
 
 /** Build the shared mapping context for a control. */
 function mappingCtx(controlId: string, value?: number) {
   return { key: `${props.widget.id}::${controlId}`, value };
-}
-
-/** Button-runtime key of a pad (same key the section / flash stacks use). */
-function padKey(controlId: string): string {
-  return `${props.widget.id}::${controlId}`;
 }
 
 /** Pad press / release: section membership wins, otherwise the pad's actions run. */
@@ -76,24 +79,6 @@ function padRelease(controlId: string) {
   releaseButton(getChild(controlId)?.actions, { key: padKey(controlId) });
 }
 
-/** Whether a pad looks active: held, latched section slot, or a running action. */
-function isPadActive(controlId: string): boolean {
-  return pressedControls.value.has(controlId)
-    || isSectionActive(controlId)
-    || isButtonActive(padKey(controlId), getChild(controlId)?.actions);
-}
-
-/** Look of a pad: its section's shared one for members, its own otherwise. */
-function padAppearance(controlId: string) {
-  const bound = boundPresetFor(controlId);
-  return bound ? bound.membership.section.appearance : getChild(controlId)?.appearance;
-}
-
-/** Brightness 0–1 of a pad right now (appearance × active state × time). */
-function padLevel(controlId: string): number {
-  return appearanceLevel(padAppearance(controlId), isPadActive(controlId), performance.now(), engineStore.engine?.globalBpm?.value ?? 120);
-}
-
 // ── SVG element registry (populated after v-html mounts) ───────────────────
 type ButtonRig = {
   kind: 'button';
@@ -104,6 +89,12 @@ type ButtonRig = {
   flashIconEl?: SVGPathElement;
   /** Long-press progress bar along the pad's bottom edge. */
   progressEl?: SVGRectElement;
+  /** Whether the progress bar currently has a non-zero width (so it gets reset once). */
+  progressShown?: boolean;
+  /** Last painted fill signature; identical repaints skip the DOM writes. */
+  fillSig?: string;
+  /** Last laid-out label text; re-wrapping (text measuring) only runs when it changes. */
+  labelText?: string;
 };
 type SliderRig = {
   kind: 'slider';
@@ -127,59 +118,20 @@ function readFill(el: SVGGraphicsElement): string {
   return el.style.fill || el.getAttribute('fill') || '';
 }
 
-function boundPresetFor(controlId: string) {
-  const page = store.activePage;
-  if (!page) return null;
-  return findBoundPreset(
-    page,
-    props.widget.id,
-    controlId,
-    engineStore.savedPresets,
-    engineStore.selectedPresetId,
-    engineStore.flatFixtures,
-  );
-}
-
-// Section the control belongs to (independent of whether a preset is bound).
+/** Section of a control (independent of whether a preset is bound), for selection / isolation. */
 function sectionFor(controlId: string): { sectionId: string } | null {
-  const page = store.activePage;
-  if (!page) return null;
-  const m = findSectionFor(page, props.widget.id, controlId);
-  return m ? { sectionId: m.section.id } : null;
+  const sectionId = pad.sectionIdFor(controlId);
+  return sectionId ? { sectionId } : null;
 }
 
-function isSectionActive(controlId: string): boolean {
-  const bound = boundPresetFor(controlId);
-  if (!bound) return false;
-  const key = memberKey({ widgetId: props.widget.id, controlId });
-  return store.activeSectionMembers.get(bound.membership.section.id)?.has(key) ?? false;
-}
-
-/**
- * Pick the "bound color" for a control: section slot's color override wins
- * (color-variants), then the preset's natural colour, then child override.
- */
-function isFlashControl(id: string): boolean {
-  const bound = boundPresetFor(id);
-  if (bound) {
-    if (sectionTrigger(bound.membership.section) === 'hold') return true;
-    if (bound.preset.type === 'flash') return true;
-    return false;
-  }
-  // Pads with a "While pressing" action get the same ⚡ as canvas buttons.
-  return getChild(id)?.actions?.some(a => a.trigger === 'hold' && a.action.type !== 'none') ?? false;
-}
-
-function boundColorFor(id: string): string | null {
-  const bound = boundPresetFor(id);
-  if (bound) {
-    if (bound.membership.section.color) return bound.membership.section.color;
-    const c = bound.colorOverride;
-    if (c) return `rgb(${c.r}, ${c.g}, ${c.b})`;
-    return getPresetMainColor(bound.preset);
-  }
-  const child = getChild(id);
-  return child?.color || autoColor(child?.actions, engineStore.savedPresets);
+/** Paints fill, opacity and glow; skips the DOM writes when nothing changed since the last paint. */
+function paintFill(rig: ButtonRig, fill: string, opacity: string, filter: string) {
+  const sig = `${fill}|${opacity}|${filter}`;
+  if (rig.fillSig === sig) return;
+  rig.fillSig = sig;
+  rig.el.style.fill = fill;
+  rig.el.style.opacity = opacity;
+  rig.el.style.filter = filter;
 }
 
 function applyButtonFill(id: string) {
@@ -192,9 +144,7 @@ function applyButtonFill(id: string) {
     const sec = page?.sections?.find(s => s.id === store.sectionMappingMode);
     const isMember = sec?.members.some(m => m.widgetId === props.widget.id && m.controlId === id) ?? false;
     if (isMember) {
-      rig.el.style.fill = '#facc15';
-      rig.el.style.opacity = '1';
-      rig.el.style.filter = '';
+      paintFill(rig, '#facc15', '1', '');
       return;
     }
   }
@@ -204,14 +154,10 @@ function applyButtonFill(id: string) {
   if (color) {
     // Always show the bound color; brightness follows the Appearance (dimmed / off / blink / pulse).
     const level = padLevel(id);
-    rig.el.style.fill = color;
-    rig.el.style.opacity = String(Math.max(0.08, level));
-    rig.el.style.filter = active ? `drop-shadow(0 0 3px ${color})` : '';
+    paintFill(rig, color, String(Math.max(0.08, level)), active ? `drop-shadow(0 0 3px ${color})` : '');
   } else {
     // No section / no child color → restore the SVG's intrinsic look.
-    rig.el.style.fill = rig.origFill;
-    rig.el.style.opacity = '';
-    rig.el.style.filter = '';
+    paintFill(rig, rig.origFill, '', '');
   }
 }
 
@@ -419,11 +365,7 @@ function pickLabelPosition(ctrl: ControllerControl): 'inside' | 'below' {
  */
 
 function resolveLabelText(controlId: string, _ctrl: ControllerControl): string {
-  const bound = boundPresetFor(controlId);
-  if (bound) return bound.label ?? bound.preset.name ?? '';
-  const child = getChild(controlId);
-  if (child?.label) return child.label;
-  return autoLabel(child?.actions, engineStore.savedPresets) ?? '';
+  return pad.labelFor(controlId);
 }
 
 interface LabelMetrics {
@@ -529,10 +471,12 @@ function layoutLabel(
 function applyButtonLabel(id: string) {
   const rig = rigs.get(id);
   if (!rig || rig.kind !== 'button' || !rig.labelEl) return;
-  const def = definition.value;
-  const ctrl = def?.controls.find(c => c.id === id);
+  const ctrl = getControl(id);
   if (!ctrl) return;
   const raw = resolveLabelText(id, ctrl);
+  // Wrapping measures text in the DOM: only redo it when the text changed.
+  if (rig.labelText === raw) return;
+  rig.labelText = raw;
   const metrics = labelMetrics(ctrl, rig.labelPosition);
   const cx = ctrl.rect.x + ctrl.rect.w / 2;
   if (rig.labelPosition === 'inside') {
@@ -540,6 +484,13 @@ function applyButtonLabel(id: string) {
   } else {
     layoutLabel(rig.labelEl, raw, metrics, cx, ctrl.rect.y + ctrl.rect.h + 4, false);
   }
+  // Not rendered yet (hidden twin → zero text width): the wrap is a guess, so lay it out again next time.
+  if (raw && measuredWidth(rig.labelEl) === 0) rig.labelText = undefined;
+}
+
+/** Rendered text width, 0 when the text is not laid out (or measuring is unsupported). */
+function measuredWidth(text: SVGTextElement): number {
+  try { return text.getComputedTextLength(); } catch { return 0; }
 }
 
 // Lucide Zap icon path (24×24 viewbox)
@@ -582,8 +533,11 @@ function createProgressBar(ctrl: ControllerControl, svg: SVGSVGElement): SVGRect
 function applyProgressBar(id: string, nowMs: number) {
   const rig = rigs.get(id);
   if (!rig || rig.kind !== 'button' || !rig.progressEl) return;
-  const ctrl = definition.value?.controls.find(c => c.id === id);
   const progress = longPressProgress(padKey(id), nowMs);
+  // Idle bars stay untouched; a bar that was showing is reset to 0 once.
+  if (progress === null && !rig.progressShown) return;
+  const ctrl = getControl(id);
+  rig.progressShown = !!ctrl && progress !== null;
   rig.progressEl.setAttribute('width', ctrl && progress !== null ? (ctrl.rect.w * progress).toString() : '0');
 }
 
@@ -600,6 +554,7 @@ function animatedPads(): string[] {
 }
 function animate() {
   raf = 0;
+  // Only animated pads are repainted; their slot is a map lookup, LED writes are deduped (quantized level).
   const ids = animatedPads();
   const now = performance.now();
   for (const id of rigs.keys()) applyProgressBar(id, now);
@@ -618,8 +573,7 @@ function applyFlashIcon(id: string) {
   const flash = isFlashControl(id);
   if (flash && !rig.flashIconEl) {
     const svg = host.value?.querySelector('svg') as SVGSVGElement | null;
-    const def = definition.value;
-    const ctrl = def?.controls.find(c => c.id === id);
+    const ctrl = getControl(id);
     if (svg && ctrl) {
       rig.flashIconEl = createFlashIcon(ctrl, svg);
     }
@@ -675,7 +629,7 @@ function wireButton(ctrl: ControllerControl, el: SVGGraphicsElement, svg: SVGSVG
     liveBus.dispatch('widget.trigger', {
       pageId: props.pageId, widgetId: props.widget.id, active: true, controlId: ctrl.id,
     });
-    sendLedFeedback(ctrl.id, true);
+    repaint.schedule('fill');
   };
   const onUp = (e: PointerEvent) => {
     if (props.editMode) return;
@@ -686,7 +640,7 @@ function wireButton(ctrl: ControllerControl, el: SVGGraphicsElement, svg: SVGSVG
     liveBus.dispatch('widget.trigger', {
       pageId: props.pageId, widgetId: props.widget.id, active: false, controlId: ctrl.id,
     });
-    sendLedFeedback(ctrl.id, false);
+    repaint.schedule('fill');
   };
   const onClick = (e: MouseEvent) => {
     if (!props.editMode) return;
@@ -876,16 +830,31 @@ function wireSlider(ctrl: ControllerControl, group: SVGGElement) {
 }
 
 // ── Reactive sync into the SVG ─────────────────────────────────────────────
-watch(pressedControls, () => {
-  for (const id of rigs.keys()) {
-    const rig = rigs.get(id);
-    if (rig?.kind === 'button') {
-      applyButtonFill(id);
-      sendLedFeedback(id);
+/**
+ * One coalesced repaint per tick (ADR 0005 P0). A press changes the pressed
+ * set, the section's active members, the selected preset and the button
+ * runtime at once; each of those watchers only requests a part here, and a
+ * single microtask pass repaints the buttons (fills + LEDs, labels / flash
+ * icons only when requested). LED writes are diffed in `ledCache`.
+ */
+type RepaintPart = 'fill' | 'label';
+const repaint = createCoalescedFlush<RepaintPart>((parts) => {
+  const labels = parts.has('label');
+  for (const [id, rig] of rigs) {
+    if (rig.kind !== 'button') continue;
+    applyButtonFill(id);
+    if (labels) {
+      applyButtonLabel(id);
+      applyFlashIcon(id);
     }
+    sendLedFeedback(id);
   }
   kickAnimation();
-}, { deep: true });
+});
+onUnmounted(() => repaint.cancel());
+
+// Held pads (pointer, hardware, remote) → fills + LEDs.
+watch(pressedControls, () => repaint.schedule('fill'));
 
 // Fader positions, the speed multiplier (speed faders) and fader mappings all move knobs / readouts.
 watch([faderValues, () => engineStore.speedMultiplier, () => engineStore.masterLevel, () => props.widget.controllerChildren], () => {
@@ -895,22 +864,11 @@ watch([faderValues, () => engineStore.speedMultiplier, () => engineStore.masterL
   }
 }, { deep: true });
 
-watch(() => props.widget.controllerChildren, () => {
-  // Color / label of a child override changed → repaint that button and sync LED.
-  for (const id of rigs.keys()) {
-    const rig = rigs.get(id);
-    if (rig?.kind !== 'button') continue;
-    applyButtonFill(id);
-    applyButtonLabel(id);
-    applyFlashIcon(id);
-    sendLedFeedback(id);
-  }
-}, { deep: true });
+// Color / label / actions of a child override changed → full repaint incl. labels.
+watch(() => props.widget.controllerChildren, () => repaint.schedule('fill', 'label'), { deep: true });
 
-// Section state changed (single/multi-select latching, or membership/source
-// dynamic update) → re-render fills + labels + LEDs for every wired button so
-// latched "active" state reflects in the SVG / on hardware even without a
-// press event.
+// Section state changed (latching, membership / source, presets, mapping mode)
+// → fills, labels and LEDs, so latched state shows even without a press event.
 watch(
   [
     () => store.activeSectionMembers,
@@ -920,16 +878,7 @@ watch(
     () => store.sectionMappingMode,
     () => props.editMode,
   ],
-  () => {
-    for (const id of rigs.keys()) {
-      const rig = rigs.get(id);
-      if (rig?.kind !== 'button') continue;
-      applyButtonFill(id);
-      applyButtonLabel(id);
-      applyFlashIcon(id);
-      sendLedFeedback(id);
-    }
-  },
+  () => repaint.schedule('fill', 'label'),
   { deep: true },
 );
 
@@ -939,14 +888,7 @@ watch(
     .filter(c => c.type === 'button')
     .map(c => `${isButtonActive(padKey(c.id), getChild(c.id)?.actions)}:${hasPendingLongPress(padKey(c.id))}`)
     .join(','),
-  () => {
-    for (const id of rigs.keys()) {
-      if (rigs.get(id)?.kind !== 'button') continue;
-      applyButtonFill(id);
-      sendLedFeedback(id);
-    }
-    kickAnimation();
-  },
+  () => repaint.schedule('fill'),
 );
 
 watch(
@@ -980,24 +922,35 @@ const offSlide = onWidgetSlide((pageId, widgetId, value, _v2, controlId) => {
 });
 onUnmounted(offSlide);
 
+/**
+ * Driver of the bound controller instance, unwrapped from the store's
+ * reactive Map so `status` stays a ref and MIDI handles are not proxied.
+ */
+const driver = computed(() => {
+  const instanceId = props.widget.controllerInstanceId;
+  const d = instanceId ? controllerStore.getBindingFor(instanceId) : null;
+  return d ? toRaw(d) : null;
+});
+
 let offDriverInput: (() => void) | null = null;
 function attachDriver() {
   detachDriver();
-  // A new device starts dark: resend every LED state.
-  lastLedState.clear();
-  const driver = controllerStore.getBindingFor(props.widget.controllerInstanceId ?? '');
-  if (!driver) return;
-  offDriverInput = driver.onInput((ev: ControlInputEvent) => {
+  // A new device starts dark: forget what was sent and resend every LED state.
+  ledCache.reset();
+  repaint.schedule('fill');
+  const d = driver.value;
+  if (!d) return;
+  offDriverInput = d.onInput((ev: ControlInputEvent) => {
     if (ev.type === 'press') {
       setPressed(ev.controlId, true);
       padPress(ev.controlId);
       liveBus.dispatch('widget.trigger', { pageId: props.pageId, widgetId: props.widget.id, active: true, controlId: ev.controlId });
-      sendLedFeedback(ev.controlId, true);
+      repaint.schedule('fill');
     } else if (ev.type === 'release') {
       setPressed(ev.controlId, false);
       padRelease(ev.controlId);
       liveBus.dispatch('widget.trigger', { pageId: props.pageId, widgetId: props.widget.id, active: false, controlId: ev.controlId });
-      sendLedFeedback(ev.controlId, false);
+      repaint.schedule('fill');
     } else if (ev.type === 'value' && ev.value !== undefined) {
       setFaderValue(ev.controlId, ev.value);
       const child = getChild(ev.controlId);
@@ -1012,48 +965,18 @@ function detachDriver() {
   if (offDriverInput) { offDriverInput(); offDriverInput = null; }
 }
 
-function sendLedFeedback(controlId: string, _active?: boolean) {
-  const instanceId = props.widget.controllerInstanceId;
-  const driver = instanceId ? controllerStore.getBindingFor(instanceId) : null;
-  if (!driver) return;
-  const active = isPadActive(controlId);
-  const bound = boundPresetFor(controlId);
-  // LED feedback needs hex so it can be parsed downstream — emit hex for override RGB too.
-  const sectionColor = bound
-    ? bound.membership.section.color || (bound.colorOverride
-        ? '#' + [bound.colorOverride.r, bound.colorOverride.g, bound.colorOverride.b]
-            .map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')
-        : getPresetMainColor(bound.preset))
-    : null;
-  const child = getChild(controlId);
-  const color = sectionColor ?? (child?.color || autoColor(child?.actions, engineStore.savedPresets));
-  // LED brightness follows the Appearance; quantized so blink / pulse don't flood the device.
-  const level = Math.round(padLevel(controlId) * 4) / 4;
-  let state: ControlFeedbackState = level > 0 ? 'on' : 'off';
-  const rgb = color ? parseHexColor(color) : null;
-  if (rgb) {
-    // Inactive "dimmed" maps to ~20% LED brightness (LEDs read brighter than the screen).
-    const f = active ? level : level * 0.57;
-    state = { type: 'rgb', r: Math.round(rgb.r * f), g: Math.round(rgb.g * f), b: Math.round(rgb.b * f) };
-  }
-  const sig = JSON.stringify(state);
-  if (lastLedState.get(controlId) === sig) return;
-  lastLedState.set(controlId, sig);
-  driver.sendFeedback({ controlId, state });
-}
+/** LED writes already on the device (only recorded once really sent to a connected driver). */
+const ledCache = createLedFeedbackCache();
 
-/** Last LED state sent per control, to skip duplicate MIDI messages. */
-const lastLedState = new Map<string, string>();
-function parseHexColor(hex: string): { r: number; g: number; b: number } | null {
-  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-  if (!m) return null;
-  return { r: parseInt(m[1]!, 16), g: parseInt(m[2]!, 16), b: parseInt(m[3]!, 16) };
+/** Sends a pad's current LED state to the hardware (deduped; no-op unless connected). */
+function sendLedFeedback(controlId: string) {
+  const state = ledFeedbackState(pad.ledColorFor(controlId), padLevel(controlId), isPadActive(controlId));
+  ledCache.send(driver.value, controlId, state);
 }
 
 // ── Lifecycle ──────────────────────────────────────────────────────────────
 let offTwinState: (() => void) | null = null;
-onMounted(() => {
-  setup();
+onMounted(async () => {
   attachDriver();
   offTwinState = registerTwinState({
     pageId: props.pageId,
@@ -1061,16 +984,28 @@ onMounted(() => {
     getPressed: () => Array.from(pressedControls.value),
     getFaderValues: () => Array.from(faderValues.value.entries()),
   });
+  // Rigs exist only after setup: then send every LED once (an already connected driver fires no status change).
+  await setup();
+  repaint.schedule('fill');
 });
 onUnmounted(() => {
   teardown();
   detachDriver();
   offTwinState?.();
 });
-watch(() => definition.value?.svg, () => setup());
-// Re-attach when the bound instance changes or the driver for that instance changes.
-watch(() => controllerStore.drivers.get(props.widget.controllerInstanceId ?? ''), attachDriver);
-watch(() => props.widget.controllerInstanceId, attachDriver);
+// New SVG → rewire, then repaint everything (fresh rigs have no label / fill cache).
+watch(() => definition.value?.svg, async () => {
+  await setup();
+  repaint.schedule('fill', 'label');
+});
+// Re-attach when the bound instance or its driver object changes.
+watch(driver, attachDriver);
+// Connected (first connect, reconnect, replug): the device's LEDs are unknown → resend all.
+watch(() => driver.value?.status.value, (status) => {
+  if (status !== 'connected') return;
+  ledCache.reset();
+  repaint.schedule('fill');
+});
 </script>
 
 <template>

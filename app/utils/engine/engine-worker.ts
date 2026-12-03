@@ -6,6 +6,9 @@ import { WasmCanvas } from 'rs-engine-canvas';
 import canvasWasmUrl from 'rs-engine-canvas/rs_engine_canvas_bg.wasm?url';
 import { WorkerPluginBridge } from '~/utils/plugins/worker-bridge';
 import { checkEngineModules, ENGINE_REBUILD_HINT, type EngineFailure } from './engine-abi';
+import { PreviewThrottle } from './preview-throttle';
+import type { SinkAssignment } from './engine-host';
+import { SinkRuntime } from './sinks/sink-runtime';
 
 // Modifier plugins run through this bridge (rs-engine-core's JS runtime).
 const bridge = new WorkerPluginBridge(event => (self as unknown as Worker).postMessage(event));
@@ -25,6 +28,16 @@ let signatureRequests: Uint32Array = new Uint32Array(0);
 let signatureGeneration = 0;
 /** Non-fatal failures already reported (each message once). */
 const reportedFailures = new Set<string>();
+/** Preview pacing (ADR 0005 D3): ack-driven, capped at ~60 Hz. */
+const previews = new PreviewThrottle();
+/**
+ * Output sinks of the connectors (ADR 0005 D2/D5): executed here for every
+ * rendered frame, on worker-owned sockets; status events go to the host.
+ */
+const sinkRuntime = new SinkRuntime({ emit: event => (self as unknown as Worker).postMessage(event) });
+/** Interval of the low-rate heartbeat (watchdog liveness while no previews flow). */
+const HEARTBEAT_INTERVAL_MS = 250;
+let lastHeartbeat = 0;
 
 /** Reports a failure to the main thread (fatal ones also stop the engine). */
 function reportFailure(failure: EngineFailure): void {
@@ -47,7 +60,7 @@ function tick() {
   }
 }
 
-/** Renders one frame, draws the canvas and posts the DMX frame. */
+/** Renders one frame, runs the sinks, draws the canvas and posts the preview. */
 function renderFrame(engine: WasmEngine) {
   try { performance.mark('worker.tick.start'); } catch {}
   const now = Date.now();
@@ -56,6 +69,8 @@ function renderFrame(engine: WasmEngine) {
   lastTime = now;
   // Tempo changes are recorded on the beat clock at the current clock time.
   engine.set_bpm_at(bpm, elapsed);
+  // Wall clock for the output layers (highlight blink phase, ADR 0005 D1).
+  engine.set_wall_clock(now);
   engine.render(elapsed, delta);
   const view = engine.get_dmx_view();
   // Tempo layers of this frame (main thread extrapolates from them):
@@ -67,30 +82,76 @@ function renderFrame(engine: WasmEngine) {
     speed: engine.speed(),
   };
 
-  // Draw directly into the OffscreenCanvas — no main-thread round-trip.
+  // Final output (overrides + highlight applied in the engine); the main
+  // thread never modifies it. 1) Real-time sinks, sent right here in the
+  // tick (D5) — independent of the main thread.
+  sinkRuntime.frame(view, now);
+
+  // Draw directly into the OffscreenCanvas (after the sinks, so output goes first).
   if (canvasReady && canvas) {
     try { canvas.draw(view, elapsed); } catch (e) { console.error('[worker] canvas.draw failed:', e); }
   }
 
-  // Still send the DMX buffer to main for hardware connectors and UI faders.
-  const dmx = new Uint8Array(view.length);
-  dmx.set(view);
-  if (signatureRequests.length > 0) {
-    // Requested signature tuples (3 f32 each) travel with the frame.
-    const values = engine.read_signatures(signatureRequests);
-    (self as unknown as Worker).postMessage(
-      { type: 'frame', dmx, elapsedMs: elapsed, clock, signatures: { generation: signatureGeneration, values } },
-      [dmx.buffer, values.buffer],
-    );
+  // 2) Previews for the UI and the legacy connectors (D3).
+  if (previews.due(now)) {
+    postPreview(buildPreview(engine, view, elapsed, clock));
+    previews.posted(now);
+    pendingPreview = null;
   }
-  else {
-    (self as unknown as Worker).postMessage({ type: 'frame', dmx, elapsedMs: elapsed, clock }, [dmx.buffer]);
+  else if (previews.awaitingAck) {
+    // Latest wins: keep this frame and post it as soon as the ack arrives,
+    // instead of waiting for the next tick.
+    pendingPreview = buildPreview(engine, view, elapsed, clock);
+  }
+
+  // 3) Heartbeat: cheap liveness signal for the watchdog, also while
+  //    previews wait for an ack from a busy main thread.
+  if (now - lastHeartbeat >= HEARTBEAT_INTERVAL_MS) {
+    lastHeartbeat = now;
+    (self as unknown as Worker).postMessage({ type: 'heartbeat' });
   }
 
   try {
     performance.mark('worker.tick.end');
     performance.measure('worker.tick', 'worker.tick.start', 'worker.tick.end');
   } catch {}
+}
+
+/** A preview message ready to post, with its transferables. */
+interface PreviewMessage {
+  message: Record<string, unknown>;
+  transfer: Transferable[];
+}
+
+/**
+ * Newest frame skipped while the previous preview waited for its ack; it is
+ * posted when the ack arrives (latest wins, older ones are dropped).
+ */
+let pendingPreview: PreviewMessage | null = null;
+
+/**
+ * Preview path (D3): the final frame with its clock and signature tuples
+ * (copied now, so it stays valid after later renders).
+ */
+function buildPreview(engine: WasmEngine, view: Uint8Array, elapsed: number, clock: Record<string, number>): PreviewMessage {
+  const dmx = view.slice();
+  if (signatureRequests.length > 0) {
+    // Requested signature tuples (3 f32 each) travel with the preview.
+    const values = engine.read_signatures(signatureRequests);
+    return {
+      message: { type: 'preview', dmx, elapsedMs: elapsed, clock, signatures: { generation: signatureGeneration, values } },
+      transfer: [dmx.buffer, values.buffer],
+    };
+  }
+  return { message: { type: 'preview', dmx, elapsedMs: elapsed, clock }, transfer: [dmx.buffer] };
+}
+
+/**
+ * Posts a preview — at most once per display frame and only after the main
+ * thread acknowledged the previous one (`PreviewThrottle`).
+ */
+function postPreview(preview: PreviewMessage) {
+  (self as unknown as Worker).postMessage(preview.message, preview.transfer);
 }
 
 /**
@@ -173,12 +234,18 @@ function handleMessage(e: MessageEvent) {
     // live-value signature requests
     requests?: Uint32Array;
     generation?: number;
+    // output sinks
+    sinks?: SinkAssignment[];
+    url?: string;
+    port?: MessagePort;
     // canvas messages
     offscreen?: OffscreenCanvas;
     json?: string;
     cameraX?: number; cameraY?: number; cameraScale?: number;
     viewportW?: number; viewportH?: number;
     worldW?: number; worldH?: number;
+    /** View face id (`canvas.set_face`). */
+    faceId?: number;
     marqueeActive?: boolean; marqueeSx?: number; marqueeSy?: number; marqueeEx?: number; marqueeEy?: number;
     ids?: Array<string | number>;
     requestId?: number;
@@ -240,6 +307,25 @@ function handleMessage(e: MessageEvent) {
         }
       }
       break;
+    case 'preview-ack':
+      // The main thread consumed the last preview; the next one may go out.
+      previews.ack();
+      if (pendingPreview) {
+        const now = Date.now();
+        if (previews.due(now)) {
+          postPreview(pendingPreview);
+          previews.posted(now);
+          pendingPreview = null;
+        }
+      }
+      break;
+    case 'sinks':
+      sinkRuntime.setSinks(m.sinks ?? []);
+      break;
+    case 'socket.open':
+      // A connector's relay to a worker-owned WebSocket (API 1.10 `sinkSockets`).
+      if (m.url && m.port) sinkRuntime.openSocket(m.url, m.port);
+      break;
     case 'signatures-request':
       signatureRequests = m.requests ?? new Uint32Array(0);
       signatureGeneration = m.generation ?? 0;
@@ -249,6 +335,8 @@ function handleMessage(e: MessageEvent) {
       engine = new WasmEngine();
       engine.reset_clock(bpm);
       lastTime = Date.now();
+      previews.reset();
+      pendingPreview = null;
       renderHandle = setInterval(tick, 16);
       break;
     case 'canvas.init':
@@ -288,6 +376,12 @@ function handleMessage(e: MessageEvent) {
         canvas.set_world(m.worldW, m.worldH!);
       }
       break;
+    case 'canvas.set_face':
+      // View face of the editor canvas (side faces draw a ground line).
+      if (canvas && m.faceId !== undefined) {
+        canvas.set_face(m.faceId);
+      }
+      break;
     case 'canvas.set_marquee':
       if (canvas) {
         canvas.set_marquee(m.marqueeActive!, m.marqueeSx!, m.marqueeSy!, m.marqueeEx!, m.marqueeEy!);
@@ -304,6 +398,12 @@ function handleMessage(e: MessageEvent) {
     case 'canvas.set_remote_selections':
       if (canvas && m.json !== undefined) {
         canvas.set_remote_selections(m.json);
+      }
+      break;
+    case 'canvas.set_effect_focus':
+      // Member mode of the effect timeline: effect members / dimmed selection.
+      if (canvas && m.json !== undefined) {
+        canvas.set_effect_focus(m.json);
       }
       break;
   }

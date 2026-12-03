@@ -50,11 +50,14 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-/** "12 fixtures · 2 groups · 3 modifiers" (groups omitted when 0). */
+/**
+ * "12 fixtures · 2 groups · 3 effects" (groups omitted when 0). Without an
+ * effect count from the server the legacy modifier count is shown.
+ */
 export function formatSummary(s: SnapshotSummary): string {
   const parts = [plural(s.fixtures, 'fixture')];
   if (s.groups > 0) parts.push(plural(s.groups, 'group'));
-  parts.push(plural(s.modifiers, 'modifier'));
+  parts.push(s.effects !== undefined ? plural(s.effects, 'effect') : plural(s.modifiers, 'modifier'));
   return parts.join(' · ');
 }
 

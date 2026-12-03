@@ -74,6 +74,7 @@ fn channels(values: &[(u16, f32)]) -> Vec<u8> {
         w.u16(1).u16(dmx).u8(1).u8(0).u8(0);
         for _ in 0..2 { w.u8(2).f32(0.0).f32(1.0).f32(0.0); }
         w.f32(v);
+        w.u8(0).f32(0.0).u8(0); // v2: loop, no cycle, no own lengths
     }
     w.0
 }
@@ -262,7 +263,7 @@ fn scale_output_is_a_fraction_of_the_programmed_value() {
 #[test]
 fn bad_modifier_packets_are_rejected() {
     let (mut e, _) = engine(vec![0.0]);
-    assert_eq!(e.dispatch_bin(0x16, &[3, 0, 0]), -1, "unknown version");
+    assert_eq!(e.dispatch_bin(0x16, &[4, 0, 0]), -1, "unknown version");
     assert_eq!(e.dispatch_bin(0x16, &[1, 1, 0]), -1, "truncated");
 }
 
@@ -391,7 +392,7 @@ fn empty_layout_is_accepted_and_truncated_payload_rejected() {
     assert_eq!(e.dispatch_bin(0x14, &12.0f32.to_le_bytes()), -1);
 }
 
-// ── Intensity (0x17) ─────────────────────────────
+// ── Intensity (0x18) ─────────────────────────────
 
 /// `u32 count; { u32 dmxIndex; f32 factor }`.
 fn intensity(entries: &[(u32, f32)]) -> Vec<u8> {
@@ -410,11 +411,16 @@ fn intensity_scales_output_and_keeps_programmed_values() {
     let (mut e, _) = engine(vec![]);
     e.dispatch_bin(0x14, &layout(&[vec![(0, DIMMER, 0, 1, 0xFFFF), (1, DIMMER, 0, 1, 0xFFFF)]]));
     e.dispatch_bin(0x15, &channels(&[(0, 200.0), (1, 200.0)]));
-    assert_eq!(e.dispatch_bin(0x17, &intensity(&[(0, 0.5)])), 1);
+    assert_eq!(e.dispatch_bin(0x18, &intensity(&[(0, 0.5)])), 1);
     e.render(0.0, 16.0);
     assert_eq!((e.dmx_buffer[0], e.dmx_buffer[1]), (100, 200));
-    e.dispatch_bin(0x17, &intensity(&[]));
+    e.dispatch_bin(0x18, &intensity(&[]));
     e.render(0.0, 16.0);
     assert_eq!(e.dmx_buffer[0], 200);
-    assert_eq!(e.dispatch_bin(0x17, &[1, 0, 0]), -1);
+    assert_eq!(e.dispatch_bin(0x18, &[1, 0, 0]), -1);
 }
+
+// ── View faces ───────────────────────────────────
+
+#[path = "view_engine_tests.rs"]
+mod view_faces;

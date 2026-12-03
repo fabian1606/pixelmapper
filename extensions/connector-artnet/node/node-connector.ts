@@ -18,11 +18,12 @@
  */
 import { computed, effectScope, ref, shallowReactive, shallowRef, watch, type ComputedRef, type EffectScope, type Ref, type ShallowRef } from 'vue';
 import { ConnectorBase, connectors } from '@pixelmapper/extension-api';
-import type { ArtNetBackend } from '../bridge/backend';
+import type { ArtNetSinkRoute, ArtNetSinkSpec } from '@pixelmapper/extension-api';
+import type { ArtNetBackend, DmxTarget } from '../bridge/backend';
 import type { NodeDirectory } from '../bridge/node-directory';
 import type { NodeId, NodeState, PortRef } from '../bridge/protocol-model';
 import { isPortAddress, parsePortKey, portAddressOf, portKey, samePort } from '../bridge/protocol-model';
-import { getArtNetBackend, getNodeDirectory, retainArtNetDiscovery } from '../bridge/shared';
+import { artNetBridgeEndpoint, getArtNetBackend, getNodeDirectory, retainArtNetDiscovery } from '../bridge/shared';
 import { nodeConnectorStatus } from './node-status';
 import { adoptManualOutputs, defaultManualPortAddress, isOutputPort, outputPortsOf, reconcileOutputs, sameOutputs } from './output-ports';
 
@@ -77,6 +78,11 @@ export class ArtNetNodeConnector extends ConnectorBase {
   private releaseDiscovery: (() => void) | null = null;
   private offEvents: (() => void)[] = [];
   private injected: NodeConnectorDeps | null;
+  /**
+   * Targets the legacy path (`sendFrame`) queued on the shared backend; the
+   * bridge keeps refreshing their last data until they are released.
+   */
+  private legacyTargets = new Map<string, DmxTarget>();
 
   constructor(id: string, deps?: NodeConnectorDeps) {
     super(id);
@@ -111,6 +117,16 @@ export class ArtNetNodeConnector extends ConnectorBase {
   }
 
   /**
+   * Config patch that points a known node at a new IP (card “Reconnect at
+   * IP”): the bridge polls that IP directly, so a node the broadcast poll
+   * does not reach (other subnet, behind a router) is found again. The node
+   * id is kept: once it answers there, the card is its card again.
+   */
+  static reconnectPatch(ip: string): Record<string, unknown> {
+    return { ip, manual: true };
+  }
+
+  /**
    * Config patch that sets the manual outputs (universe + Port-Address
    * each, at most `MAX_MANUAL_OUTPUTS`).
    */
@@ -139,7 +155,10 @@ export class ArtNetNodeConnector extends ConnectorBase {
         this.releasePoll?.();
         this.releasePoll = manual && ip ? backend.addPollTarget(ip) : null;
       }, { immediate: true });
+      // Output sink inputs (ADR 0005 D2): routes and bridge endpoint.
+      watch(() => this.sinkKey(), () => this.bumpSinkRevision());
     });
+    this.bumpSinkRevision();
     this.offEvents.push(backend.on('diag', (e) => {
       if (e.nodeId && e.nodeId === this.nodeId.value) this.pushLog(`[diag ${e.priority}] ${e.text}`);
     }));
@@ -149,6 +168,7 @@ export class ArtNetNodeConnector extends ConnectorBase {
   async disconnect(): Promise<void> {
     this.scope?.stop();
     this.scope = null;
+    this.releaseLegacyTargets();
     this.releasePoll?.();
     this.releasePoll = null;
     this.releaseDiscovery?.();
@@ -156,6 +176,7 @@ export class ArtNetNodeConnector extends ConnectorBase {
     for (const off of this.offEvents) off();
     this.offEvents = [];
     activeNodeConnectors.delete(this);
+    this.bumpSinkRevision();
     this.autoReconnect.value = false;
     this.status.value = 'disconnected';
     this.errorMessage.value = null;
@@ -193,7 +214,68 @@ export class ArtNetNodeConnector extends ConnectorBase {
 
   // ── DMX out (M5.4) ───────────────────────────
 
-  /** Sends the universe to every output port mapped to it (fire-and-forget). */
+  /**
+   * Output sink (ADR 0005 D2): the same routes `sendFrame` sends to — every
+   * output port of the node mapped to a universe, or the manual target's
+   * Port-Addresses at `ip` — through the shared bridge. Null while the
+   * connector is not connected (removed or not started).
+   */
+  override outputSink(): ArtNetSinkSpec | null {
+    if (!this.scope) return null;
+    return { kind: 'artnet', bridge: artNetBridgeEndpoint(), routes: this.sinkRoutes(), sync: true };
+  }
+
+  /** Routes of the current outputs (same selection as `sendFrame`). */
+  private sinkRoutes(): ArtNetSinkRoute[] {
+    const routes: ArtNetSinkRoute[] = [];
+    const mapping = this.outputMapping.value;
+    const node = this.node.value;
+    if (!node) {
+      if (!this.isManualTarget.value) return routes;
+      const ip = this.ip.value!;
+      const addresses = this.portAddresses.value;
+      for (let i = 0; i < this.outputCount; i++) {
+        const universe = mapping[i];
+        if (!universe) continue;
+        routes.push({ universe, target: { ip, portAddress: addresses[i] ?? defaultManualPortAddress(universe) } });
+      }
+      return routes;
+    }
+    const ports = this.ports.value;
+    for (let i = 0; i < ports.length; i++) {
+      const universe = mapping[i];
+      if (!universe) continue;
+      const port = node.ports.find(p => samePort(p.port, ports[i]!));
+      if (!port || !isOutputPort(port)) continue;
+      routes.push({ universe, target: { nodeId: node.nodeId, portAddress: portAddressOf(port) } });
+    }
+    return routes;
+  }
+
+  /** Comparable form of the sink's inputs (reactive); a change bumps `sinkRevision`. */
+  private sinkKey(): string {
+    return JSON.stringify([artNetBridgeEndpoint(), this.sinkRoutes()]);
+  }
+
+  /**
+   * Hand-over (ADR 0005, API 1.11): once the engine host runs this sink,
+   * the routes the legacy path left on the shared backend's connection are
+   * removed, so the bridge stops refreshing a stale frame next to the
+   * sink's own stream (two sources at the node).
+   */
+  override onSinkRunning(running: boolean): void {
+    super.onSinkRunning(running);
+    if (running) this.releaseLegacyTargets();
+  }
+
+  /** Removes the legacy path's routes from the shared backend (sink took over, connector removed). */
+  private releaseLegacyTargets() {
+    if (this.legacyTargets.size === 0) return;
+    this.deps.backend.releaseDmx([...this.legacyTargets.values()]);
+    this.legacyTargets.clear();
+  }
+
+  /** Legacy path: sends the universe to every output port mapped to it (fire-and-forget). */
   override sendFrame(dmxBuffer: Uint8Array, universe?: number): void {
     if (!universe) return;
     const node = this.node.value;
@@ -208,7 +290,7 @@ export class ArtNetNodeConnector extends ConnectorBase {
       const port = node.ports.find(p => samePort(p.port, ports[i]!));
       // Only ports that output now: a port switched to input carries no output Port-Address (contract §4).
       if (!port || !isOutputPort(port)) continue;
-      this.deps.backend.sendDmx({ nodeId: node.nodeId, portAddress: portAddressOf(port) }, dmxBuffer);
+      this.sendLegacy({ nodeId: node.nodeId, portAddress: portAddressOf(port) }, dmxBuffer);
     }
   }
 
@@ -219,8 +301,15 @@ export class ArtNetNodeConnector extends ConnectorBase {
     const addresses = this.portAddresses.value;
     for (let i = 0; i < this.outputCount; i++) {
       if (mapping[i] !== universe) continue;
-      this.deps.backend.sendDmx({ ip, portAddress: addresses[i] ?? defaultManualPortAddress(universe) }, dmxBuffer);
+      this.sendLegacy({ ip, portAddress: addresses[i] ?? defaultManualPortAddress(universe) }, dmxBuffer);
     }
+  }
+
+  /** Queues one universe on the shared backend and remembers the target (see `onSinkRunning`). */
+  private sendLegacy(target: DmxTarget, dmxBuffer: Uint8Array) {
+    const key = 'nodeId' in target ? `n|${target.nodeId}|${target.portAddress}` : `i|${target.ip}|${target.portAddress}`;
+    if (!this.legacyTargets.has(key)) this.legacyTargets.set(key, target);
+    this.deps.backend.sendDmx(target, dmxBuffer);
   }
 
   // ── Internals ────────────────────────────────

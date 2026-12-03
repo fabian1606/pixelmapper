@@ -2,21 +2,24 @@ import type { ProjectSnapshot, SerializedNode } from '~/utils/engine/serialize';
 import type { ModifierInstance } from '~/utils/engine/types';
 import type { EntityId, MergeConflict } from '~/utils/sync/merge/types';
 import type { SyncConflictItem } from '~/utils/sync/sync-conflicts';
+import { effectContainsItem, effectDisplayName } from '~/utils/sync/effect-label';
 
 /**
  * Turns sync conflicts (ADR 0004 D17) into short human-readable lines for
- * the conflict toast, e.g. `Effect "Rainbow": speed` or `BPM`.
+ * the conflict toast, e.g. `Effect "Intensity · 3 fixtures": motion strength`
+ * or `BPM`.
  *
  * Pure TS: no Vue, no stores. Modifier names come from plugin manifests, so
- * callers may pass a `modifierName` resolver; without it effects fall back
- * to a short id.
+ * callers may pass a `modifierName` resolver; without it legacy modifiers
+ * fall back to a short id. Effects (`SetEffect`) are named by category and
+ * fixture count.
  */
 
 // ── Options & constants ──────────────────────────────────────────────────────
 
 /** Optional resolvers for names that are not stored in the snapshot. */
 export interface DescribeConflictsOptions {
-  /** Display name of an effect (modifier instance). */
+  /** Display name of a legacy modifier instance. */
   modifierName?: (m: ModifierInstance) => string;
   /** Maximum number of lines before "and N more" (default 8). */
   maxLines?: number;
@@ -29,7 +32,11 @@ const DEFAULT_MAX_LINES = 8;
 const STRUCTURAL_KEYS = new Set([
   'livePages', 'widgets', 'sections', 'sceneNodes', 'children', 'savedPresets',
   'modifiers', 'params', 'config', 'kind', 'extensionData', 'fixture', 'group', 'node', '',
+  'effects', 'items',
 ]);
+
+/** Effect layers; a conflict inside one prefixes its field ("motion strength"). */
+const EFFECT_LAYERS = new Set(['motion', 'texture']);
 
 /** Field keys with a friendlier label than their camelCase split. */
 const FIELD_ALIASES: Record<string, string> = {
@@ -43,6 +50,7 @@ const FIELD_ALIASES: Record<string, string> = {
   rollZ: 'rotation',
   startAddress: 'DMX address',
   selectedPresetId: 'active preset',
+  fixtureIds: 'fixtures',
 };
 
 /** Entity domain a change type belongs to. */
@@ -55,7 +63,7 @@ interface EntityLabel { noun: string; name: string }
 
 /** Maps a command / live-op type onto its entity domain. */
 function domainOf(changeType: string): Domain {
-  if (changeType === 'SetModifiers' || changeType.startsWith('modifier.')) return 'effect';
+  if (changeType === 'SetEffect' || changeType === 'SetModifiers' || changeType.startsWith('modifier.')) return 'effect';
   if (/Preset$/.test(changeType) || changeType.startsWith('preset.') || changeType === 'color.override') return 'preset';
   if (changeType.startsWith('live.') || changeType.startsWith('section.')) return 'live';
   if (changeType.startsWith('engine.')) return 'engine';
@@ -80,8 +88,28 @@ function findNode(nodes: SerializedNode[] | undefined, id: EntityId): Serialized
   return undefined;
 }
 
-/** Effect label; uses the optional manifest-based resolver. */
+/** Effect list of a snapshot (absent in snapshots older than effects). */
+function effectsOf(state: ProjectSnapshot): Record<string, unknown>[] {
+  const list = (state as { effects?: unknown }).effects;
+  return Array.isArray(list) ? list.filter(e => e && typeof e === 'object') : [];
+}
+
+/**
+ * Effect label. `id` may be the effect itself or one of its motion segments
+ * / textures (nested list conflicts are attributed to the item id).
+ */
+function effectEntityLabel(state: ProjectSnapshot, id: EntityId): EntityLabel | undefined {
+  const key = String(id);
+  const effect = effectsOf(state).find(e => String(e.id) === key)
+    ?? effectsOf(state).find(e => effectContainsItem(e, key));
+  if (!effect) return undefined;
+  return { noun: 'Effect', name: effectDisplayName(effect) ?? shortId(String(effect.id ?? id)) };
+}
+
+/** Effect label: effects first, then legacy modifiers (manifest-based resolver). */
 function effectLabel(state: ProjectSnapshot, id: EntityId, opts: DescribeConflictsOptions): EntityLabel | undefined {
+  const hit = effectEntityLabel(state, id);
+  if (hit) return hit;
   const m = (state.modifiers ?? []).find(x => String(x.id) === String(id));
   if (!m) return undefined;
   let name = shortId(id);
@@ -156,6 +184,14 @@ function collectIds(state: ProjectSnapshot): Set<string> {
   };
   walk(state.sceneNodes);
   for (const m of state.modifiers ?? []) ids.add(String(m.id));
+  for (const e of effectsOf(state)) {
+    ids.add(String(e.id));
+    // Motion segments and textures (nested entity lists).
+    for (const layer of EFFECT_LAYERS) {
+      const items = (e[layer] as { items?: unknown } | undefined)?.items;
+      if (Array.isArray(items)) for (const i of items) if (i && typeof i === 'object') ids.add(String((i as { id?: unknown }).id));
+    }
+  }
   for (const p of state.savedPresets ?? []) ids.add(String(p.id));
   for (const page of state.livePages ?? []) {
     ids.add(page.id);
@@ -176,13 +212,22 @@ function isIdSegment(seg: EntityId, entityId: EntityId | null, ids: Set<string>)
 }
 
 /** Readable field label of a conflict, or null if the path names no field. */
-function fieldLabel(conflict: MergeConflict, ids: Set<string>): string | null {
+function fieldLabel(conflict: MergeConflict, ids: Set<string>, domain: Domain): string | null {
   if (conflict.kind === 'order') return 'order';
   if (conflict.kind === 'remove-modify' && conflict.path.every(s => isIdSegment(s, conflict.entityId, ids) || STRUCTURAL_KEYS.has(String(s)))) {
     return 'kept although deleted elsewhere';
   }
   // The first meaningful key is the field the user edited (`params.speed` → speed).
-  const key = conflict.path.find(s => !isIdSegment(s, conflict.entityId, ids) && !STRUCTURAL_KEYS.has(String(s)));
+  const meaningful = (s: EntityId) => !isIdSegment(s, conflict.entityId, ids) && !STRUCTURAL_KEYS.has(String(s));
+  // Effects: the layer ("motion" / "texture") prefixes the edited field.
+  if (domain === 'effect') {
+    const layer = conflict.path.find(s => EFFECT_LAYERS.has(String(s)));
+    if (layer !== undefined) {
+      const inner = conflict.path.slice(conflict.path.indexOf(layer) + 1).find(meaningful);
+      return inner === undefined ? String(layer) : `${layer} ${FIELD_ALIASES[String(inner)] ?? humanize(String(inner))}`;
+    }
+  }
+  const key = conflict.path.find(meaningful);
   if (key === undefined) return null;
   return FIELD_ALIASES[String(key)] ?? humanize(String(key));
 }
@@ -193,7 +238,7 @@ function fieldLabel(conflict: MergeConflict, ids: Set<string>): string | null {
 function describeOne(item: SyncConflictItem, state: ProjectSnapshot, ids: Set<string>, opts: DescribeConflictsOptions): string {
   const { conflict } = item;
   const domain = domainOf(item.changeType);
-  const field = fieldLabel(conflict, ids);
+  const field = fieldLabel(conflict, ids, domain);
   // Global values (no entity), e.g. BPM.
   if (conflict.entityId === null || conflict.entityId === undefined) {
     if (!field) return DOMAIN_NOUNS[domain];

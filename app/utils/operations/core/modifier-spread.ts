@@ -94,10 +94,10 @@ export type SpreadView = z.infer<typeof SpreadViewSchema>;
  * (`applySpeed`), so any subset of mode / value / beatOffset may be given.
  */
 export const SpeedSchema = z.object({
-  mode: z.enum(['beat', 'time', 'infinite']).optional()
-    .describe('beat = synced to the project BPM; time = fixed duration; infinite = frozen (no motion). Omitted = keep the current mode.'),
+  mode: z.enum(['beat', 'time']).optional()
+    .describe('beat = synced to the project BPM; time = fixed duration. Omitted = keep the current mode.'),
   value: z.number().positive().optional()
-    .describe('Length of one cycle (one pass of the effect) in the resulting mode: beat mode = beats per cycle (1 = one beat, 4 = one bar, 0.5 = half a beat); time mode = seconds per cycle. Not allowed in infinite mode. Omitted = keep that mode\'s current value.'),
+    .describe('Length of one cycle (one pass of the effect) in the resulting mode: beat mode = beats per cycle (1 = one beat, 4 = one bar, 0.5 = half a beat); time mode = seconds per cycle. Omitted = keep that mode\'s current value.'),
   beatOffset: z.number().optional().describe('Beat mode: phase offset in beats (e.g. 0.5 = half a beat later). Omitted = keep the current offset.'),
 }).describe('Partial: given keys are merged onto the current speed (e.g. { value: 2 } keeps the mode).');
 
@@ -106,8 +106,8 @@ export type SpeedInput = z.infer<typeof SpeedSchema>;
 
 /** Speed as reported by `modifiers.list`. */
 export const SpeedViewSchema = z.object({
-  mode: z.enum(['beat', 'time', 'infinite']),
-  value: z.number().describe('Beat mode: beats per cycle; time mode: seconds per cycle; infinite: 0.'),
+  mode: z.enum(['beat', 'time']),
+  value: z.number().describe('Beat mode: beats per cycle; time mode: seconds per cycle.'),
   beatOffset: z.number(),
 });
 
@@ -229,17 +229,12 @@ export function distributionToSpread(d: Distribution, points: readonly OrderPoin
 /**
  * `speed` with the partial input merged on (time values are seconds, stored
  * as ms). Omitted keys keep the current values; `value` applies to the
- * resulting mode. Throws a readable error when the merged speed is invalid
- * (a `value` for infinite mode, which has no cycle length).
+ * resulting mode.
  */
 export function applySpeed(speed: SpeedConfig, input: SpeedInput): SpeedConfig {
   const mode = input.mode ?? speed.mode;
   const next: SpeedConfig = { ...speed, mode };
   if (input.value !== undefined) {
-    // Guard clause: a frozen speed has no cycle length to set.
-    if (mode === 'infinite') {
-      throw new Error(`speed.value ${input.value} has no effect in infinite mode (frozen)${input.mode ? '' : ' — the modifier\'s current mode'}; pass speed.mode "beat" or "time" with the value`);
-    }
     if (mode === 'time') next.timeMs = input.value * 1000;
     else next.beatValue = input.value;
   }
@@ -249,6 +244,6 @@ export function applySpeed(speed: SpeedConfig, input: SpeedInput): SpeedConfig {
 
 /** Speed in the operation vocabulary. */
 export function speedView(speed: SpeedConfig): z.infer<typeof SpeedViewSchema> {
-  const value = speed.mode === 'time' ? speed.timeMs / 1000 : speed.mode === 'beat' ? speed.beatValue : 0;
+  const value = speed.mode === 'time' ? speed.timeMs / 1000 : speed.beatValue;
   return { mode: speed.mode, value, beatOffset: speed.beatOffset };
 }

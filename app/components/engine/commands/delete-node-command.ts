@@ -3,6 +3,15 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { Fixture } from '~/utils/engine/core/fixture';
 import { type SerializableCommand, registerCommand } from './serializable-command';
 import { deserializeFixture, type SerializedNode } from '~/utils/engine/serialize';
+import {
+  captureLinks,
+  clearGroupLinks,
+  collectFixtures,
+  collectGroups,
+  restoreLinks,
+  unlinkFixtures,
+  type LinkSnapshot,
+} from '~/utils/engine/scene-tree';
 
 interface RestorePoint {
   node: SceneNode;
@@ -20,6 +29,7 @@ export class DeleteNodesCommand implements SerializableCommand {
   description = 'Delete Items';
 
   private restorePoints: RestorePoint[] = [];
+  private linkSnapshot: LinkSnapshot = [];
 
   constructor(
     private rootNodes: SceneNode[],
@@ -33,6 +43,7 @@ export class DeleteNodesCommand implements SerializableCommand {
   }
 
   execute() {
+    this.linkSnapshot = captureLinks(this.rootNodes);
     // 1. Record original locations BEFORE any removal to ensure indices are correct
     this.restorePoints = this.nodesToDelete.map(node => {
       const parent = node.parent;
@@ -52,6 +63,11 @@ export class DeleteNodesCommand implements SerializableCommand {
         if (idx !== -1) this.rootNodes.splice(idx, 1);
       }
     }
+
+    // 3. Links: deleted fixtures leave every group they were linked into,
+    //    deleted groups drop their links (the snapshot brings both back).
+    unlinkFixtures(collectFixtures(this.nodesToDelete));
+    clearGroupLinks(collectGroups(this.nodesToDelete));
   }
 
   undo() {
@@ -68,6 +84,7 @@ export class DeleteNodesCommand implements SerializableCommand {
         pt.node.parent = null;
       }
     }
+    restoreLinks(this.linkSnapshot);
   }
 }
 

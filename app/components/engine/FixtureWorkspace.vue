@@ -7,23 +7,26 @@ import { usePresets } from './composables/use-presets';
 import FixtureEditor from './FixtureEditor.vue';
 import DeleteConfirmDialog from './DeleteConfirmDialog.vue';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
 import { useHistory } from './composables/use-history';
-import { Button } from '@/components/ui/button';
 import { useGlobalContextMenu, type ContextMenuItemOption } from '~/composables/useGlobalContextMenu';
+import CanvasToolbar from './canvas-tools/CanvasToolbar.vue';
+import { useCanvasEffectActions } from './canvas-tools/use-canvas-effect-actions';
 import { shortcutLabel } from '~/composables/use-shortcut-bindings';
-import {
-  Trash2,
-  AlignHorizontalDistributeCenter,
-  AlignVerticalDistributeCenter,
-  AlignCenterHorizontal,
-  AlignCenterVertical,
-  LayoutGrid,
-  Lightbulb,
-} from 'lucide-vue-next';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { useViewFaceSync } from './composables/use-view-switch';
+import ViewCube from './canvas-tools/ViewCube.vue';
+import { Trash2, Lightbulb } from 'lucide-vue-next';
 
 const engineStore = useEngineStore();
 const { sceneNodes, selectedIds, flatFixtures } = storeToRefs(engineStore);
 const engine = engineStore.engine;
+
+// View faces: current face (UI state) and the rules that keep it valid
+// (fallback to top, project reset, F1 follow-focus); installed once here.
+const canvasView = useCanvasViewStore();
+const { face: currentFace } = storeToRefs(canvasView);
+const { visible: viewSwitchVisible } = useViewFaceSync();
 
 const { 
   handleGroup, 
@@ -34,11 +37,13 @@ const {
 } = useWorkspaceOperations(sceneNodes, selectedIds, flatFixtures);
 
 const { selectedPresetId, getUnsavedChanges } = usePresets();
+// One-shot toolbar tools of the effect editor (Noise: added over the whole section).
+const { handleOneShotTool } = useCanvasEffectActions();
 const history = useHistory();
 
 const hasUnsavedChanges = computed(() => {
   history.version.value; // Force reactivity hook based on undo/redo command execution
-  return getUnsavedChanges(flatFixtures.value, engine.modifiers, sceneNodes.value).length > 0;
+  return getUnsavedChanges(flatFixtures.value, engineStore.effects, sceneNodes.value).length > 0;
 });
 
 const hasSelectedGroup = computed(() => {
@@ -114,11 +119,7 @@ const fixtureEditor = ref<InstanceType<typeof FixtureEditor> | null>(null);
 
 /** Fixtures that are selected themselves or sit inside a selected group. */
 function selectedFixtures() {
-  return flatFixtures.value.filter(f => {
-    let c: SceneNode | null = f;
-    while (c) { if (selectedIds.value.has(c.id)) return true; c = c.parent; }
-    return false;
-  });
+  return flatFixtures.value.filter(f => isCoveredBySelection(f, selectedIds.value));
 }
 
 /** Starts/stops blinking the selected fixtures white (identify on the rig). */
@@ -209,29 +210,12 @@ defineExpose({
 <template>
   <div class="flex-1 relative">
     
-    <!-- Alignment Toolbar -->
-    <div
-      v-if="selectedIds.size > 1"
-      class="absolute top-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 p-1 rounded-md bg-background/80 backdrop-blur border border-border shadow-sm"
-    >
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Align Center X" @click="handleAlign('center-x')">
-        <AlignCenterVertical class="size-4" />
-      </Button>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Align Center Y" @click="handleAlign('center-y')">
-        <AlignCenterHorizontal class="size-4" />
-      </Button>
-      <div class="w-px h-4 bg-border mx-1"></div>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Distribute Horizontally" @click="handleAlign('distribute-x')">
-        <AlignHorizontalDistributeCenter class="size-4" />
-      </Button>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Distribute Vertically" @click="handleAlign('distribute-y')">
-        <AlignVerticalDistributeCenter class="size-4" />
-      </Button>
-      <div class="w-px h-4 bg-border mx-1"></div>
-      <Button variant="ghost" size="icon" class="h-7 w-7 text-muted-foreground hover:text-foreground" title="Smart Grid" @click="handleAlign('smart-grid')">
-        <LayoutGrid class="size-4" />
-      </Button>
-    </div>
+    <!-- Canvas toolbar (plan §4.3, 4A): tab tools while the panel shows a category, alignment tools otherwise -->
+    <CanvasToolbar
+      :selection-count="selectedIds.size"
+      @align="handleAlign"
+      @one-shot="handleOneShotTool"
+    />
 
     <FixtureEditor
       ref="fixtureEditor"
@@ -244,6 +228,13 @@ defineExpose({
       @group="handleGroup"
       @ungroup="handleUngroup"
       @contextmenu.prevent="onWorkspaceContextMenu"
+    />
+
+    <!-- View cube (view faces plan, Phase 6): only while a face other than top adds something -->
+    <ViewCube
+      v-if="viewSwitchVisible"
+      :face="currentFace"
+      @select="canvasView.setFace"
     />
 
     <DeleteConfirmDialog

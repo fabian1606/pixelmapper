@@ -1,24 +1,36 @@
 <script setup lang="ts">
-import { ref, inject, watch, computed } from 'vue';
+/**
+ * Effect section of a category in the properties panel (approved UX 1A):
+ * the mode switch Steps | Motion | Texture at the very top (counter from
+ * two elements, "Motion 2"), then the active tab. Tab and selection live in
+ * the effect-editor store (remembered selection per tab, Grundgesetz);
+ * Steps edit the channels' chasers, Motion and Texture the `Effect` via
+ * `useActiveEffect`.
+ *
+ * Delete/Backspace while the panel has focus deletes the selected element
+ * (rule 29; the last step stays) and never reaches the page's fixture
+ * delete. Text fields keep their keys; the curve and envelope editors stop
+ * the key themselves.
+ */
+import { computed, inject } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import type { EffectEngine } from '~/utils/engine/engine';
-import type { ModifierInstance } from '~/utils/engine/types';
 import { useSidebarLock } from '~/utils/engine/composables/use-sidebar-lock';
-import { usePinnedModifiersStore } from '~/stores/pinned-modifiers-store';
+import { useEngineStore } from '~/stores/engine-store';
+import { deleteStep } from '~/utils/effects/step-edits';
+import { getStepGradient, shiftGradientSteps } from '~/utils/effects/gradient';
+import type { EffectLayer } from '~/utils/effects/types';
 
 import { ScrollArea } from '@/components/ui/scroll-area';
 
-import ChaserStepsList from './ChaserStepsList.vue';
-import ChaserModifiersList from './ChaserModifiersList.vue';
-
+import StepsTab from './effect-panel/StepsTab.vue';
+import MotionTab from './effect-panel/MotionTab.vue';
+import TextureTab from './effect-panel/TextureTab.vue';
+import { useEffectPanelActions } from './effect-panel/use-effect-panel-actions';
 import { useChaserHistory } from './composables/use-chaser-history';
 import { useChaserSteps } from './composables/use-chaser-steps';
-import { useChaserModifiers } from './composables/use-chaser-modifiers';
-import { useEngineStore } from '~/stores/engine-store';
-
-// Layer mode: 'steps' is the default visual editing mode, 'modifiers' hides faders and shows advanced timing (effects)
-const layerMode = ref<'steps'|'modifiers'>('steps');
+import { useTimelineSteps } from './effect-timeline/use-timeline-steps';
 
 const props = defineProps<{
   fixtures: Fixture[];
@@ -31,170 +43,142 @@ const emit = defineEmits<{
 
 const effectEngine = inject<EffectEngine>('effectEngine');
 const engineStore = useEngineStore();
+const { active, editor, deleteSelected } = useEffectPanelActions();
 
+/** Steps edits re-render the output right away. */
 function handleChange() {
   emit('change');
   engineStore.flushEngineOutput?.();
 }
 
-// Sidebar close lock to prevent the sidebar from auto-closing when clicking outside dropdowns
+// Keeps the sidebar open while a dropdown of the panel is open.
 const { lock, unlock } = useSidebarLock();
 function handleDropdownOpenChange(open: boolean) {
   if (open) lock();
   else unlock();
 }
 
+// ── Steps (chasers of the edited channels) ─────────────────────────────────
+
 const historyTools = useChaserHistory(props, effectEngine);
+const { activeChaserConfig, setActiveStep, addStep, setPlayback, updateTiming } = useChaserSteps(props, effectEngine, historyTools, handleChange);
+/** Same steps path as the timeline (sync, one undo step per action; gradients follow). */
+const stepsPort = useTimelineSteps(() => props.fixtures, () => props.activeTab, () => active.stepsEffect.value);
 
-const { 
-  activeChaserConfig, 
-  tabChannelFilter, 
-  setActiveStep, 
-  addStep, 
-  deleteActiveStep, 
-  updateTiming, 
-  removeChaser 
-} = useChaserSteps(props, effectEngine, historyTools, handleChange);
-
-const {
-  selectionShape,
-  activeModifiers,
-  availableChannelTypes,
-  addModifier,
-  addPinnedModifier,
-  switchModifierType,
-  handleModifierDragEnd,
-  updateModifier,
-  updateModifierProperties,
-  toggleTargetChannel,
-  removeModifier,
-  selectModifier,
-  reorderModifiers,
-} = useChaserModifiers(props, effectEngine, historyTools, tabChannelFilter, handleChange);
-
-const pinnedStore = usePinnedModifiersStore();
-const pinnedEffectIds = computed(() => new Set(pinnedStore.pinnedModifiers.map(p => p.effectId)));
-
-function handlePinModifier(effect: ModifierInstance) {
-  if (pinnedStore.isPinned(effect.id)) {
-    pinnedStore.unpinModifier(effect.id);
-  } else {
-    pinnedStore.pinModifier(effect);
-  }
+/** Deletes the edited step (rule 29: the last step stays); later gradients move down with their steps. */
+function deleteActiveStep() {
+  const { stepsCount, activeEditStep } = activeChaserConfig.value;
+  if (stepsCount <= 1) return;
+  stepsPort.commit('Delete Step', c => deleteStep({ ...c, stepsCount }, activeEditStep), e => shiftGradientSteps(e, activeEditStep, -1));
+  handleChange();
 }
 
-function handleAddPinnedModifier(snapshot: ModifierInstance) {
-  addPinnedModifier(snapshot);
-}
-
-// Clear the spatial handle whenever the user leaves the Modifiers tab,
-// and auto-select the first modifier if available when entering the Modifiers tab
-watch(layerMode, (mode) => {
-  if (mode === 'steps' && effectEngine) {
-    effectEngine.activeModifier.value = null;
-  } else if (mode === 'modifiers' && effectEngine && effectEngine.modifiers.length > 0) {
-    if (!effectEngine.activeModifier.value || !effectEngine.modifiers.includes(effectEngine.activeModifier.value)) {
-      effectEngine.activeModifier.value = effectEngine.modifiers[0] || null;
-    }
-  }
+/**
+ * Whether the sidebar shows the channel controls below: Steps tab only, and
+ * not while the edited step is a gradient (the GRADIENT group edits its
+ * stops instead; writing the channels directly would be re-baked away).
+ */
+const showsChannels = computed(() => {
+  if (editor.activeTab !== 'steps') return false;
+  const effect = active.stepsEffect.value;
+  return !effect || !getStepGradient(effect, activeChaserConfig.value.activeEditStep);
 });
 
-// Clean up or auto-select a valid modifier if the selection changes underneath the user
-watch(activeModifiers, (modifiers) => {
-  if (layerMode.value === 'modifiers' && effectEngine) {
-    const currentActive = effectEngine.activeModifier.value;
-    if (currentActive && !modifiers.includes(currentActive)) {
-      effectEngine.activeModifier.value = modifiers.length > 0 ? (modifiers[0] ?? null) : null;
-    }
-  }
-});
+// ── Tabs ─────────────────────────────────────────────────────────────────
 
-function openModifier(effectId?: string) {
-  layerMode.value = 'modifiers';
-  if (effectId && effectEngine) {
-    const eff = effectEngine.modifiers.find(e => e.id === effectId);
-    if (eff) {
-      effectEngine.activeModifier.value = eff;
-    }
+const TABS: { value: EffectLayer; label: string }[] = [
+  { value: 'steps', label: 'Steps' },
+  { value: 'motion', label: 'Motion' },
+  { value: 'texture', label: 'Texture' },
+];
+
+const tab = computed(() => editor.activeTab);
+
+/**
+ * Switches the tab (rule 12: the remembered selection comes back). With no
+ * remembered selection the first element is selected, so the properties
+ * show right away.
+ */
+function selectTab(layer: EffectLayer) {
+  editor.selectTab(layer);
+  if (layer !== 'steps' && !editor.selection) {
+    const first = editor.state.elements[layer][0];
+    if (first) editor.select(layer, first);
   }
 }
 
-function openSteps() {
-  layerMode.value = 'steps';
+// ── Delete key (rule 29) ───────────────────────────────────────────────────
+
+/** Whether the key comes from a text field (typing a Backspace). */
+function isTextInput(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+}
+
+/** Delete/Backspace inside the panel: delete the selected element, never a fixture. */
+function onKeydown(event: KeyboardEvent) {
+  if ((event.key !== 'Delete' && event.key !== 'Backspace') || isTextInput(event.target)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (tab.value === 'steps') deleteActiveStep();
+  else deleteSelected(tab.value);
 }
 
 defineExpose({
   activeChaserConfig,
-  layerMode,
-  openModifier,
-  openSteps,
+  /** Active tab. */
+  layerMode: tab,
+  /** Whether the sidebar shows the channel faders (Steps, solid step). */
+  showsChannels,
 });
 </script>
 
 <template>
-  <div class="flex flex-col border-b border-border bg-background" :class="layerMode === 'modifiers' ? 'flex-1 min-h-0' : ''">
-
-    <!-- Layer Mode Switch (Always highest level) -->
+  <div
+    class="flex flex-col border-b border-border bg-background outline-none"
+    :class="tab !== 'steps' ? 'flex-1 min-h-0' : ''"
+    tabindex="-1"
+    data-effect-panel
+    @keydown="onKeydown"
+  >
+    <!-- Mode switch (always the highest level) -->
     <div class="px-4 pt-3 pb-3">
-      <div class="flex items-center justify-center p-1 bg-muted rounded-md border border-border">
+      <div class="flex items-center justify-center p-1 bg-muted rounded-md border border-border" role="tablist">
         <button
-          @click="layerMode = 'steps'"
-          class="flex-1 text-xs font-semibold py-1.5 rounded-sm transition-all duration-200"
-          :class="layerMode === 'steps' ? 'bg-background text-foreground shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:text-foreground'"
+          v-for="t in TABS"
+          :key="t.value"
+          role="tab"
+          :aria-selected="tab === t.value"
+          :data-tab="t.value"
+          class="flex-1 flex items-center justify-center gap-1 text-xs font-semibold py-1.5 rounded-sm transition-all duration-200"
+          :class="tab === t.value ? 'bg-background text-foreground shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:text-foreground'"
+          @click="selectTab(t.value)"
         >
-          Steps
-        </button>
-        <button
-          @click="layerMode = 'modifiers'"
-          class="flex-1 text-xs font-semibold py-1.5 rounded-sm transition-all duration-200"
-          :class="layerMode === 'modifiers' ? 'bg-background text-foreground shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:text-foreground'"
-        >
-          Modifiers
+          {{ t.label }}
+          <span v-if="editor.counts[t.value] > 1" class="text-[10px] font-medium text-muted-foreground tabular-nums" data-tab-count>{{ editor.counts[t.value] }}</span>
         </button>
       </div>
     </div>
 
-    <!-- Active Chaser Config -->
-    <template v-if="activeChaserConfig">
+    <div v-if="tab === 'steps'" class="px-4 pb-3">
+      <StepsTab
+        :chaser="activeChaserConfig"
+        :fixtures="fixtures"
+        :category="activeTab"
+        @update-timing="updateTiming"
+        @set-playback="setPlayback"
+        @set-active-step="setActiveStep"
+        @add-step="addStep"
+        @delete-active-step="deleteActiveStep"
+        @dropdown-open-change="handleDropdownOpenChange"
+      />
+    </div>
 
-      <!-- Steps Level -->
-      <div v-if="layerMode === 'steps'" class="px-4 pb-3 space-y-4">
-        <ChaserStepsList
-          :active-chaser-config="activeChaserConfig"
-          @update-timing="updateTiming"
-          @set-active-step="setActiveStep"
-          @add-step="addStep"
-          @delete-active-step="deleteActiveStep"
-          @dropdown-open-change="handleDropdownOpenChange"
-        />
+    <ScrollArea v-else class="flex-1 min-h-0">
+      <div class="px-4 pb-4">
+        <MotionTab v-if="tab === 'motion'" @dropdown-open-change="handleDropdownOpenChange" />
+        <TextureTab v-else @dropdown-open-change="handleDropdownOpenChange" />
       </div>
-
-      <!-- Modifiers Level (scrollable) -->
-      <ScrollArea v-else-if="layerMode === 'modifiers'" class="flex-1 min-h-0">
-        <div class="px-4 pb-3 space-y-4">
-          <ChaserModifiersList
-            :active-modifiers="activeModifiers"
-            :active-modifier="effectEngine?.activeModifier?.value ?? null"
-            :available-channel-types="availableChannelTypes"
-            :pinned-modifiers="pinnedStore.pinnedModifiers"
-            :pinned-effect-ids="pinnedEffectIds"
-            :selection-shape="selectionShape"
-            @select-modifier="selectModifier"
-            @remove-modifier="removeModifier"
-            @toggle-target-channel="toggleTargetChannel"
-            @update-modifier="updateModifier"
-            @update-modifier-properties="updateModifierProperties"
-            @handle-modifier-drag-end="handleModifierDragEnd"
-            @add-modifier="addModifier"
-            @add-pinned-modifier="handleAddPinnedModifier"
-            @pin-modifier="handlePinModifier"
-            @switch-modifier-type="switchModifierType"
-            @dropdown-open-change="handleDropdownOpenChange"
-            @reorder-modifiers="reorderModifiers"
-          />
-        </div>
-      </ScrollArea>
-
-    </template>
+    </ScrollArea>
   </div>
 </template>

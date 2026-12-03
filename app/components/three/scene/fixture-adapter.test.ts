@@ -7,7 +7,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { defineFixtureKind } from '@pixelmapper/extension-api';
 import { registerExtension, resetRegistry } from '~/utils/extensions/registry';
 import { createKindFixture, getKind } from '~/utils/kinds/kind-host';
-import { buildSceneModel } from './fixture-adapter';
+import { STAGE_SIZE_METERS } from '~/utils/engine/constants';
+import { fixtureLocalToWorld3 } from '~/utils/geometry/fixture-world-3d';
+import { buildSceneModel, normToMeters } from './fixture-adapter';
 
 const demo = defineFixtureKind<Record<string, never>>({
   id: 'demo-body', version: '1.0.0', label: 'Demo', icon: 'circle', description: 'Test kind with every primitive.',
@@ -52,6 +54,32 @@ describe('buildSceneModel (kind fixtures)', () => {
     const p = buildSceneModel([f]).pixels.positions;
     expect(p[0]).toBeCloseTo(0);
     expect(p[2]).toBeCloseTo(-1);
+  });
+
+  it('rolls kind emitters in the fixture frame (roll 90° stands the bar upright)', () => {
+    const f = createKindFixture(getKind('demo-body')!.def, { id: 'k', position: { x: 0.5, y: 0.5 } });
+    f.rollZ = 90;
+    const p = buildSceneModel([f]).pixels.positions;
+    // Both emitters on the vertical axis through the origin, 1 m below / above.
+    expect(p[0]).toBeCloseTo(0);
+    expect(p[3]).toBeCloseTo(0);
+    expect(Math.abs(p[1]!)).toBeCloseTo(1);
+    expect(p[1]! + p[4]!).toBeCloseTo(0);
+  });
+
+  it('places emitters of a yawed, tilted and rolled kind fixture where fixtureLocalToWorld3 says', () => {
+    const f = createKindFixture(getKind('demo-body')!.def, { id: 'k', position: { x: 0.4, y: 0.6 } });
+    f.rotation = 90;
+    f.tiltX = 30;
+    f.rollZ = 45;
+    f.positionZ = 0.2;
+    const p = buildSceneModel([f]).pixels.positions;
+    [{ x: -250, y: 0 }, { x: 250, y: 0 }].forEach((e, i) => {
+      const w = fixtureLocalToWorld3(f, e);
+      expect(p[i * 3]).toBeCloseTo(normToMeters(w.x));
+      expect(p[i * 3 + 1]).toBeCloseTo(w.z * STAGE_SIZE_METERS);
+      expect(p[i * 3 + 2]).toBeCloseTo(normToMeters(w.y));
+    });
   });
 });
 

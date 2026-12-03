@@ -1,4 +1,5 @@
-import type { ChannelType, ModifierInstance } from './types';
+import type { Effect } from '~/utils/effects/types';
+import type { ChannelChaserConfig, ChannelType } from './types';
 
 /**
  * High-level category grouping for a preset entry.
@@ -14,7 +15,11 @@ export interface PresetChannelSnapshot {
   channelIndex: number;
   channelType: ChannelType;
   stepValues: number[];
-  chaserConfig?: import('./types').ChannelChaserConfig;
+  /**
+   * Deep copy of the channel's chaser (steps layer): step durations and, since
+   * the effect editor, `stepLengths` / `playback` / `cycle`.
+   */
+  chaserConfig?: ChannelChaserConfig;
 }
 
 /**
@@ -30,10 +35,15 @@ export interface PresetCategory {
   fixtureIds: (string | number)[];
   /** The channel snapshots for all affected channels of these fixtures */
   channels: PresetChannelSnapshot[];
-  /** Effect/modifier snapshots that apply to these fixtures (may be empty) */
-  modifiers: ModifierInstance[];
-  /** True if this category entry represents a modifier change rather than a channel value change */
-  isModifier?: boolean;
+  /**
+   * Motion + texture snapshot of one effect (effect-editor plan §4.1). Set on
+   * "effect rows" (`channels` is then empty): one row per captured effect, so
+   * the effect keeps its id and its whole fixture set. `fixtureIds` of the
+   * snapshot is always empty — the row's `fixtureIds` own the targets. A
+   * snapshot without motion and texture items (`isEffectEmpty`) marks
+   * "no effect" in a variant (the base's effect was removed).
+   */
+  effect?: Effect;
 }
 
 export type PresetType = 'normal' | 'flash' | 'overwrite';

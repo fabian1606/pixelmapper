@@ -10,8 +10,7 @@ import type { ObserveTargets } from '@pixelmapper/agent-kit';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { GroupInfo } from '~/utils/operations/read-api';
 import { fixtureInfo, fixtureSignatures } from '~/utils/operations/read-api';
-import { beamWorldPx } from '~/utils/kinds/kind-host';
-import { WORLD_HEIGHT, WORLD_WIDTH } from '~/utils/engine/constants';
+import { beamWorld3, fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
 import type { Signature } from '~/utils/engine/types';
 import type { TraceSample } from './types';
 
@@ -134,21 +133,17 @@ export function headSamples(fixtures: readonly Fixture[], layout: readonly Fixtu
     for (let h = 0; h < headCount; h++) {
       const beam = f.beams[h];
       const ownsChannels = f.channels.some(c => c.beamId !== undefined && c.beamId === beam?.id);
-      let x = f.fixturePosition.x;
-      let y = f.fixturePosition.y;
-      if (beam && ownsChannels) {
-        const p = beamWorldPx(f, beam);
-        x = p.x / WORLD_WIDTH;
-        y = p.y / WORLD_HEIGHT;
-      }
+      // True 3D head position (tilt / roll applied in the fixture frame);
+      // x/y are its top view, z its height — same as the layout packet.
+      const p = beam && ownsChannels ? beamWorld3(f, beam) : fixtureOrigin3(f);
       out.push({
         fixtureId: f.id,
         fixtureName: f.name,
         head: h,
         headCount,
-        x,
-        y,
-        z: Number.isFinite(f.positionZ) ? f.positionZ : 0,
+        x: p.x,
+        y: p.y,
+        z: p.z,
         groupIds: groupIds(f),
         layoutIndex,
       });

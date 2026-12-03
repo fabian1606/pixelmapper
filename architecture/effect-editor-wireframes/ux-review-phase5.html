@@ -1,0 +1,1037 @@
+<title>Effect Editor Phase 5 UX</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: one reading column for the review text; mockups sit on dark "canvas" stages that copy the app's dark theme 1:1.
+   Deliberately dark-only: the app is dark, and the mockups must look exactly like it. */
+:root {
+  color-scheme: dark;
+  /* page */
+  --page: #0d0d10;
+  --ink: #ececef;
+  --ink-2: #a3a3ad;
+  --ink-3: #6f6f7a;
+  --rule: #24242a;
+  --card: #141418;
+  --rec: #fac724;          /* recommendation marker = app primary */
+  --pro: #86c99d;
+  --con: #e39191;
+  /* app tokens (app/assets/css/tailwind.css, .dark) */
+  --a-bg: #121212;
+  --a-canvas: #0a0a0a;
+  --a-fg: #fafafa;
+  --a-mfg: #a1a1aa;
+  --a-muted: #27272a;
+  --a-border: #27272a;
+  --a-border2: #3f3f46;
+  --a-primary: #fac724;
+  --fx: #6f9fd8;           /* effect elements (based on --modifier) */
+  --fx-hi: #9cc3f2;
+  --grey: #2c2c31;
+  /* type */
+  --f-text: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --f-disp: "IBM Plex Sans Condensed", "IBM Plex Sans", ui-sans-serif, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --f-app: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-app-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+body { background: var(--page); color: var(--ink); font: 15px/1.6 var(--f-text); }
+.wrap { max-width: 1180px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 40px 80px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font: 600 34px/1.15 var(--f-disp); letter-spacing: -.01em; }
+h2 { font: 600 24px/1.2 var(--f-disp); }
+h3 { font: 600 16px/1.3 var(--f-text); }
+p { margin: 0; max-width: 72ch; }
+.eyebrow { font: 500 12px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--ink-3); }
+.lead { color: var(--ink-2); font-size: 16px; }
+.intro { display: grid; gap: 16px; margin-bottom: 40px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+section.area { border-top: 1px solid var(--rule); padding-top: 32px; margin-top: 48px; display: grid; gap: 20px; }
+.area-head { display: grid; gap: 8px; }
+.need { display: grid; gap: 4px; padding: 14px 16px; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; max-width: 860px; }
+.need h4 { margin: 0 0 4px; font: 500 12px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--ink-3); }
+.need ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; }
+.sub { font: 600 14px/1.3 var(--f-mono); color: var(--ink-2); text-transform: uppercase; letter-spacing: .06em; margin-top: 12px; }
+.vars { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.vars.wide { grid-template-columns: 1fr; }
+.var { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 16px; display: grid; gap: 12px; min-width: 0; position: relative; }
+.var.rec { border-color: rgba(250, 199, 36, .55); box-shadow: 0 0 0 1px rgba(250, 199, 36, .15) inset; }
+.var-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.var-title .k { font: 600 13px/1 var(--f-mono); color: var(--ink-3); }
+.badge { font: 600 11px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: #1a1400; background: var(--rec); padding: 4px 7px; border-radius: 4px; }
+.stage { background: var(--a-canvas); border: 1px solid #1c1c20; border-radius: 10px; padding: 20px; display: flex; justify-content: center; align-items: flex-start; gap: 16px; overflow-x: auto; }
+.stage.left { justify-content: flex-start; }
+.pc { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--ink-2); }
+.pc li { padding-left: 18px; position: relative; }
+.pc li::before { position: absolute; left: 0; font: 600 13px/1.6 var(--f-mono); }
+.pc li.p::before { content: "+"; color: var(--pro); }
+.pc li.c::before { content: "−"; color: var(--con); }
+.recbox { border-left: 3px solid var(--rec); background: rgba(250, 199, 36, .06); padding: 12px 16px; border-radius: 0 10px 10px 0; display: grid; gap: 6px; max-width: 900px; }
+.recbox b.t { font: 600 12px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--rec); }
+.recbox p, .recbox li { color: var(--ink); font-size: 14.5px; }
+.recbox ul { margin: 0; padding-left: 18px; }
+.cap { font-size: 12.5px; color: var(--ink-3); }
+code { font: 13px var(--f-mono); color: var(--ink-2); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font: 500 12px var(--f-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+td.v { font-family: var(--f-mono); color: var(--rec); white-space: nowrap; }
+.scroll { overflow-x: auto; }
+ol.q { margin: 0; padding-left: 22px; display: grid; gap: 8px; color: var(--ink-2); max-width: 900px; }
+ol.q b { color: var(--ink); font-weight: 600; }
+a { color: var(--fx-hi); }
+:focus-visible { outline: 2px solid var(--rec); outline-offset: 2px; }
+
+/* ── App mock components (copied from the Vue templates' Tailwind classes) ── */
+.i { width: 16px; height: 16px; flex: none; }
+.i.s { width: 14px; height: 14px; }
+.i.xs { width: 12px; height: 12px; }
+.m-panel { width: 288px; flex: none; background: var(--a-bg); border: 1px solid var(--a-border); border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,.7); font: 14px/1.4 var(--f-app); color: var(--a-fg); overflow: hidden; text-align: left; }
+.m-head { padding: 14px 16px; border-bottom: 1px solid var(--a-border); display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--a-mfg); }
+.m-pill { font-size: 11px; background: var(--a-muted); padding: 2px 8px; border-radius: 999px; }
+.m-head .i { margin-left: auto; opacity: .7; }
+.m-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+.m-seg { display: flex; padding: 4px; background: var(--a-muted); border-radius: 6px; gap: 2px; }
+.m-seg span { flex: 1; text-align: center; font-size: 12px; font-weight: 600; padding: 5px 0; border-radius: 4px; color: var(--a-mfg); white-space: nowrap; }
+.m-seg span.on { background: var(--a-bg); color: var(--a-fg); box-shadow: 0 0 0 1px var(--a-border2); }
+.cnt { font-size: 10px; font-weight: 500; color: var(--a-mfg); background: rgba(255,255,255,.07); border-radius: 4px; padding: 1px 4px; margin-left: 3px; font-family: var(--f-app-mono); }
+.m-grp { border-top: 1px solid var(--a-border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.m-h { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); display: flex; align-items: center; gap: 6px; min-height: 12px; }
+.m-h .r { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; }
+.m-row { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.m-row.split > * { flex: 1; min-width: 0; }
+.m-half { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.m-ib { width: 32px; height: 32px; flex: none; border: 1px solid var(--a-border); background: rgba(39,39,42,.5); border-radius: 6px; display: grid; place-items: center; color: var(--a-mfg); }
+.m-ib.bare { border-color: transparent; background: none; }
+.m-grp > .m-sel { flex: none; }
+.m-sel { height: 32px; flex: 1; min-width: 0; border: 1px solid var(--a-border); background: var(--a-bg); border-radius: 6px; display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; color: var(--a-fg); white-space: nowrap; overflow: hidden; }
+.m-sel.mono { font-family: var(--f-app-mono); }
+.m-sel .chev { margin-left: auto; opacity: .5; }
+.m-sel .u { color: var(--a-mfg); font-family: var(--f-app); }
+.m-sel .div { width: 1px; align-self: stretch; background: var(--a-border); margin-left: auto; }
+.m-sel .div + .chev { margin-left: 0; }
+.caret { width: 1px; height: 14px; background: var(--a-fg); display: inline-block; margin-left: -4px; animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
+.m-lbl { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); }
+.m-chips { display: flex; gap: 6px; align-items: center; }
+.m-chip { min-width: 40px; height: 32px; padding: 0 8px; border-radius: 6px; background: var(--a-muted); border: 2px solid transparent; font-size: 13px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 4px; color: var(--a-fg); }
+.m-chip.on { border-color: var(--a-primary); color: var(--a-primary); }
+.m-chip.add { min-width: 32px; width: 32px; padding: 0; background: none; border: 2px dashed var(--a-border2); color: var(--a-mfg); }
+.m-chip .sw { width: 12px; height: 12px; border-radius: 3px; }
+.m-chips .end { margin-left: auto; color: var(--a-mfg); width: 32px; height: 32px; display: grid; place-items: center; }
+.m-fader { height: 28px; border: 1px solid rgba(255,255,255,.1); border-radius: 4px; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: space-between; padding: 0 8px; font-size: 12px; color: rgba(255,255,255,.75); }
+.m-fader::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--v); background: rgba(255,255,255,.11); }
+.m-fader span, .m-fader b { position: relative; }
+.m-fader b { font: 400 11px var(--f-app-mono); color: rgba(255,255,255,.8); }
+.m-more { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--a-mfg); padding-top: 2px; }
+.m-more.open .i { transform: rotate(180deg); }
+.m-skel { height: 8px; border-radius: 4px; background: var(--a-muted); }
+.m-empty { text-align: center; padding: 28px 8px 20px; display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--a-mfg); font-size: 12.5px; line-height: 1.5; }
+.m-empty .ico { width: 40px; height: 40px; border-radius: 10px; background: var(--a-muted); display: grid; place-items: center; color: var(--a-mfg); }
+.m-btn { height: 32px; padding: 0 12px; border: 1px solid var(--a-border2); border-radius: 6px; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; color: var(--a-fg); background: transparent; }
+.m-num { width: 52px; flex: none; height: 32px; border: 1px solid var(--a-border); border-radius: 6px; display: flex; align-items: center; justify-content: center; font: 12px var(--f-app-mono); gap: 2px; }
+.m-num .u { color: var(--a-mfg); }
+.m-env { border: 1px solid var(--a-border); border-radius: 6px; background: #0e0e10; display: block; }
+.m-envl { display: grid; grid-template-columns: repeat(4, 1fr); font-size: 10px; color: var(--a-mfg); text-align: center; gap: 2px; }
+.m-envl b { display: block; font: 400 10.5px var(--f-app-mono); color: var(--a-fg); }
+.m-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.m-tile { border: 1px solid var(--a-border); border-radius: 6px; padding: 4px 4px 3px; font-size: 10px; color: var(--a-mfg); text-align: center; }
+.m-tile.on { border-color: var(--a-primary); color: var(--a-primary); }
+.m-pop { position: absolute; left: 16px; right: 16px; top: 100%; margin-top: 4px; background: #171717; border: 1px solid var(--a-border2); border-radius: 8px; padding: 10px; display: grid; gap: 6px; box-shadow: 0 12px 30px rgba(0,0,0,.6); z-index: 2; }
+.rel { position: relative; }
+.m-list { position: absolute; top: 100%; left: 36px; right: 0; margin-top: 4px; background: #171717; border: 1px solid var(--a-border2); border-radius: 8px; padding: 4px; font: 12px var(--f-app-mono); z-index: 2; box-shadow: 0 12px 30px rgba(0,0,0,.6); }
+.m-list div { padding: 4px 8px; border-radius: 4px; color: var(--a-mfg); }
+.m-list div.on { background: var(--a-muted); color: var(--a-fg); }
+/* toolbar = FixtureWorkspace alignment toolbar */
+.m-tb { display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 4px; border-radius: 6px; background: rgba(18,18,18,.85); border: 1px solid var(--a-border); box-shadow: 0 1px 2px rgba(0,0,0,.4); font: 12px var(--f-app); color: var(--a-mfg); }
+.m-tb b { height: 28px; min-width: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 6px; font-weight: 500; padding: 0 6px; }
+.m-tb b.ic { padding: 0; width: 28px; }
+.m-tb b.on { background: var(--a-muted); color: var(--a-primary); }
+.m-tb .sep { width: 1px; height: 16px; background: var(--a-border); margin: 0 4px; }
+.m-tb .tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; padding: 0 8px 0 6px; color: var(--a-fg); }
+.m-tb.fixed { width: 196px; }
+.tbrows { display: grid; grid-template-columns: auto auto; gap: 10px 16px; align-items: center; font: 12px var(--f-app); color: var(--a-mfg); }
+/* timeline overlay */
+.tl { background: var(--a-bg); border: 1px solid var(--a-border); border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,.7); font: 12px var(--f-app); color: var(--a-fg); overflow: hidden; flex: none; }
+.tl-h { height: 34px; display: flex; align-items: center; padding: 0 8px 0 14px; gap: 10px; border-bottom: 1px solid var(--a-border); }
+.tl-h .pos { font: 500 12px var(--f-app-mono); }
+.tl-h .pos small { color: var(--a-mfg); font-family: var(--f-app); font-size: 11px; margin-right: 4px; }
+.tl-h .x { margin-left: auto; width: 26px; height: 26px; display: grid; place-items: center; color: var(--a-mfg); border-radius: 6px; }
+.tl svg { display: block; }
+/* timeline button variants */
+.tbtn { height: 36px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--a-bg); border: 1px solid var(--a-border); border-radius: 12px; font: 500 12.5px var(--f-app); color: var(--a-fg); box-shadow: 0 10px 25px -8px rgba(0,0,0,.7); }
+/* overview frame */
+.frame { position: relative; width: 1180px; height: 740px; background: var(--a-canvas); border: 1px solid #222; border-radius: 12px; overflow: hidden; font-family: var(--f-app); flex: none; }
+.fr-top { height: 40px; border-bottom: 1px solid var(--a-border); background: var(--a-bg); display: flex; align-items: center; padding: 0 16px; font-size: 12.5px; color: var(--a-mfg); gap: 14px; }
+.fr-top b { color: var(--a-fg); font-weight: 500; }
+.fr-top .bpm { margin-left: auto; font-family: var(--f-app-mono); }
+.fr-side { position: absolute; top: 40px; bottom: 0; left: 0; width: 200px; border-right: 1px solid var(--a-border); background: var(--a-bg); padding: 14px; display: grid; align-content: start; gap: 10px; font-size: 12px; color: var(--a-mfg); }
+.fr-rail { position: absolute; top: 40px; bottom: 0; right: 0; width: 56px; border-left: 1px solid var(--a-border); background: var(--a-bg); display: grid; align-content: start; justify-items: center; gap: 12px; padding-top: 16px; }
+.fr-rail i { width: 28px; height: 28px; border-radius: 8px; background: var(--a-muted); display: block; }
+.fr-rail i.on { box-shadow: 0 0 0 1px var(--a-primary); }
+.note { position: absolute; font: 11px var(--f-text); color: var(--rec); background: rgba(13,13,16,.85); padding: 2px 6px; border-radius: 4px; border: 1px dashed rgba(250,199,36,.5); white-space: nowrap; }
+@media (max-width: 700px) { h1 { font-size: 27px; } .vars { grid-template-columns: 1fr; } }
+/* ── Phase 5 additions (same tokens as the approved phase 1–4 page) ── */
+.m-tb { box-sizing: border-box; }
+.m-tb.fixed { width: 179px; }          /* 5 × 28 px buttons + gaps + separator + padding = TOOLBAR_WIDTH_PX after Phase 5 */
+.m-tb.fixed.six { width: 211px; }
+.m-tb.left { justify-content: flex-start; }
+.m-tb b.ghost { outline: 1px dashed rgba(250, 199, 36, .5); outline-offset: -1px; }
+.g-strip { position: relative; height: 32px; }
+.g-bar { height: 16px; border-radius: 4px; border: 1px solid var(--a-border2); }
+.g-stop { position: absolute; top: 19px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--a-fg); box-sizing: border-box; transform: translateX(-50%); }
+.g-stop.on { box-shadow: 0 0 0 2px var(--a-bg), 0 0 0 4px var(--a-primary); }
+.wheel { width: 92px; height: 92px; border-radius: 50%; background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); position: relative; flex: none; }
+.wheel::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(#fff, transparent 70%); }
+.wheel-row { display: flex; gap: 12px; align-items: center; }
+.wheel-row span { font-size: 11px; color: var(--a-mfg); line-height: 1.45; }
+.m-h .act { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 11px; color: var(--a-fg); border: 1px solid var(--a-border2); border-radius: 5px; padding: 2px 7px; }
+.m-btn.full { flex: 1; justify-content: center; }
+.m-btn.on { border-color: var(--a-primary); color: var(--a-primary); }
+.m-rowl { width: 52px; flex: none; font-size: 11px; color: var(--a-mfg); }
+.m-swc { width: 32px; height: 32px; border-radius: 6px; border: 2px solid transparent; display: grid; place-items: center; background: var(--a-muted); }
+.m-swc i { width: 16px; height: 16px; border-radius: 4px; display: block; }
+.m-swc.on { border-color: var(--a-primary); }
+.cvs { width: 100%; max-width: 560px; }
+.cvs-pair { display: grid; gap: 10px; width: 100%; max-width: 560px; }
+.cvs-pair .cap { text-align: center; }
+.hint { font: 12px var(--f-app); color: var(--a-fg); background: rgba(18,18,18,.92); border: 1px solid var(--a-border2); border-radius: 999px; padding: 5px 12px; white-space: nowrap; }
+.stage.col { flex-direction: column; align-items: center; }
+.tips td:first-child { white-space: nowrap; color: var(--ink); }
+.tips td { color: var(--ink-2); }
+.tips code { color: var(--fx-hi); }
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#1a1a1e"/><line x1="0" y1="0" x2="0" y2="6" stroke="#3a3a42" stroke-width="2.2"/></pattern>
+    <pattern id="hatch-fx" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#16202c"/><line x1="0" y1="0" x2="0" y2="6" stroke="#35506f" stroke-width="2.2"/></pattern>
+  </defs>
+  <symbol id="i-beat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2h4"/><path d="M12 14l3-3"/><circle cx="12" cy="14" r="8"/></symbol>
+  <symbol id="i-loop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+  <symbol id="i-pingpong" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol>
+  <symbol id="i-once" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12H3"/><path d="m11 18 6-6-6-6"/><path d="M21 5v14"/></symbol>
+  <symbol id="i-offset" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-travel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="12" r="2"/><path d="M6 12h15"/><path d="m17 8 4 4-4 4"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><circle cx="12" cy="12" r="9" stroke-dasharray="3.5 3"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-pattern" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.43 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></symbol>
+  <symbol id="i-fill" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/></symbol>
+  <symbol id="i-gradient" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M6.5 17.5l11-11" stroke-dasharray="2 2.5"/></symbol>
+  <symbol id="i-noise" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/></symbol>
+  <symbol id="i-strobe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+  <symbol id="i-timeline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h10"/><path d="M6 12h9"/><path d="M11 18h7"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 9-6 6"/><path d="M2.59 16.73A2 2 0 0 1 2 15.31V8.69a2 2 0 0 1 .59-1.41l4.69-4.69A2 2 0 0 1 8.69 2h6.62a2 2 0 0 1 1.41.59l4.69 4.69A2 2 0 0 1 22 8.69v6.62a2 2 0 0 1-.59 1.41l-4.69 4.69a2 2 0 0 1-1.41.59H8.69a2 2 0 0 1-1.41-.59z"/><path d="m9 9 6 6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></symbol>
+</svg>
+
+<!-- Phase 5 icons (Lucide-style) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-reassign" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h11M10 12h11M10 18h11"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></symbol>
+  <symbol id="i-spot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="15" cy="12" r="4"/><path d="M2 12h5M4 8h4M4 16h4"/></symbol>
+  <symbol id="i-area" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="4 3"/></symbol>
+  <symbol id="i-brush" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></symbol>
+  <symbol id="i-front" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M8 7l-4 5 4 5"/></symbol>
+</svg>
+
+<div class="wrap">
+
+<header class="intro">
+  <div class="eyebrow">Pixelmapper · feat/effect-editor · UX-Review vor Phase 5</div>
+  <h1>Effect Editor Phase 5 UX</h1>
+  <p class="lead">Phase 5 bringt fünf Erweiterungen: Verlauf als Step-Wert, Pattern-Motion, die Front „Spot“, Sparkle und Strobe sowie die Textur-Anker. Für jeden sichtbaren Teil gibt es hier zwei bis drei Varianten, eine kurze Abwägung und eine Empfehlung. Alle Varianten setzen auf dem freigegebenen UX aus Phase 1–4 auf (Plan §4.5: 1A, E-B, 2B, 3B, 4A, G1, B-B, T-A, M2). Gerüst, Gruppen, Handles und Toolbar ändern sich nicht. Neu sind nur Inhalte innerhalb dieses Rahmens.</p>
+  <p class="lead">Grundlage: Plan §5 (Phase 5), Konzept (Steps „Verlauf“, Motion „Pattern“, Texture „Anker“, Canvas-Tabelle), die drei Wireframes, die gebauten Komponenten unter <code>effect-panel/</code> und <code>canvas-tools/</code> sowie die Reassign-Regeln aus Revision R1 (<code>resolveRanks</code>). UI-Texte sind englisch, Erklärungen deutsch.</p>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--a-primary)"></i>Gelb: Auswahl, aktives Werkzeug</span>
+    <span><i class="sw" style="background:var(--fx)"></i>Blau: Elemente der aktiven Ebene, Handles</span>
+    <span><i class="sw" style="background:#fafafa"></i>Weiß gefüllt: Handle (rund = verschieben, eckig = Größe)</span>
+    <span><span class="badge">Empfehlung</span>empfohlene Variante</span>
+  </div>
+</header>
+
+<!-- ── 1 Steps: gradient ─────────────────────────────────── -->
+<section class="area" id="gradient">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 1</div>
+    <h2>Steps: Verlauf als Step-Wert</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>Ein Step ist entweder eine Farbe oder ein Verlauf. Den Verlauf zieht man mit dem <b>Gradient</b>-Werkzeug auf den Canvas (Start → Ende). Er liegt auf dem Effekt und wird in die <code>stepValues</code> der einzelnen Kanäle gebacken. Bewegt man Fixtures, wird neu gebacken. Die Linie bleibt dabei fest im Raum.</li>
+      <li>Stopps bearbeiten: Farbe, Position, hinzufügen, löschen. Zurück zu einer einzelnen Farbe.</li>
+      <li>Vorgabe zeigt sofort den Handle: Nach dem Ziehen bleibt der Step ausgewählt, die Linie mit ihren Handles ist sichtbar (Regel 14: Werkzeug fällt auf Select zurück).</li>
+      <li>Abnahme Phase 5: Ein gezogener Verlauf wird von einer Motion sichtbar gemacht. Dafür ist nichts Zusätzliches nötig, weil die Motion-Maske über dem Step-Wert liegt.</li>
+    </ul>
+  </div>
+
+  <div class="sub">1.1 Overlay auf dem Canvas (Steps-Tab, Step 2 ist ein Verlauf)</div>
+  <div class="vars">
+    <div class="var">
+      <div class="var-title"><span class="k">O-A</span><h3>Linie mit Start und Ende</h3></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-oa"></div></div>
+      <ul class="pc">
+        <li class="p">Am ruhigsten. Die Handles sehen aus wie bei Travel (weiß, blauer Rand).</li>
+        <li class="c">Mittlere Stopps sieht man nur im Panel. Wo die Farbe wechselt, muss man an den Fixtures ablesen.</li>
+      </ul>
+    </div>
+    <div class="var rec">
+      <div class="var-title"><span class="k">O-B</span><h3>Linie, Endpunkte und Stopps in ihrer Farbe</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-ob"></div></div>
+      <ul class="pc">
+        <li class="p">Wie die Palette-Stopps auf der Verlaufslinie aus R1 („Everything spatial lives on the canvas“). Man zieht einen Stopp genau dorthin, wo der Wechsel auf der Bühne liegen soll.</li>
+        <li class="p">Die Endpunkte sind gleichzeitig erster und letzter Stopp. Die Füllung zeigt die Farbe, der weiße Rand macht sie als Handle erkennbar. Der ausgewählte Stopp hat den gelben Ring.</li>
+        <li class="p">Doppelklick auf die Linie fügt einen Stopp ein, Rückschritt löscht den ausgewählten (wie bei der Stärkekurve).</li>
+        <li class="c">Weicht von den weißen Motion-Handles ab, weil hier die Farbe die Information ist.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">O-C</span><h3>Verlaufsband statt Linie</h3></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-oc"></div></div>
+      <ul class="pc">
+        <li class="p">Der Verlauf ist auch ohne Fixtures lesbar.</li>
+        <li class="c">Ein breites Band verdeckt die Fixtures, deren Farbe man eigentlich prüfen will.</li>
+        <li class="c">Neue Bauform, die es sonst nirgends auf dem Canvas gibt.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sub">1.2 Panel, wenn der ausgewählte Step ein Verlauf ist</div>
+  <div class="vars">
+    <div class="var">
+      <div class="var-title"><span class="k">S-A</span><h3>Umschalter Solid | Gradient</h3></div>
+      <div class="stage"><div id="p-sa"></div></div>
+      <ul class="pc">
+        <li class="p">Der Zustand ist explizit sichtbar und in beide Richtungen umschaltbar.</li>
+        <li class="c">„Gradient“ im Panel kann keinen sinnvollen Verlauf anlegen, weil Richtung und Länge auf dem Canvas entstehen. Der Schalter bräuchte eine erfundene Vorgabe-Linie.</li>
+        <li class="c">Ein zusätzlicher Schalter für etwas, das das Werkzeug schon entscheidet.</li>
+      </ul>
+    </div>
+    <div class="var rec">
+      <div class="var-title"><span class="k">S-B</span><h3>Gruppe GRADIENT mit Verlaufsleiste, „Make solid“</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage"><div id="p-sb"></div></div>
+      <ul class="pc">
+        <li class="p">Kein Modus-Schalter. In den Verlauf kommt man nur über das Werkzeug, also mit einer echten Linie. Die Gruppe COLOR heißt dann GRADIENT.</li>
+        <li class="p">Die Leiste zeigt dieselben Stopps wie der Canvas (Auswahl geteilt). Das Farbrad bearbeitet den ausgewählten Stopp, Klick in die Leiste fügt einen hinzu.</li>
+        <li class="p">Zurück zur Farbe mit einer direkten Aktion rechts im Gruppenkopf: „Make solid“ behält die Farbe des ausgewählten Stopps. Löscht man Stopps bis auf einen, wird der Step automatisch wieder eine Farbe.</li>
+        <li class="p">Chip und Timeline-Block zeigen den Verlauf als Mini-Farbfeld.</li>
+        <li class="c">Die Leiste wiederholt die Stopps des Canvas. Sie lohnt sich, wenn die Linie auf dem Canvas kurz ist.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">S-C</span><h3>Stopps als Farbfeld-Chips</h3></div>
+      <div class="stage"><div id="p-sc"></div></div>
+      <ul class="pc">
+        <li class="p">Kompakt und ähnlich wie die Step-Chips.</li>
+        <li class="c">Positionen sieht man nicht. Zwei Chip-Reihen übereinander (Steps und Stopps) sind leicht zu verwechseln.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sub">1.3 Fill: was es heißt oder ob es wegfällt</div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">F-A</span><h3>Fill entfällt</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage col"><div id="tb-fa"></div></div>
+      <ul class="pc">
+        <li class="p">Heute färbt man Fixtures mit Select + Farbrad. Das bleibt so und deckt „diesen Fixtures eine Farbe geben“ vollständig ab.</li>
+        <li class="p">Steps liegen auf den Kanälen. Eine Teilauswahl einzufärben ändert also nur deren <code>stepValues</code> und teilt keinen Effekt.</li>
+        <li class="p">Die Steps-Toolbar hat dann genau ein Werkzeug mit eindeutiger Bedeutung.</li>
+        <li class="c">Die Konzepttabelle nennt „Füllen“. Das ist eine bewusste Abweichung.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">F-B</span><h3>Fill = Pinsel auf Fixtures</h3></div>
+      <div class="stage col"><div id="tb-fb"></div></div>
+      <ul class="pc">
+        <li class="p">Klicken oder Überstreichen gibt Fixtures die aktuelle Farbe, ohne die Auswahl zu ändern. Das Panel bleibt beim ganzen Effekt („4 of 4“).</li>
+        <li class="c">Zwei Wege zum selben Ergebnis (Pinsel und Select + Rad). Die Bedeutung „Fill“ passt nicht zu einem Pinsel.</li>
+        <li class="c">Braucht eine Regel, was der Pinsel auf einem Verlaufs-Step tut.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">F-C</span><h3>Fill = ganzen Step mit einer Farbe füllen</h3></div>
+      <div class="stage col"><div id="tb-fc"></div></div>
+      <ul class="pc">
+        <li class="p">Eindeutige Einmal-Aktion: alle Fixtures des Steps bekommen die Farbe des Rads.</li>
+        <li class="c">Gleiche Wirkung wie „Make solid“ im Panel. Eine Einmal-Aktion gehört nicht in die Werkzeugleiste der Gesten.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="recbox">
+    <b class="t">Empfehlung Bereich 1</b>
+    <ul>
+      <li><b>O-B</b>: Verlaufslinie mit Endpunkten als runde Handles in Stopp-Farbe (weißer Rand), mittlere Stopps als kleine Punkte auf der Linie. Ausgewählter Stopp mit gelbem Ring. Doppelklick auf die Linie fügt einen Stopp ein, Rückschritt löscht. Sichtbar nur im Steps-Tab, solange der ausgewählte Step ein Verlauf ist.</li>
+      <li><b>S-B</b>: Kein Modus-Schalter. Die Gruppe heißt GRADIENT, darin Verlaufsleiste und Farbrad für den ausgewählten Stopp. „Make solid“ im Gruppenkopf. Ein Stopp übrig heißt automatisch wieder Farbe.</li>
+      <li><b>F-A</b>: Fill entfällt. Die Steps-Toolbar hat Select und Gradient.</li>
+      <li>Ziehen mit Gradient auf einem Step, der schon ein Verlauf ist, setzt nur die Linie neu und behält die Stopps.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ── 2 Pattern ──────────────────────────────────────────── -->
+<section class="area" id="pattern">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 2</div>
+    <h2>Motion: Pattern</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>Pattern läuft nicht stufenlos durch den Raum, sondern springt in einer <b>Reihenfolge</b> von Fixture zu Fixture. Die Reihenfolge kommt aus <code>resolveRanks</code>: Projektion auf eine gezogene Linie, explizit geklickte Nummern, Symmetrie automatisch erkannt.</li>
+      <li>„Every N“ faltet die Reihenfolge: Bei 2 leuchten 1-3-5 zusammen, dann 2-4-6 (heute „Odd/Even“). Bei 3 ergibt sich „Chase 3“.</li>
+      <li>Ordnungsquellen im Modell: spatial, group, index, random. R1 gilt: <b>ein</b> Reassign-Knopf als Order-Picker, keine Werkzeugreihe, keine Snap/Mirror/Reverse-Schalter.</li>
+      <li>Im Motion-Tab sind Fixtures nicht auswählbar (Regel 13). Klicks während Reassign vergeben Nummern und wählen nichts aus, also bleibt die Regel gültig.</li>
+    </ul>
+  </div>
+
+  <div class="sub">2.1 Werkzeug-Geste und Panel</div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">PT-A</span><h3>Linie ziehen, ORDER = Reassign + Every, Quelle unter „More“</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage"><div id="p-pta"></div></div>
+      <ul class="pc">
+        <li class="p">Geste wie Arrow: Linie ziehen. Die Nummern entstehen per Projektion, eine Linie aus der Mitte heraus ordnet automatisch symmetrisch nach außen (R1).</li>
+        <li class="p">Sichtbar sind nur die zwei Dinge, die man ändert: Reassign (direkte Aktion) und Every (Dropdown: One by one, Every 2nd, Every 3rd, Every 4th). Vorgabe Every 2nd, damit Pattern sich sofort von Travel unterscheidet.</li>
+        <li class="p">Patch order, Groups und Random sind selten und liegen als ein Dropdown „Order“ unter „More“. Reassign setzt die Quelle wieder auf „Drawn“.</li>
+        <li class="c">Wer Groups sucht, muss „More“ öffnen.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">PT-B</span><h3>Quelle als sichtbares Dropdown</h3></div>
+      <div class="stage"><div id="p-ptb"></div></div>
+      <ul class="pc">
+        <li class="p">Alle vier Quellen sind auf einen Blick erreichbar.</li>
+        <li class="c">Reassign erscheint nur bei „Drawn“. Ein Steuerelement, das auftaucht und verschwindet, ist schwerer zu lernen.</li>
+        <li class="c">Widerspricht R1 („one Reassign action as the order picker“).</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">PT-C</span><h3>Nur Reassign, keine weiteren Quellen</h3></div>
+      <div class="stage"><div id="p-ptc"></div></div>
+      <ul class="pc">
+        <li class="p">Am kleinsten. Patch order ergibt sich aus Reassign mit Klicks in Reihenfolge, Groups über Shift-Klick.</li>
+        <li class="c">Random fehlt. Groups von Hand nachzuklicken ist bei großen Rigs mühsam.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sub">2.2 Nummern auf dem Canvas (Pattern ausgewählt, Every 2nd)</div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">N-A</span><h3>Linie + Nummer pro Fixture</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-na"></div></div>
+      <ul class="pc">
+        <li class="p">Gleiche Nummer heißt „leuchtet zusammen“. Mit Every 2nd steht also 1-2-1-2 da, genau das, was man sieht.</li>
+        <li class="p">Die Linie ist die Glyphe des Segments: runder Start, Spitze am Ende, gestrichelt (Unterschied zu Travel). Ziehen der Handles ordnet live neu.</li>
+        <li class="p">Die Nummern erscheinen nur, solange das Pattern-Segment ausgewählt ist (G1). Blasse Pattern-Segmente zeigen nur die Linie.</li>
+        <li class="c">Bei sehr dichten Rigs überlappen die Nummern. Ab etwa 40 Fixtures nur die Nummern an der Linie zeigen.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">N-B</span><h3>Nur die Linie, Nummern erst bei Reassign</h3></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-nb"></div></div>
+      <ul class="pc">
+        <li class="p">Am ruhigsten.</li>
+        <li class="c">Wer mit wem zusammen leuchtet, sieht man nur an der laufenden Animation. Bei Every 3rd ist das schwer abzulesen.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sub">2.3 Reassign läuft</div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">R</span><h3>Wie R1: Hinweis auf dem Canvas, Knopf wird „Done“</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-rs"></div></div>
+      <ul class="pc">
+        <li class="p">Reassign blendet die alten Nummern aus und zeigt unter der Toolbar: „Click fixtures in order · Shift-click = same step · or draw a line“.</li>
+        <li class="p">Klicks vergeben 1, 2, 3 … (gelb, weil gerade gesetzt). Eine gezogene Linie ordnet per Projektion und beendet die Sitzung. Enter, Esc oder „Done“ beenden sie auch. Nicht geklickte Fixtures werden per Projektion hinten angehängt (<code>resolveRanks</code>).</li>
+        <li class="p">Ein Undo-Schritt pro Sitzung.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="recbox">
+    <b class="t">Empfehlung Bereich 2</b>
+    <ul>
+      <li>Werkzeug Pattern = Linie ziehen (Ordnung per Projektion, Symmetrie automatisch). Das neue Segment ist ausgewählt und zeigt Linie und Nummern.</li>
+      <li><b>PT-A</b>: SEGMENT (Kind, Strength) → ORDER (Reassign-Knopf + Every-Dropdown in einer Zeile) → ENVELOPE wie 2B → „More“ (Easing, Order: Drawn · Patch order · Groups · Random).</li>
+      <li><b>N-A</b>: gestrichelte Linie mit Start- und End-Handle, Nummer pro Fixture nach der Faltung (1-2-1-2). Reassign wie R1.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ── 3 Front Spot ───────────────────────────────────────── -->
+<section class="area" id="front">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 3</div>
+    <h2>Motion: Front „Spot“</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>Spot = Band × Abfall quer zur Richtung (Plan 3.3). Statt einer Lichtwand, die über die ganze Bühne läuft, wandert ein Lichtfleck entlang des Pfeils.</li>
+      <li>Spot braucht genau eine zusätzliche Größe: die <b>Breite</b> quer zur Richtung. Ohne Breite ist Spot nicht einstellbar, mit unendlicher Breite ist es wieder ein Band.</li>
+      <li>Die Front hängt sonst an der Art: Travel = Band, Expand = Ring, Rotate = Band (Strahl), Pattern hat keine Front. Ein freies Dropdown hätte für die meisten Kombinationen keine Wirkung.</li>
+    </ul>
+  </div>
+  <div class="vars">
+    <div class="var">
+      <div class="var-title"><span class="k">FR-A</span><h3>Dropdown „Front“ unter „More“</h3></div>
+      <div class="stage"><div id="p-fra"></div></div>
+      <ul class="pc">
+        <li class="p">So im freigegebenen 2B vorgemerkt.</li>
+        <li class="c">„Front“ erklärt sich nicht. Danach braucht es noch einen Width-Fader, also zwei Steuerelemente für eine räumliche Größe.</li>
+        <li class="c">Eine räumliche Größe als Fader verstößt gegen „Canvas zuerst“.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">FR-B</span><h3>Eigenes Werkzeug „Spot“</h3></div>
+      <div class="stage col"><div id="tb-frb"></div></div>
+      <ul class="pc">
+        <li class="p">Geste wie Arrow, Ergebnis sofort ein Spot.</li>
+        <li class="c">Die Toolbar wächst auf sechs Werkzeuge, alle Tabs werden breiter (feste Breite).</li>
+        <li class="c">Aus Band einen Spot machen ginge nur über ein Kind-Dropdown, das dann eine fünfte Art bräuchte, die es im Modell nicht gibt.</li>
+      </ul>
+    </div>
+    <div class="var rec">
+      <div class="var-title"><span class="k">FR-C</span><h3>Kein Front-Steuerelement, Breiten-Handle am Pfeil</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage" style="padding:8px"><div class="cvs-pair" id="cv-frc"></div></div>
+      <ul class="pc">
+        <li class="p">Eine direkte Aktion plus automatische Erkennung: Ein eckiger Handle (Größe) sitzt quer zur Pfeilmitte. Außerhalb des Rigs ist die Front ein Band. Zieht man ihn hinein, erscheinen zwei gestrichelte Kanten und die Front wird ein Spot.</li>
+        <li class="p">Das Panel bleibt exakt 2B. „Front“ wird nirgends als Wort gebraucht.</li>
+        <li class="p">Gilt für Travel und Rotate. Bei Rotate sitzt der Handle auf dem Strahl und begrenzt ihn auf einen Ring um die Mitte, also einen kreisenden Spot. Expand bleibt Ring.</li>
+        <li class="c">Wer den Handle nicht bemerkt, findet Spot nicht. Der Tooltip „Width · drag in for a spot“ hilft.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="recbox">
+    <b class="t">Empfehlung Bereich 3</b>
+    <ul>
+      <li><b>FR-C</b>: Front wird nicht angezeigt. Sie folgt aus der Art und aus dem Breiten-Handle. Handle außerhalb des Rigs = <code>band</code>, hineingezogen = <code>spot</code> mit dieser Breite. Ring bei Expand bleibt fest.</li>
+      <li>Der Breiten-Handle ist eckig (Größe), weiß mit blauem Rand wie alle Motion-Handles, und wird nur am ausgewählten Segment gezeigt (G1).</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ── 4 Texture ──────────────────────────────────────────── -->
+<section class="area" id="texture">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 4</div>
+    <h2>Texture: Sparkle, Strobe und Anker</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li><b>Sparkle</b>: kurze, zufällige Blitze einzelner Fixtures. Einstellbar: wie viele (<b>Density</b>) und wie lang ein Blitz ausklingt (<b>Decay</b>). Der Grundpegel zwischen den Blitzen ist schon die Stärkekurve (Texture-Formel <code>v × (1 − k·(1 − n))</code>), also kein eigener Parameter.</li>
+      <li><b>Strobe</b>: alle gleichzeitig an und aus. Einstellbar: <b>Rate</b> (im Beat, wie alle Längen) und <b>Flash</b> (Anteil „an“). Selten: <b>Scatter</b> (Fixtures blitzen versetzt).</li>
+      <li><b>Anker</b>: Everywhere (Verlauf, Vorgabe), On the front (die Textur reitet auf der Motion-Front), In an area (fester Bereich im Raum, einziges Textur-Overlay auf dem Canvas).</li>
+      <li>Gerüst wie 3B: erste Gruppe = die Textur-Art mit ihrer Hauptwahl, dann STRENGTH, dann die Form-Parameter, Seltenes unter „More“.</li>
+    </ul>
+  </div>
+
+  <div class="sub">4.1 Sparkle und Strobe im Panel</div>
+  <div class="vars">
+    <div class="var rec" style="grid-column:1/-1">
+      <div class="var-title"><span class="k">X-A</span><h3>Je zwei Hauptregler, keine Presets</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage"><div id="p-xa1"></div><div id="p-xa2"></div></div>
+      <ul class="pc">
+        <li class="p">Zwei verständliche Regler brauchen kein Preset. Die erste Gruppe trägt den Namen der Art (SPARKLE, STROBE) wie NOISE in 3B.</li>
+        <li class="p">Strobe-Rate als Dropdown im Beat (1/16 … 1 beat) wie die Längen im Timing. Bei einer Texture-Ebene im Time-Mode zeigt es Hz.</li>
+        <li class="p">Scatter liegt unter „More“, weil der klassische Strobe synchron ist.</li>
+        <li class="c">Sparkle und Strobe sehen etwas anders aus als Noise (dort steht oben ein Preset).</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">X-B</span><h3>Presets wie bei Noise</h3></div>
+      <div class="stage"><div id="p-xb"></div></div>
+      <ul class="pc">
+        <li class="p">Alle drei Texturen haben exakt dasselbe Gerüst.</li>
+        <li class="c">Presets für zwei Regler sind Ballast. Namen wie „Glitter“ oder „Paparazzi“ sagen weniger als die Regler selbst.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">X-C</span><h3>Art-Dropdown oben</h3></div>
+      <div class="stage"><div id="p-xc"></div></div>
+      <ul class="pc">
+        <li class="p">Art lässt sich nachträglich ändern, wie bei Motion.</li>
+        <li class="c">Die Parameter passen nicht zueinander (Noise hat fünf, Strobe zwei). Ein Wechsel würde alle Werte verwerfen. Löschen und neu hinzufügen ist ehrlicher.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sub">4.2 Wo der Anker steht</div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">A-A</span><h3>Dropdown „Anchor“ unter „More“</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage"><div id="p-aa"></div></div>
+      <ul class="pc">
+        <li class="p">Die Vorgabe „Everywhere“ passt fast immer, also ist der Anker selten. Er gehört zu den seltenen Optionen.</li>
+        <li class="p">„On the front“ fehlt in der Liste, solange die Motion-Ebene leer ist (Steuerelemente, die nichts bewirken, werden ausgeblendet).</li>
+        <li class="p">„In an area“ legt sofort einen Bereich über die rechte Hälfte des Rigs und zeigt ihn mit Handles.</li>
+        <li class="c">Steht „In an area“ aktiv unter einem geschlossenen „More“, sieht man es nur am Canvas. Deshalb öffnet sich „More“ von selbst, wenn ein Wert dort von der Vorgabe abweicht.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">A-B</span><h3>Eigene Gruppe ANCHOR</h3></div>
+      <div class="stage"><div id="p-ab"></div></div>
+      <ul class="pc">
+        <li class="p">Immer sichtbar, kein Klick nötig.</li>
+        <li class="c">Eine ganze Gruppe für eine Einstellung, die fast nie geändert wird. Schiebt die Form-Parameter nach unten.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">A-C</span><h3>Bereich als Werkzeug in der Toolbar</h3></div>
+      <div class="stage col"><div id="tb-ac"></div></div>
+      <ul class="pc">
+        <li class="p">Sehr direkt: Rechteck ziehen begrenzt die ausgewählte Textur auf diesen Bereich.</li>
+        <li class="c">„On the front“ braucht trotzdem ein Steuerelement im Panel. Der Anker wäre auf zwei Orte verteilt.</li>
+        <li class="c">Ein Werkzeug, das kein Element anlegt, sondern ein vorhandenes ändert, bricht Regel 14.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sub">4.3 Bereich auf dem Canvas (Anchor „In an area“)</div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">AR-A</span><h3>Rechteck, Mitte + Ecke</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-ara"></div></div>
+      <ul class="pc">
+        <li class="p">Rigs sind meist rechteckig angeordnet. „Nur die rechte Hälfte funkelt“ ist ein Rechteck.</li>
+        <li class="p">Gleiche Handle-Sprache: runder Handle in der Mitte verschiebt, eckiger an der Ecke ändert die Größe. Der Rand ist leicht weich, damit keine harte Kante entsteht.</li>
+        <li class="p">Nur die ausgewählte Textur zeigt Rahmen und Handles. Andere Bereichs-Texturen erscheinen blass (35 %) und bleiben anklickbar (G1).</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">AR-B</span><h3>Kreis wie Expand</h3></div>
+      <div class="stage" style="padding:8px"><div class="cvs" id="cv-arb"></div></div>
+      <ul class="pc">
+        <li class="p">Exakt dieselbe Glyphe wie Expand (Mitte + Radius), nichts Neues zu lernen.</li>
+        <li class="c">Verwechslungsgefahr mit einem Expand-Segment. Rechteckige Bereiche lassen sich nicht abdecken.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="recbox">
+    <b class="t">Empfehlung Bereich 4</b>
+    <ul>
+      <li><b>X-A</b>: SPARKLE (Density, Decay) → STRENGTH → „More“ (Anchor). STROBE (Rate-Dropdown im Beat, Flash) → STRENGTH → „More“ (Scatter, Anchor). Keine Presets, kein Art-Dropdown.</li>
+      <li><b>A-A</b>: Anchor als Dropdown unter „More“ mit Everywhere · On the front · In an area. „On the front“ nur, wenn es Motion gibt. „More“ öffnet sich von selbst, wenn darin etwas von der Vorgabe abweicht.</li>
+      <li><b>AR-A</b>: Bereich als Rechteck mit rundem Mitte- und eckigem Eck-Handle. Erscheint sofort beim Wechsel auf „In an area“.</li>
+      <li>Empty State nach Phase 5: „Add Noise, Sparkle or Strobe to make the value come alive.“ Der Knopf bleibt „Add Noise“ (E-B: eine Aktion).</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ── 5 Toolbar ──────────────────────────────────────────── -->
+<section class="area" id="toolbar">
+  <div class="area-head">
+    <div class="eyebrow">Bereich 5</div>
+    <h2>Toolbar nach Phase 5</h2>
+  </div>
+  <div class="need">
+    <h4>Was hier gebraucht wird</h4>
+    <ul>
+      <li>4A bleibt: nur Icons, Select links, Trennstrich, dann die Werkzeuge des Tabs. Die Breite ist auf die breiteste Belegung fixiert und springt beim Tabwechsel nicht.</li>
+      <li>Neu: Gradient (Steps), Pattern (Motion), Sparkle und Strobe (Texture). Breitester Tab ist dann Motion mit fünf Knöpfen: <code>TOOLBAR_WIDTH_PX = 5·28 + 5·4 + 9 + 8 + 2 = 179</code>.</li>
+    </ul>
+  </div>
+  <div class="vars">
+    <div class="var rec">
+      <div class="var-title"><span class="k">TB-A</span><h3>Feste Breite 179 px, Inhalt zentriert</h3><span class="badge">Empfehlung</span></div>
+      <div class="stage"><div id="tb-a"></div></div>
+      <ul class="pc">
+        <li class="p">Genau die Regel aus 4A, nur mit der neuen Breite. Die Toolbar bleibt mittig über dem Canvas und behält ihre Kanten.</li>
+        <li class="p">Steps wirkt mit zwei Knöpfen luftig. Das ist gewollt, denn Steps hat die wenigsten Gesten.</li>
+        <li class="c">Im Steps-Tab ist die Leiste zur Hälfte leer.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">TB-B</span><h3>Feste Breite, linksbündig</h3></div>
+      <div class="stage"><div id="tb-b"></div></div>
+      <ul class="pc">
+        <li class="p">Select steht in jedem Tab an derselben Stelle.</li>
+        <li class="c">Der leere Rest rechts sieht aus wie fehlende Werkzeuge.</li>
+      </ul>
+    </div>
+    <div class="var">
+      <div class="var-title"><span class="k">TB-C</span><h3>Mit Fill und Spot (alle Konzept-Werkzeuge)</h3></div>
+      <div class="stage"><div id="tb-c"></div></div>
+      <ul class="pc">
+        <li class="p">Entspricht wörtlich der Konzepttabelle.</li>
+        <li class="c">Zwei Werkzeuge ohne eindeutige eigene Bedeutung (siehe F-A und FR-C). Die Leiste wird 211 px breit.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sub">Tooltips (Werkzeug · Geste)</div>
+  <div class="scroll">
+    <table class="tips">
+      <thead><tr><th>Tab</th><th>Werkzeug</th><th>Tooltip</th><th>Ergebnis</th></tr></thead>
+      <tbody>
+        <tr><td>Steps</td><td>Gradient</td><td><code>Gradient · drag to blend this step</code></td><td>Aktueller Step wird Verlauf, Linie und Stopps sichtbar</td></tr>
+        <tr><td>Motion</td><td>Pattern</td><td><code>Pattern · drag a line to set the order</code></td><td>Pattern-Segment (Every 2nd), Nummern sichtbar</td></tr>
+        <tr><td>Texture</td><td>Sparkle</td><td><code>Sparkle · click to add Sparkle</code></td><td>Sparkle über den ganzen Abschnitt, ausgewählt</td></tr>
+        <tr><td>Texture</td><td>Strobe</td><td><code>Strobe · click to add Strobe</code></td><td>Strobe über den ganzen Abschnitt, ausgewählt</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="recbox">
+    <b class="t">Empfehlung Bereich 5</b>
+    <ul>
+      <li><b>TB-A</b>: Steps = Select | Gradient. Motion = Select | Arrow · Point · Rotate · Pattern. Texture = Select | Noise · Sparkle · Strobe. Feste Breite 179 px, Inhalt zentriert. Fill und Spot gibt es nicht als Werkzeug.</li>
+      <li>Sparkle und Strobe sind Einmal-Werkzeuge wie Noise (<code>oneShot</code>). Gradient und Pattern schalten eine Geste scharf und fallen danach auf Select zurück.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ── Summary ────────────────────────────────────────────── -->
+<section class="area" id="summary">
+  <div class="area-head">
+    <div class="eyebrow">Übersicht</div>
+    <h2>Bereich → empfohlene Variante</h2>
+  </div>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Bereich</th><th>Variante</th><th>Kern der Entscheidung</th></tr></thead>
+      <tbody>
+        <tr><td>1.1 Verlauf auf dem Canvas</td><td class="v">O-B</td><td>Linie, Endpunkte und Stopps in ihrer Farbe, gelber Ring für den ausgewählten Stopp</td></tr>
+        <tr><td>1.2 Verlauf im Panel</td><td class="v">S-B</td><td>Kein Modus-Schalter. Gruppe GRADIENT mit Leiste + Farbrad, „Make solid“, ein Stopp = Farbe</td></tr>
+        <tr><td>1.3 Fill</td><td class="v">F-A</td><td>Entfällt, Select + Farbrad deckt es ab</td></tr>
+        <tr><td>2.1 Pattern-Panel</td><td class="v">PT-A</td><td>Linie ziehen. ORDER = Reassign + Every. Order-Quelle unter „More“</td></tr>
+        <tr><td>2.2 Pattern-Canvas</td><td class="v">N-A</td><td>Gestrichelte Linie mit Handles, Nummer pro Fixture nach der Faltung</td></tr>
+        <tr><td>3 Front</td><td class="v">FR-C</td><td>Kein Front-Steuerelement. Breiten-Handle am Pfeil: außen = Band, innen = Spot</td></tr>
+        <tr><td>4.1 Sparkle / Strobe</td><td class="v">X-A</td><td>Density + Decay bzw. Rate + Flash. Keine Presets. Scatter unter „More“</td></tr>
+        <tr><td>4.2 Anker</td><td class="v">A-A</td><td>Dropdown unter „More“: Everywhere · On the front · In an area</td></tr>
+        <tr><td>4.3 Bereich</td><td class="v">AR-A</td><td>Rechteck, runder Mitte- und eckiger Eck-Handle</td></tr>
+        <tr><td>5 Toolbar</td><td class="v">TB-A</td><td>Fünf Knöpfe breit (179 px), zentriert, ohne Fill und Spot</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="area-head" style="margin-top:24px">
+    <h2>Offene Fragen</h2>
+    <p class="lead">Hier lassen Plan und Konzept eine echte Lücke. Hinter jeder Frage steht mein Vorschlag.</p>
+  </div>
+  <ol class="q">
+    <li><b>Welche Fixtures deckt ein Verlauf ab?</b> Der Plan legt ihn auf den Effekt, das Farbrad wirkt heute aber auf die Auswahl. Vorschlag: Der Verlauf gilt für die ausgewählten Fixtures, wie das Farbrad. Er wird pro Step mit seiner Fixture-Liste am Effekt gespeichert und nur für diese neu gebacken.</li>
+    <li><b>Zweite Farbe beim ersten Ziehen.</b> Ein einfarbiger Step hat nur eine Farbe. Vorschlag: Start = Farbe des Steps, Ende = Farbe des nächsten Steps. Bei nur einem Step: Weiß.</li>
+    <li><b>Fill wirklich streichen?</b> (F-A) Es ist eine Abweichung von der Konzepttabelle. Falls Fill bleiben soll, dann als Pinsel (F-B).</li>
+    <li><b>Spot bei Rotate in Phase 5?</b> Vorschlag: ja, als kreisender Spot über denselben Breiten-Handle. Expand bleibt ohne Spot.</li>
+    <li><b>Was heißt „Groups“ als Order-Quelle?</b> Vorschlag: die Fixture-Gruppen aus der Sidebar (<code>FixtureGroup</code>). Alle Fixtures einer Gruppe teilen eine Nummer, die Gruppen folgen ihrer Reihenfolge in der Sidebar. Alternativ fällt Groups weg (PT-C plus Shift-Klick).</li>
+    <li><b>Random neu würfeln.</b> Vorschlag: Random würfelt einmal beim Auswählen und bleibt danach fest (gespeicherter Seed). Ein eigener „Shuffle“-Knopf entfällt. Neu würfeln heißt, Random erneut zu wählen.</li>
+    <li><b>Strobe-Rate bei einer Texture-Ebene im Time-Mode.</b> Vorschlag: Das Dropdown zeigt dann Hz (2, 4, 8, 12, 16), sonst Beat-Bruchteile.</li>
+    <li><b>„On the front“ bei mehreren Segmenten.</b> Vorschlag: Die Textur reitet auf der summierten Maske, also auf allen gerade aktiven Fronten. Es gibt keine Auswahl eines bestimmten Segments.</li>
+    <li><b>„+“-Chip im Texture-Tab nach Phase 5.</b> Vorschlag: Er fügt weiter Noise hinzu (eine direkte Aktion). Sparkle und Strobe kommen über die Toolbar.</li>
+  </ol>
+</section>
+
+</div>
+
+<script>
+// ── Helpers ─────────────────────────────────────────────────────────
+const I = (n, c = '') => `<svg class="i ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const $ = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+const FX = '#6f9fd8', FXH = '#9cc3f2', AMB = '#fac724', GREY = '#2c2c31', GREY2 = '#3a3a42', MFG = '#a1a1aa';
+
+// ── Panel parts ─────────────────────────────────────────────────────
+const head = () => `<div class="m-head"><span>Color</span><span class="m-pill">4 of 4 Fixtures</span>${I('reset')}</div>`;
+const seg = (tab, counts = {}) => `<div class="m-seg">${['steps', 'motion', 'texture'].map(t => {
+  const label = t[0].toUpperCase() + t.slice(1);
+  const c = counts[t] > 1 ? `<span class="cnt">${counts[t]}</span>` : '';
+  return `<span class="${t === tab ? 'on' : ''}">${label}${c}</span>`;
+}).join('')}</div>`;
+const panel = (tab, counts, body) => `<div class="m-panel">${head()}<div class="m-body">${seg(tab, counts)}${body}</div></div>`;
+const grp = (h, inner, right = '') => `<div class="m-grp"><div class="m-h">${h}${right ? `<span class="r">${right}</span>` : ''}</div>${inner}</div>`;
+const sel = (inner, cls = '') => `<div class="m-sel ${cls}">${inner}${I('chev', 's chev')}</div>`;
+const combo = (v, u = 'beats', caret = false) => `<div class="m-sel mono"><span>${v}</span>${caret ? '<span class="caret"></span>' : ''}${u ? `<span class="u">${u}</span>` : ''}<span class="div"></span>${I('chev', 's chev')}</div>`;
+const fader = (label, v) => `<div class="m-fader" style="--v:${v}%"><span>${label}</span><b>${v}%</b></div>`;
+const more = (open = false, label = 'More') => `<div class="m-more ${open ? 'open' : ''}">${I('chev', 's')}${label}</div>`;
+const skel = () => `<div style="display:grid;gap:8px;padding:4px 0"><div class="m-skel" style="width:100%"></div><div class="m-skel" style="width:78%"></div><div class="m-skel" style="width:88%"></div><div class="m-skel" style="width:60%"></div></div>`;
+
+// Timing row, variant 1A: 2×2 grid (length on top, offset + playback below)
+const timing2x2 = (len = '32', pb = 'Loop', pbi = 'loop') => grp('Timing', `
+  <div class="m-row"><div class="m-ib" title="Mode: beat">${I('beat')}</div>${combo(len)}</div>
+  <div class="m-row split">
+    <div class="m-half"><div class="m-ib bare">${I('offset', 's')}</div>${sel('+0', 'mono')}</div>
+    ${sel(`${I(pbi, 's')}<span>${pb}</span>`)}
+  </div>`);
+
+const chipsMotion = (active = 2) => `<div class="m-chips">
+  <span class="m-chip ${active === 1 ? 'on' : ''}">${I('travel', 's')}1</span>
+  <span class="m-chip ${active === 2 ? 'on' : ''}">${I('expand', 's')}2</span>
+  <span class="m-chip add">+</span><span class="end">${I('trash', 's')}</span></div>`;
+const chipsSteps = () => `<div class="m-chips">
+  <span class="m-chip on"><i class="sw" style="background:#4a7dff"></i>1</span>
+  <span class="m-chip"><i class="sw" style="background:#e8559c"></i>2</span>
+  <span class="m-chip add">+</span><span class="end">${I('trash', 's')}</span></div>`;
+const chipsTex = () => `<div class="m-chips"><span class="m-chip on">${I('noise', 's')}1</span><span class="m-chip add">+</span><span class="end">${I('trash', 's')}</span></div>`;
+
+// ── Envelope + curve SVGs ───────────────────────────────────────────
+function envelope({ a = .22, h = .14, r = .34, w = 254, hh = 84, handles = true } = {}) {
+  const top = 12, base = hh - 12;
+  const x1 = a * w, x2 = (a + h) * w, x3 = (a + h + r) * w, x4 = w - 1;
+  const p = `M1,${base} L${x1},${top} L${x2},${top} L${x3},${base} L${x4},${base}`;
+  const grid = [x1, x2, x3].map(x => `<line x1="${x}" y1="4" x2="${x}" y2="${hh - 4}" stroke="#222226" stroke-dasharray="2 3"/>`).join('');
+  const hs = handles ? [[x1, top], [x2, top], [x3, base], [x4 - 4, base]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="5" fill="#fafafa" stroke="${FX}" stroke-width="2"/>`).join('') : '';
+  return `<svg class="m-env" width="${w + 2}" height="${hh}" viewBox="0 0 ${w + 2} ${hh}">${grid}
+    <line x1="0" y1="${base}" x2="${w}" y2="${base}" stroke="#2a2a2e"/>
+    <path d="${p} L${x4},${base} Z" fill="${FX}" fill-opacity=".18"/>
+    <path d="${p}" fill="none" stroke="${FX}" stroke-width="2" stroke-linejoin="round"/>${hs}</svg>`;
+}
+const envLabels = (a = 22, h = 14, r = 34, g = 30) => `<div class="m-envl"><span>Attack<b>${a}%</b></span><span>Hold<b>${h}%</b></span><span>Release<b>${r}%</b></span><span>Gap<b>${g}%</b></span></div>`;
+function miniEnv(a, h, r, on) {
+  const w = 52, hh = 22, top = 3, base = 19;
+  const x1 = a * w, x2 = (a + h) * w, x3 = (a + h + r) * w;
+  return `<svg width="${w}" height="${hh}" viewBox="0 0 ${w} ${hh}" style="display:block;margin:0 auto 2px"><path d="M0,${base} L${x1},${top} L${x2},${top} L${x3},${base} L${w},${base}" fill="none" stroke="${on ? AMB : FX}" stroke-width="1.5"/></svg>`;
+}
+function curve({ pts = [[0, .9], [.18, 1], [1, .08]], w = 254, hh = 60, handles = true, labels = true } = {}) {
+  const top = 8, base = hh - (labels ? 18 : 8);
+  const P = pts.map(([x, y]) => [1 + x * (w - 2), base - y * (base - top)]);
+  const line = 'M' + P.map(p => p.join(',')).join(' L');
+  const hs = handles ? P.map(([x, y]) => `<circle cx="${Math.min(Math.max(x, 5), w - 4)}" cy="${y}" r="4.5" fill="#fafafa" stroke="${FX}" stroke-width="2"/>`).join('') : '';
+  const lb = labels ? `<text x="4" y="${hh - 5}" fill="${MFG}" font-size="10" font-family="ui-monospace,monospace">6.1</text><text x="${w - 4}" y="${hh - 5}" fill="${MFG}" font-size="10" text-anchor="end" font-family="ui-monospace,monospace">9.1</text><text x="${w / 2}" y="${hh - 5}" fill="#5a5a63" font-size="10" text-anchor="middle" font-family="ui-sans-serif,system-ui">3 bars</text>` : '';
+  return `<svg class="m-env" width="${w + 2}" height="${hh}" viewBox="0 0 ${w + 2} ${hh}"><line x1="0" y1="${base}" x2="${w}" y2="${base}" stroke="#2a2a2e"/>
+    <path d="${line} L${P[P.length - 1][0]},${base} L1,${base} Z" fill="${FX}" fill-opacity=".18"/><path d="${line}" fill="none" stroke="${FX}" stroke-width="2"/>${hs}${lb}</svg>`;
+}
+function badge(x, y, n, on) { return `<g><circle cx="${x}" cy="${y}" r="9" fill="${on ? '#2a2412' : '#202024'}" stroke="${on ? AMB : '#3a3a42'}"/><text x="${x}" y="${y + 3.5}" text-anchor="middle" font-size="10" font-family="ui-sans-serif,system-ui" fill="${on ? AMB : MFG}">${n}</text></g>`; }
+
+// ── Phase 5: shared bits ────────────────────────────────────────────
+const STOPS = [[0, '#3b6cff'], [0.55, '#c04ae0'], [1, '#ffae2e']];
+const GRAD_CSS = `linear-gradient(90deg, ${STOPS.map(([p, c]) => `${c} ${p * 100}%`).join(', ')})`;
+const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+const rgb = a => `rgb(${a.map(v => Math.round(v)).join(',')})`;
+const OFF = [26, 26, 31];
+function mix(a, b, t) { return a.map((v, i) => v + (b[i] - v) * t); }
+function gradAt(t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < STOPS.length; i++) {
+    if (t <= STOPS[i][0]) { const [p0, c0] = STOPS[i - 1], [p1, c1] = STOPS[i]; return mix(hex(c0), hex(c1), (t - p0) / (p1 - p0)); }
+  }
+  return hex(STOPS[STOPS.length - 1][1]);
+}
+// Deterministic pseudo random (sparkle pixels).
+function rnd(i) { const x = Math.sin(i * 12.9898) * 43758.5453; return x - Math.floor(x); }
+
+// LED matrix: 5 bars × 26 pixels in a 640×300 view; fn(x, y, i) → [r, g, b].
+function matrix(fn) {
+  let px = '';
+  for (let row = 0; row < 5; row++) {
+    const y = 70 + row * 42;
+    px += `<rect x="62" y="${y - 7}" width="516" height="14" rx="7" fill="#141417" stroke="#1f1f24"/>`;
+    for (let i = 0; i < 26; i++) { const x = 72 + i * 19.8; px += `<circle cx="${x}" cy="${y}" r="4.2" fill="${rgb(fn(x, y, row * 26 + i))}"/>`; }
+  }
+  return px;
+}
+const svgWrap = (inner, h = 300) => `<svg viewBox="0 0 640 ${h}" width="100%" style="display:block;background:#0a0a0a;border-radius:8px">${inner}</svg>`;
+const HR = (x, y, r = 7) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#fafafa" stroke="${FX}" stroke-width="2.5"/>`;
+const HS = (x, y) => `<rect x="${x - 6}" y="${y - 6}" width="12" height="12" rx="2" fill="#fafafa" stroke="${FX}" stroke-width="2.5"/>`;
+const TX = (x, y, s, a = 'middle', c = MFG) => `<text x="${x}" y="${y}" fill="${c}" font-size="11" text-anchor="${a}" font-family="ui-sans-serif,system-ui">${s}</text>`;
+const tip = (x0, y0, x1, y1, fill = '#fafafa') => {
+  const a = Math.atan2(y1 - y0, x1 - x0), L = 14, W = 7;
+  const bx = x1 - L * Math.cos(a), by = y1 - L * Math.sin(a);
+  return `<path d="M${x1},${y1} L${bx + W * Math.sin(a)},${by - W * Math.cos(a)} L${bx - W * Math.sin(a)},${by + W * Math.cos(a)} Z" fill="${fill}" stroke="${FX}" stroke-width="2" stroke-linejoin="round"/>`;
+};
+
+// ── Area 1: gradient canvases ───────────────────────────────────────
+const GA = [104, 236], GB = [536, 74];
+function gradT(x, y) { const dx = GB[0] - GA[0], dy = GB[1] - GA[1]; return ((x - GA[0]) * dx + (y - GA[1]) * dy) / (dx * dx + dy * dy); }
+const gradFixtures = () => matrix((x, y) => mix(OFF, gradAt(gradT(x, y)), .92));
+const onLine = t => [GA[0] + (GB[0] - GA[0]) * t, GA[1] + (GB[1] - GA[1]) * t];
+function gradCanvas(v) {
+  let g = gradFixtures();
+  if (v === 'A') {
+    g += `<line x1="${GA[0]}" y1="${GA[1]}" x2="${GB[0]}" y2="${GB[1]}" stroke="${FXH}" stroke-width="2"/>${HR(...GA)}${HR(...GB)}`;
+    g += TX(GA[0], GA[1] + 26, 'Start') + TX(GB[0], GB[1] - 16, 'End');
+  }
+  if (v === 'B') {
+    g += `<line x1="${GA[0]}" y1="${GA[1]}" x2="${GB[0]}" y2="${GB[1]}" stroke="#fafafa" stroke-opacity=".8" stroke-width="2"/>`;
+    STOPS.forEach(([p, c], i) => {
+      const [x, y] = onLine(p), end = i === 0 || i === STOPS.length - 1, sel = i === 1;
+      if (sel) g += `<circle cx="${x}" cy="${y}" r="${end ? 12 : 10}" fill="none" stroke="${AMB}" stroke-width="2"/>`;
+      g += `<circle cx="${x}" cy="${y}" r="${end ? 8 : 6}" fill="${c}" stroke="#fafafa" stroke-width="2.5"/>`;
+    });
+    g += TX(GA[0], GA[1] + 28, 'Start') + TX(GB[0], GB[1] - 18, 'End') + TX(onLine(.55)[0] + 16, onLine(.55)[1] + 26, 'Stop (selected)', 'start');
+  }
+  if (v === 'C') {
+    g += `<defs><linearGradient id="rib" gradientUnits="userSpaceOnUse" x1="${GA[0]}" y1="${GA[1]}" x2="${GB[0]}" y2="${GB[1]}">${STOPS.map(([p, c]) => `<stop offset="${p}" stop-color="${c}"/>`).join('')}</linearGradient></defs>`;
+    g += `<line x1="${GA[0]}" y1="${GA[1]}" x2="${GB[0]}" y2="${GB[1]}" stroke="url(#rib)" stroke-width="16" stroke-linecap="round" opacity=".9"/>${HR(...GA)}${HR(...GB)}`;
+  }
+  return svgWrap(g);
+}
+$('cv-oa', gradCanvas('A'));
+$('cv-ob', gradCanvas('B'));
+$('cv-oc', gradCanvas('C'));
+
+// ── Area 1: steps panels ────────────────────────────────────────────
+const stepsTiming = grp('Timing', `
+  <div class="m-row split"><span class="m-lbl">Step Length</span><span class="m-lbl">Fade Length</span></div>
+  <div class="m-row split">
+    <div class="m-half"><div class="m-ib">${I('beat')}</div>${combo('2', '')}</div>
+    <div class="m-half"><div class="m-ib">${I('beat')}</div>${combo('1/4', '')}</div>
+  </div>
+  <div class="m-row split"><div class="m-half"><div class="m-ib bare">${I('offset', 's')}</div>${sel('+0', 'mono')}</div>${sel(`${I('loop', 's')}<span>Loop</span>`)}</div>`);
+const chipsGrad = `<div class="m-chips"><span class="m-chip"><i class="sw" style="background:#3b6cff"></i>1</span><span class="m-chip on"><i class="sw" style="background:${GRAD_CSS}"></i>2</span><span class="m-chip add">+</span><span class="end">${I('trash', 's')}</span></div>`;
+const gstrip = (selIdx = 1) => `<div class="g-strip"><div class="g-bar" style="background:${GRAD_CSS}"></div>${STOPS.map(([p, c], i) => `<span class="g-stop ${i === selIdx ? 'on' : ''}" style="left:calc(6px + ${p} * (100% - 12px));background:${c}"></span>`).join('')}</div>`;
+const wheel = cap => `<div class="wheel-row"><div class="wheel"></div><span>${cap}</span></div>`;
+const gradHead = right => `<div class="m-grp"><div class="m-h">Gradient${right}</div>`;
+$('p-sa', panel('steps', { steps: 2 }, stepsTiming + grp('Steps', chipsGrad)
+  + grp('Color', `<div class="m-seg"><span>Solid</span><span class="on">Gradient</span></div>${gstrip()}${wheel('Edits the selected stop')}`)));
+$('p-sb', panel('steps', { steps: 2 }, stepsTiming + grp('Steps', chipsGrad)
+  + `${gradHead('<span class="act">Make solid</span>')}${gstrip()}${wheel('Edits the selected stop.<br>Click the bar to add a stop,<br>Backspace removes it.')}</div>`));
+$('p-sc', panel('steps', { steps: 2 }, stepsTiming + grp('Steps', chipsGrad)
+  + grp('Gradient', `<div class="m-chips">${STOPS.map(([, c], i) => `<span class="m-swc ${i === 1 ? 'on' : ''}"><i style="background:${c}"></i></span>`).join('')}<span class="m-chip add">+</span></div>${wheel('Edits the selected stop')}`)));
+
+// ── Toolbars ────────────────────────────────────────────────────────
+const TOOLS = {
+  steps: [['select', 'Select'], ['gradient', 'Gradient']],
+  motion: [['select', 'Select'], ['travel', 'Arrow'], ['expand', 'Point'], ['rotate', 'Rotate'], ['pattern', 'Pattern']],
+  texture: [['select', 'Select'], ['noise', 'Noise'], ['sparkle', 'Sparkle'], ['strobe', 'Strobe']],
+};
+function tbar(tools, { active = 0, cls = 'fixed', ghost = [] } = {}) {
+  const btns = tools.map(([ic, lb], i) => {
+    const b = `<b class="ic ${i === active ? 'on' : ''} ${ghost.includes(ic) ? 'ghost' : ''}" title="${lb}">${I(ic)}</b>`;
+    return i === 0 ? b + '<span class="sep"></span>' : b;
+  }).join('');
+  return `<div class="m-tb ${cls}">${btns}</div>`;
+}
+const tbRow = (label, html) => `<span>${label}</span>${html}`;
+const tbGrid = rows => `<div class="tbrows">${rows.join('')}</div>`;
+$('tb-fa', tbGrid([tbRow('Steps', tbar(TOOLS.steps))]));
+$('tb-fb', tbGrid([tbRow('Steps', tbar([['select', 'Select'], ['brush', 'Fill'], ['gradient', 'Gradient']], { active: 1, ghost: ['brush'] }))]));
+$('tb-fc', tbGrid([tbRow('Steps', tbar([['select', 'Select'], ['fill', 'Fill'], ['gradient', 'Gradient']], { ghost: ['fill'] }))]));
+$('tb-frb', tbGrid([tbRow('Motion', tbar([...TOOLS.motion, ['spot', 'Spot']], { active: 5, cls: 'fixed six', ghost: ['spot'] }))]));
+$('tb-ac', tbGrid([tbRow('Texture', tbar([...TOOLS.texture, ['area', 'Area']], { active: 4, cls: 'fixed six', ghost: ['area'] }))]));
+$('tb-a', tbGrid(['steps', 'motion', 'texture'].map(t => tbRow(t[0].toUpperCase() + t.slice(1), tbar(TOOLS[t], { active: t === 'motion' ? 4 : 0 })))));
+$('tb-b', tbGrid(['steps', 'motion', 'texture'].map(t => tbRow(t[0].toUpperCase() + t.slice(1), tbar(TOOLS[t], { cls: 'fixed left' })))));
+$('tb-c', tbGrid([
+  tbRow('Steps', tbar([['select', 'Select'], ['fill', 'Fill'], ['gradient', 'Gradient']], { cls: 'fixed six', ghost: ['fill'] })),
+  tbRow('Motion', tbar([...TOOLS.motion, ['spot', 'Spot']], { cls: 'fixed six', ghost: ['spot'] })),
+  tbRow('Texture', tbar(TOOLS.texture, { cls: 'fixed six' })),
+]));
+
+// ── Area 2: pattern panels ──────────────────────────────────────────
+const chipsPat = `<div class="m-chips"><span class="m-chip">${I('travel', 's')}1</span><span class="m-chip on">${I('pattern', 's')}2</span><span class="m-chip add">+</span><span class="end">${I('trash', 's')}</span></div>`;
+const patSeg = grp('Segment', sel(`${I('pattern', 's')}<span>Pattern</span>`) + fader('Strength', 100));
+const patEnv = grp('Envelope', `<div class="m-row">${sel('<span>Pulse</span>')}<div class="m-num" title="Repeat">1<span class="u">×</span></div></div>` + envelope({ a: .08, h: .3, r: .12 }) + envLabels(8, 30, 12, 50));
+const reassignBtn = (on = false) => `<span class="m-btn full ${on ? 'on' : ''}">${I('reassign', 's')}${on ? 'Done' : 'Reassign'}</span>`;
+const everySel = sel('<span>Every 2nd</span>');
+const moreRow = (label, inner) => `<div class="m-row"><span class="m-rowl">${label}</span>${inner}</div>`;
+$('p-pta', panel('motion', { motion: 2 }, timing2x2() + grp('Segments', chipsPat) + patSeg
+  + grp('Order', `<div class="m-row split">${reassignBtn()}${everySel}</div>`) + patEnv
+  + `<div class="m-grp">${more(true)}${moreRow('Easing', sel('<span>Linear</span>'))}${moreRow('Order', sel('<span>Drawn</span>'))}</div>`));
+$('p-ptb', panel('motion', { motion: 2 }, timing2x2() + grp('Segments', chipsPat) + patSeg
+  + grp('Order', `<div class="m-row split">${sel('<span>Drawn line</span>')}${everySel}</div><div class="m-row">${reassignBtn()}</div>`) + patEnv + more(false)));
+$('p-ptc', panel('motion', { motion: 2 }, timing2x2() + grp('Segments', chipsPat) + patSeg
+  + grp('Order', `<div class="m-row split">${reassignBtn()}${everySel}</div>`) + patEnv + more(false)));
+
+// ── Area 2: pattern canvases ────────────────────────────────────────
+// 12 par cans in two rows; a line left→right gives 6 column ranks; Every 2nd folds to 1-2-1-2.
+const PARS = [];
+for (let r = 0; r < 2; r++) for (let c = 0; c < 6; c++) PARS.push({ x: 120 + c * 80, y: 110 + r * 82, c });
+function patCanvas({ numbers = true, session = false } = {}) {
+  let g = '';
+  PARS.forEach(p => {
+    const lit = !session && p.c % 2 === 0;
+    g += `<circle cx="${p.x}" cy="${p.y}" r="17" fill="#141417" stroke="#26262c" stroke-width="2"/>`;
+    g += `<circle cx="${p.x}" cy="${p.y}" r="11" fill="${lit ? '#4a7dff' : '#22222a'}"/>`;
+    if (lit) g += `<circle cx="${p.x}" cy="${p.y}" r="15" fill="none" stroke="#4a7dff" stroke-opacity=".35" stroke-width="4"/>`;
+  });
+  const ly = 250, lx0 = 92, lx1 = 548;
+  if (!session) {
+    g += `<line x1="${lx0}" y1="${ly}" x2="${lx1 - 10}" y2="${ly}" stroke="${FXH}" stroke-width="2" stroke-dasharray="7 5"/>${tip(lx0, ly, lx1, ly)}${HR(lx0, ly)}`;
+    g += TX(lx0, ly + 26, 'Start') + TX(lx1, ly + 26, 'End');
+  }
+  if (numbers && !session) PARS.forEach(p => { g += badge(p.x + 16, p.y - 16, (p.c % 2) + 1, false); });
+  if (session) {
+    g += `<foreignObject x="70" y="10" width="500" height="34"><div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;justify-content:center"><span class="hint">Click fixtures in order · Shift-click = same step · or draw a line</span></div></foreignObject>`;
+    [[0, 1], [6, 1], [1, 2]].forEach(([i, n]) => { const p = PARS[i]; g += badge(p.x + 16, p.y - 16, n, true); });
+    const p = PARS[7];
+    g += `<path d="M${p.x + 4},${p.y + 4} l0,16 l4,-4 l4,8 l3,-1.5 l-4,-8 l6,0 Z" fill="#fafafa" stroke="#0a0a0a" stroke-width="1"/>`;
+    g += TX(p.x + 30, p.y + 34, 'Shift-click → 2', 'start', AMB);
+  }
+  return svgWrap(g, 290);
+}
+$('cv-na', patCanvas());
+$('cv-nb', patCanvas({ numbers: false }));
+$('cv-rs', patCanvas({ session: true }));
+
+// ── Area 3: front ───────────────────────────────────────────────────
+$('p-fra', panel('motion', { motion: 2 }, timing2x2() + grp('Segments', chipsMotion(1))
+  + grp('Segment', sel(`${I('travel', 's')}<span>Travel</span>`) + fader('Strength', 100))
+  + grp('Envelope', `<div class="m-row">${sel('<span>Soft Wave</span>')}<div class="m-num">2<span class="u">×</span></div></div>` + envelope({ hh: 64 }))
+  + `<div class="m-grp">${more(true)}${moreRow('Easing', sel('<span>Linear</span>'))}${moreRow('Front', sel(`${I('spot', 's')}<span>Spot</span>`))}${fader('Width', 30)}</div>`));
+function frontCanvas(spot) {
+  const ay = 154, ax0 = 84, ax1 = 556, fx = 330, w = 30;
+  const g0 = matrix((x, y) => {
+    const along = Math.exp(-Math.pow((x - fx) / 46, 2));
+    const across = spot ? Math.exp(-Math.pow((y - ay) / w, 2)) : 1;
+    return mix(OFF, [74, 125, 255], along * across);
+  });
+  let g = g0;
+  if (spot) g += `<line x1="${ax0}" y1="${ay - w}" x2="${ax1}" y2="${ay - w}" stroke="${FXH}" stroke-opacity=".6" stroke-dasharray="5 5"/><line x1="${ax0}" y1="${ay + w}" x2="${ax1}" y2="${ay + w}" stroke="${FXH}" stroke-opacity=".6" stroke-dasharray="5 5"/>`;
+  g += `<line x1="${ax0}" y1="${ay}" x2="${ax1 - 12}" y2="${ay}" stroke="${FXH}" stroke-width="2"/>${tip(ax0, ay, ax1, ay)}${HR(ax0, ay)}`;
+  const hy = spot ? ay - w : 26, hx = (ax0 + ax1) / 2;
+  g += `<line x1="${hx}" y1="${ay}" x2="${hx}" y2="${hy}" stroke="${FXH}" stroke-opacity=".5" stroke-dasharray="2 3"/>${HS(hx, hy)}`;
+  g += TX(hx + 14, hy + 4, spot ? 'Width' : 'Width · outside the rig = band', 'start');
+  return svgWrap(g, 300);
+}
+$('cv-frc', `<div>${frontCanvas(false)}<div class="cap">Handle außerhalb des Rigs: Band (Vorgabe)</div></div><div>${frontCanvas(true)}<div class="cap">Handle hineingezogen: Spot mit dieser Breite</div></div>`);
+
+// ── Area 4: texture panels ──────────────────────────────────────────
+const texTiming = grp('Timing', `<div class="m-row"><div class="m-ib">${I('beat')}</div>${combo('32')}</div>
+  <div class="m-row split"><div class="m-half"><div class="m-ib bare">${I('offset', 's')}</div>${sel('+0', 'mono')}</div>${sel(`${I('loop', 's')}<span>Loop</span>`)}</div>`);
+const chipsTex3 = on => `<div class="m-chips"><span class="m-chip ${on === 1 ? 'on' : ''}">${I('noise', 's')}1</span><span class="m-chip ${on === 2 ? 'on' : ''}">${I('sparkle', 's')}2</span><span class="m-chip ${on === 3 ? 'on' : ''}">${I('strobe', 's')}3</span><span class="m-chip add">+</span><span class="end">${I('trash', 's')}</span></div>`;
+const texShell3 = on => texTiming + grp('Textures', chipsTex3(on));
+const rise = curve({ pts: [[0, .15], [.7, .55], [1, 1]] });
+$('p-xa1', panel('texture', { texture: 3 }, texShell3(2) + grp('Sparkle', fader('Density', 30) + fader('Decay', 45)) + grp('Strength', curve()) + more(false)));
+$('p-xa2', panel('texture', { texture: 3 }, texShell3(3)
+  + grp('Strobe', moreRow('Rate', sel(`${I('beat', 's')}<span style="font-family:var(--f-app-mono)">1/8</span><span class="u">beat</span>`)) + fader('Flash', 20))
+  + grp('Strength', rise) + more(false)));
+$('p-xb', panel('texture', { texture: 3 }, texShell3(2) + grp('Sparkle', sel(`${I('sparkle', 's')}<span>Glitter</span>`)) + grp('Strength', curve())
+  + grp('Shape', fader('Density', 30) + fader('Decay', 45)) + more(false)));
+$('p-xc', panel('texture', { texture: 3 }, texShell3(2) + grp('Texture', sel(`${I('sparkle', 's')}<span>Sparkle</span>`) + fader('Density', 30) + fader('Decay', 45)) + grp('Strength', curve()) + more(false)));
+
+const noisePreset = sel(`${I('noise', 's')}<span>Twinkle</span>`);
+$('p-aa', panel('texture', { texture: 3 }, texShell3(1) + grp('Noise', noisePreset) + grp('Strength', curve())
+  + grp('Shape', fader('Frequency', 8) + fader('Variation', 100) + fader('Hardness', 80))
+  + `<div class="m-grp">${more(true)}${fader('Coherence', 0)}${fader('Sync', 0)}${moreRow('Anchor', sel(`${I('area', 's')}<span>In an area</span>`))}</div>`));
+$('p-ab', panel('texture', { texture: 3 }, texShell3(1) + grp('Noise', noisePreset)
+  + grp('Anchor', sel(`${I('area', 's')}<span>In an area</span>`)) + grp('Strength', curve())
+  + grp('Shape', fader('Frequency', 8) + fader('Variation', 100) + fader('Hardness', 80)) + more(false)));
+
+// ── Area 4: region canvases ─────────────────────────────────────────
+function regionCanvas(shape) {
+  const R = { x0: 318, y0: 52, x1: 566, y1: 214 }, C = { x: 448, y: 142, r: 104 };
+  const inside = (x, y) => shape === 'rect' ? (x > R.x0 && x < R.x1 && y > R.y0 && y < R.y1) : Math.hypot(x - C.x, y - C.y) < C.r;
+  let g = matrix((x, y, i) => {
+    const base = mix(OFF, [74, 125, 255], .55);
+    if (!inside(x, y)) return base;
+    const s = rnd(i + 7);
+    return s > .86 ? mix([210, 225, 255], [255, 255, 255], s) : mix(OFF, [74, 125, 255], .25 + s * .2);
+  });
+  if (shape === 'rect') {
+    g += `<rect x="${R.x0}" y="${R.y0}" width="${R.x1 - R.x0}" height="${R.y1 - R.y0}" rx="6" fill="${FX}" fill-opacity=".06" stroke="${FXH}" stroke-width="2" stroke-dasharray="6 5"/>`;
+    g += HR((R.x0 + R.x1) / 2, (R.y0 + R.y1) / 2) + HS(R.x1, R.y1) + TX(R.x0 + 8, R.y0 - 10, 'Area', 'start') + TX(R.x1 - 4, R.y1 + 24, 'Size', 'end');
+  } else {
+    g += `<circle cx="${C.x}" cy="${C.y}" r="${C.r}" fill="${FX}" fill-opacity=".06" stroke="${FXH}" stroke-width="2" stroke-dasharray="6 5"/>`;
+    g += HR(C.x, C.y) + HS(C.x + C.r, C.y) + TX(C.x + C.r - 6, C.y - 14, 'Radius', 'end');
+  }
+  return svgWrap(g, 270);
+}
+$('cv-ara', regionCanvas('rect'));
+$('cv-arb', regionCanvas('circle'));
+</script>

@@ -5,11 +5,13 @@
  * loop pushes chunks to `onData`, an unexpected end reports `onDrop`.
  * Chromium only; `createWebSerial()` returns `null` elsewhere.
  */
-import type { SerialApi, SerialConnection, SerialEvents, SerialOpenOptions, SerialPortHandle } from '@pixelmapper/extension-api';
+import type {
+  SerialApi, SerialConnection, SerialEvents, SerialOpenOptions, SerialPortHandle, SerialPortInfo,
+} from '@pixelmapper/extension-api';
 
 /** Opens a granted Web Serial port and runs its read loop. */
 async function openPort(port: SerialPort, options: SerialOpenOptions, events: SerialEvents): Promise<SerialConnection> {
-  await port.open({ baudRate: options.baudRate });
+  await port.open({ baudRate: options.baudRate, stopBits: options.stopBits ?? 1 });
   const writer = port.writable!.getWriter();
   const reader = port.readable!.getReader();
   let closing = false;
@@ -38,6 +40,8 @@ async function openPort(port: SerialPort, options: SerialOpenOptions, events: Se
 
   return {
     write: data => writer.write(data),
+    // Web Serial applies signals right away; callers await them between writes.
+    setSignals: signals => port.setSignals(signals),
     async close() {
       if (closing) return;
       closing = true;
@@ -49,14 +53,37 @@ async function openPort(port: SerialPort, options: SerialOpenOptions, events: Se
   };
 }
 
+/** Ids of the granted ports seen so far (Web Serial ports have no id of their own). */
+const portIds = new WeakMap<SerialPort, string>();
+let nextPortId = 1;
+
+/** Describes a granted port: USB ids only, the browser exposes no name or serial number. */
+function portInfo(port: SerialPort): SerialPortInfo {
+  let id = portIds.get(port);
+  if (!id) {
+    id = `web-serial:${nextPortId++}`;
+    portIds.set(port, id);
+  }
+  const usb = port.getInfo?.() ?? {};
+  return { id, name: null, usbVendorId: usb.usbVendorId ?? null, usbProductId: usb.usbProductId ?? null, serialNumber: null };
+}
+
+/** Wraps a granted port as a handle of the contract. */
+function toHandle(port: SerialPort): SerialPortHandle {
+  return { info: portInfo(port), open: (options, events) => openPort(port, options, events) };
+}
+
 /** Returns the Web Serial `SerialApi`, or `null` when the browser has no Web Serial. */
 export function createWebSerial(): SerialApi | null {
   const serial = typeof navigator !== 'undefined' ? (navigator as Navigator & { serial?: Serial }).serial : undefined;
   if (!serial) return null;
   return {
     async requestPort(): Promise<SerialPortHandle> {
-      const port = await serial.requestPort();
-      return { open: (options, events) => openPort(port, options, events) };
+      return toHandle(await serial.requestPort());
+    },
+    // Ports granted earlier (also in former sessions) open without a user gesture.
+    async listPorts(): Promise<SerialPortHandle[]> {
+      return (await serial.getPorts()).map(toHandle);
     },
   };
 }

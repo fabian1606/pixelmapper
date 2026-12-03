@@ -25,7 +25,7 @@ export interface AddDeviceOutcome {
 }
 
 /** A device ready to add. */
-interface Prepared {
+export interface Prepared {
   device: DeviceEntry;
   description: RdmDeviceDescription;
   universe: number;
@@ -44,6 +44,15 @@ async function freshDescription(runtime: DeviceRuntime, device: DeviceEntry): Pr
 /** Matches one device, or the reason it cannot be added. */
 async function prepare(runtime: DeviceRuntime, uid: RdmUid, linked: ReadonlySet<RdmUid>): Promise<Prepared | string> {
   if (linked.has(uid)) return 'Already in the project';
+  return matchDevice(runtime, uid);
+}
+
+/**
+ * Matches one device to a definition (lookup, else a generated one), or the
+ * reason it cannot become a fixture. Does not check for an existing link,
+ * so a caller can match a device that is already linked.
+ */
+export async function matchDevice(runtime: DeviceRuntime, uid: RdmUid): Promise<Prepared | string> {
   const device = runtime.store.get(uid);
   if (!device?.present) return 'The device is offline';
   const universe = portUniverse(device.nodeId, device.port);
@@ -61,7 +70,7 @@ async function prepare(runtime: DeviceRuntime, uid: RdmUid, linked: ReadonlySet<
 }
 
 /** Fixture name of a device: its label, else its model, else the definition name. */
-function deviceName(p: Prepared): string {
+export function deviceName(p: Prepared): string {
   return p.description.deviceLabel?.trim() || p.description.deviceModelDescription?.trim() || p.match.name;
 }
 

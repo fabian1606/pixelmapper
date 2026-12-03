@@ -35,6 +35,8 @@ export class FakeArtNetBackend implements ArtNetBackend {
   readonly requests: { type: PublicCommandType; args: unknown }[] = [];
   /** Every DMX universe queued while connected. */
   readonly dmx: { target: DmxTarget; data: Uint8Array }[] = [];
+  /** Targets passed to `releaseDmx` (hand-over to an output sink). */
+  readonly released: DmxTarget[] = [];
   /** Active poll targets with their reference counts. */
   readonly pollTargets = new Map<string, number>();
   /** Calls of `reconnectNow`. */
@@ -103,6 +105,10 @@ export class FakeArtNetBackend implements ArtNetBackend {
 
   sendDmx(target: DmxTarget, data: Uint8Array): void {
     if (this.state.value.kind === 'connected') this.dmx.push({ target, data: data.slice() });
+  }
+
+  releaseDmx(targets: readonly DmxTarget[]): void {
+    this.released.push(...targets.map(t => ({ ...t })));
   }
 
   /** Keeps the snapshot consistent with the events, like the bridge (contract §1 Ordering). */

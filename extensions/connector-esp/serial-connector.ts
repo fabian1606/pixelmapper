@@ -5,7 +5,7 @@
  * (desktop, offline) or the latest GitHub release (see `firmware-source.ts`).
  */
 import { computed, ref, shallowRef } from 'vue';
-import { getPlatform } from '@pixelmapper/extension-api';
+import { getPlatform, type SerialEspDmxSinkSpec } from '@pixelmapper/extension-api';
 import { SerialPortConnector } from './serial-base';
 import { dmxFrame, otaBegin, otaChunk, otaEnd, universeMap, versionRequest } from './protocol';
 import {
@@ -68,6 +68,16 @@ export class EspSerialConnector extends SerialPortConnector {
     this.send(dmxFrame(universe, dmxBuffer));
   }
 
+  /**
+   * Output sink (ADR 0005 D2): universe map + one DMX frame per mapped
+   * output over the open port, like `sendFrame`. Null while not connected
+   * or flashing (OTA owns the port then).
+   */
+  override outputSink(): SerialEspDmxSinkSpec | null {
+    if (this.status.value !== 'connected' || this.isFlashing.value || !this.portToken) return null;
+    return { kind: 'serial-esp', encoding: 'esp-dmx', portToken: this.portToken, universes: this.getActiveUniverses() };
+  }
+
   override getConfig(): Record<string, unknown> {
     return { ...super.getConfig(), baudRate: this.baudRate };
   }
@@ -92,6 +102,7 @@ export class EspSerialConnector extends SerialPortConnector {
     const firmware = this.latestFirmware.value;
     if (!firmware) { this.pushLog('[flash] no firmware available'); return; }
     this.isFlashing.value = true;
+    this.bumpSinkRevision();
     this.flashProgress.value = 0;
     try {
       const bytes = await this.loadFirmware(firmware);
@@ -121,6 +132,7 @@ export class EspSerialConnector extends SerialPortConnector {
     }
     finally {
       this.isFlashing.value = false;
+      this.bumpSinkRevision();
     }
   }
 

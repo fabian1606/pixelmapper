@@ -4,7 +4,7 @@
   "version": "../package.json",
   "identifier": "app.pixelmapper.desktop",
   "build": {
-    "beforeDevCommand": "bun run dev:nuxt",
+    "beforeDevCommand": "bun run dev:tauri-frontend",
     "devUrl": "http://localhost:3000",
     "beforeBuildCommand": "bun run scripts/tauri/firmware-bundle.ts && bun run generate",
     "frontendDist": "../.output/public"
@@ -19,6 +19,7 @@
         "minWidth": 960,
         "minHeight": 600,
         "dragDropEnabled": false,
+        "backgroundThrottling": "disabled",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "trafficLightPosition": {

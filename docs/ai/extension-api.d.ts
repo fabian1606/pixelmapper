@@ -301,6 +301,7 @@ declare module '@pixelmapper/extension-api' {
    */
 
 
+
   export abstract class ConnectorBase implements Connector {
       readonly id: string;
       abstract readonly meta: {
@@ -322,6 +323,10 @@ declare module '@pixelmapper/extension-api' {
       outputCount: number;
       /** `outputMapping[i]` = universe of output `i` (0 = unassigned). */
       outputMapping: ShallowRef<number[]>;
+      /** Bumped when `outputSink()` may return something else (API 1.8, ADR 0005 D2). */
+      sinkRevision: Ref<number>;
+      /** True while the engine host runs this instance's output sink (API 1.11, see `onSinkRunning`). */
+      sinkRunning: Ref<boolean>;
       constructor(id: string);
       /** Appends a log line (bounded). */
       protected pushLog(text: string): void;
@@ -336,12 +341,25 @@ declare module '@pixelmapper/extension-api' {
       abstract connect(): Promise<void>;
       abstract disconnect(): Promise<void>;
       /**
-       * One universe per active output per frame (outputCount > 0). MUST be
-       * non-blocking (fire-and-forget writes).
+       * Legacy path: one universe per active output per preview (outputCount
+       * > 0), only while no sink runs. MUST be non-blocking (fire-and-forget).
        */
       sendFrame(_dmxBuffer: Uint8Array, _universe?: number): void;
-      /** Every frame while connected, for connectors without DMX outputs. */
+      /** Legacy path: once per preview while connected, for connectors without DMX outputs. */
       onEngineState?(state: ConnectorEngineState): void;
+      /**
+       * Real-time output of this instance (see `Connector.outputSink`); the
+       * default `null` keeps the legacy `sendFrame` / `onEngineState` path.
+       */
+      outputSink(): OutputSinkSpec | null;
+      /**
+       * The host started / stopped running this instance's sink (see
+       * `Connector.onSinkRunning`). Subclasses that keep legacy output state
+       * override it and call `super.onSinkRunning(running)`.
+       */
+      onSinkRunning(running: boolean): void;
+      /** Tells the host to re-read `outputSink()` (call after every change of its inputs). */
+      protected bumpSinkRevision(): void;
       /** True when the host may connect this instance on startup without a user gesture. */
       canAutoConnect(): boolean;
       /** True when the user never connects/disconnects this instance (see `Connector.alwaysConnected`). */
@@ -365,6 +383,7 @@ declare module '@pixelmapper/extension-api' {
    * (API 1.4).
    */
 
+
   /** Connection state of a connector. */
   export type ConnectorStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
   /** One log line. */
@@ -373,7 +392,7 @@ declare module '@pixelmapper/extension-api' {
       ts: number;
       text: string;
   }
-  /** Rendered-output state passed to connectors every frame. */
+  /** Rendered-output state passed to legacy connectors once per preview. */
   export interface ConnectorEngineState {
       /** Current tempo. */
       bpm: number;
@@ -411,10 +430,37 @@ declare module '@pixelmapper/extension-api' {
       outputMapping: Ref<number[]>;
       connect(): Promise<void>;
       disconnect(): Promise<void>;
-      /** Called once per frame per active output; MUST be non-blocking. */
+      /**
+       * Called once per preview per active output; MUST be non-blocking. Legacy
+       * path for connectors without a running output sink (ADR 0005 D2): not
+       * real-time, it runs on the UI thread at preview rate.
+       */
       sendFrame(dmxBuffer: Uint8Array, universe?: number): void;
-      /** Called every frame while connected (connectors without DMX outputs). */
+      /** Called once per preview while connected (legacy path, connectors without DMX outputs). */
       onEngineState?(state: ConnectorEngineState): void;
+      /**
+       * Real-time output of this instance (ADR 0005 D2, API 1.8), or `null` =
+       * legacy path (`sendFrame` / `onEngineState`). The host re-reads it when
+       * `sinkRevision` changes and hands it to the engine host, which sends
+       * every frame without the UI thread. Return `null` while there is nothing
+       * to send to (not connected, flashing). Optional; absent = `null`.
+       */
+      outputSink?(): OutputSinkSpec | null;
+      /**
+       * Bumped whenever the result of `outputSink()` may have changed
+       * (connection opened/closed, mapping, targets). Optional (API 1.8).
+       */
+      sinkRevision?: Ref<number>;
+      /**
+       * Called when the engine host starts (`true`) or stops (`false`) running
+       * this instance's output sink (API 1.11). While it runs, the host sends
+       * no `sendFrame` / `onEngineState`. On `true` a connector MUST release
+       * output state of its own legacy path that keeps sending on its own
+       * (e.g. Art-Net bridge routes, which the bridge refreshes every second),
+       * so the device never sees two sources; on `false` it resumes the legacy
+       * path. Optional.
+       */
+      onSinkRunning?(running: boolean): void;
       /** True when the host may connect on startup without a user gesture. */
       canAutoConnect(): boolean;
       /**
@@ -555,6 +601,15 @@ declare module '@pixelmapper/extension-api' {
       svgId?: string;
       /** Default live mapping suggested when a twin is added (core `LiveMapping` shape). */
       defaultMapping?: Record<string, unknown>;
+      /**
+       * What the control sends in hardware, as a live input binding (e.g.
+       * `{ source: 'midi', address: { type: 'note', channel: 1, number: 3 } }`).
+       * Shown read-only in the twin's sidebar.
+       */
+      input?: {
+          source: string;
+          address: unknown;
+      };
   }
   /** A hardware controller contributed by an extension. */
   export interface ControllerDefinition {
@@ -564,7 +619,10 @@ declare module '@pixelmapper/extension-api' {
       description: string;
       vendor?: string;
       model?: string;
-      /** Auto-detection by MIDI port (optional). */
+      /**
+       * Auto-detection by MIDI port (optional). Matching ports belong to this
+       * controller: free MIDI learn / triggers on canvas buttons ignore them.
+       */
       matches?(port: MidiPortInfo): boolean;
       /** Create a driver instance. */
       createDriver(id: string): ControllerDriver;
@@ -809,6 +867,111 @@ declare module '@pixelmapper/extension-api' {
       withinOffset?: 'none' | 'order';
   }
 
+  // ── packages/extension-api/src/host-views.ts ────────────────────
+  /**
+   * Host views (API 1.12): the app's own editor components, embeddable in an
+   * extension's dialog or panel — the same component the editor uses, in an
+   * embedded mode. Render with `<component :is="view" … />`; props and emits
+   * follow the contracts below.
+   *
+   * @example
+   * const SceneCanvas = useHostView('sceneCanvas');
+   * // <component :is="SceneCanvas" :selected-ids="new Set([id])" :pickable="canTake" @pick="place" />
+   */
+
+
+  /** Names of the host views. */
+  export type HostViewName = 'sceneCanvas' | 'addressGrid';
+  /**
+   * Tools an embedded `sceneCanvas` may offer — the editor canvas offers only
+   * what is switched on (default: none, look only with zoom/pan).
+   */
+  export interface SceneCanvasFeatures {
+      /** Click selection: `multi` (modifier-click, marquee, Shift line), `single`, `none`. */
+      selection: 'multi' | 'single' | 'none';
+      /** Drag selected fixtures to move them. */
+      move: boolean;
+      /** Rotate through the rotation zone. */
+      rotate: boolean;
+      /** Swap handles (switch positions) on a multi-selection. */
+      swap: boolean;
+      /** Kind fixture handles. */
+      kindHandles: boolean;
+      /** Fixture names: `zoom` — only when zoomed in (default, like the editor); `always` — at every zoom level. */
+      labels: 'zoom' | 'always';
+  }
+  /**
+   * Props of `sceneCanvas`: the editor's fixture canvas (same component,
+   * renderer, fixtures and live output), fitted to its box, zoom/pan with the
+   * trackpad. Editing tools only as given in `features`; their changes go
+   * through the history like in the editor.
+   */
+  export interface SceneCanvasProps {
+      /** Tools the canvas offers (default: look only). */
+      features?: Partial<SceneCanvasFeatures>;
+      /** Selection shown (and changed by the `selection` tool: `update:selectedIds`). */
+      selectedIds?: ReadonlySet<FixtureId>;
+      /** Fixtures a click picks (emits `pick`); a drag still moves when `move` is on. */
+      pickable?: (id: FixtureId) => boolean;
+      /** Fixtures drawn greyed out (e.g. the ones that cannot be picked). */
+      dimmed?: (id: FixtureId) => boolean;
+      /**
+       * Pick mark per fixture — always the same ring, only the colour differs:
+       * `current` — selection yellow ("this one"), `available` — white ("can
+       * be picked"), `taken` — white plus a check badge ("already taken, can
+       * still be picked"); null = no mark.
+       */
+      marks?: (id: FixtureId) => 'available' | 'taken' | 'current' | null;
+      /**
+       * Fixtures that blink white on the canvas (2 Hz like the editor's
+       * Highlight), by id — like RDM Identify independent of DMX addresses, so
+       * fixtures sharing channels do not blink along. Nothing is output.
+       */
+      highlight?: readonly FixtureId[];
+  }
+  /** Emits of `sceneCanvas`. */
+  export interface SceneCanvasEmits {
+      /** The nearest pickable fixture under a click. */
+      'pick': [id: FixtureId];
+      /** The selection tool changed the selection. */
+      'update:selectedIds': [ids: Set<FixtureId>];
+      /**
+       * Right-click: the nearest fixture under the pointer (null on empty
+       * canvas), the normalized canvas position (top view) and the client
+       * coordinates to open a menu at.
+       */
+      'context': [target: SceneCanvasContext];
+  }
+  /** Target of a right-click on `sceneCanvas`. */
+  export interface SceneCanvasContext {
+      id: FixtureId | null;
+      /** Normalized world position (0–1, like `FixtureView.position`). */
+      position: {
+          x: number;
+          y: number;
+      };
+      clientX: number;
+      clientY: number;
+  }
+  /**
+   * Props of `addressGrid`: the raw-mode address grid (512 cells per
+   * universe, overlaps red). Dragging a fixture changes its address through
+   * the history as a normal user change (guards and patch observers see it).
+   */
+  export interface AddressGridProps {
+      /** Only these universes; default every universe with fixtures. */
+      universes?: readonly number[];
+      /** Selection shown; clicks then emit `select` instead of changing the editor's selection. */
+      selectedIds?: ReadonlySet<FixtureId>;
+  }
+  /** Emits of `addressGrid`. */
+  export interface AddressGridEmits {
+      /** A fixture was clicked (only with `selectedIds`). */
+      select: [id: FixtureId];
+  }
+  /** The host's component for `name`, or null when the host has none (e.g. a headless host). */
+  export function useHostView(name: HostViewName): Component | null;
+
   // ── packages/extension-api/src/host.ts ──────────────────────────
   /**
    * Bridge to the host implementation.
@@ -819,6 +982,8 @@ declare module '@pixelmapper/extension-api' {
    * their implementation from there. Distribution bundles rewrite `vue`,
    * `pinia` and this package to the same globals.
    */
+
+
 
 
 
@@ -860,6 +1025,13 @@ declare module '@pixelmapper/extension-api' {
       connectors: ConnectorSet;
       /** Key of the current user for per-user storage (API 1.4, `user.ts`). */
       getUserKey(): string;
+      /**
+       * WebSockets owned by the engine host (API 1.10, `output-sinks.ts`);
+       * absent on hosts that do not run sinks in a worker.
+       */
+      sinkSockets?: SinkSocketApi;
+      /** The app's editor components for embedding (API 1.12, `host-views.ts`); absent on headless hosts. */
+      hostViews?: Partial<Record<HostViewName, Component>>;
   }
   /** Shape of `globalThis.__PIXELMAPPER_SHARED__`. */
   export interface SharedGlobals {
@@ -1151,7 +1323,7 @@ declare module '@pixelmapper/extension-api' {
 
 
   /** Semver of this API package. Extensions declare a compatible range in `apiVersion`. */
-  export const API_VERSION = "1.7.0";
+  export const API_VERSION = "1.14.0";
   /** Everything an extension can contribute. All lists are optional. */
   export interface ExtensionContributions {
       slots?: SlotContribution[];
@@ -1295,9 +1467,9 @@ declare module '@pixelmapper/extension-api' {
       g: number;
       b: number;
   }
-  /** Timing mode of a speed setting. */
-  export type SpeedMode = 'time' | 'beat' | 'infinite';
-  /** Speed configuration (time-, beat- or un-synced). Mirrors the core type. */
+  /** Timing mode of a speed setting (`infinite` removed, effect-editor plan D5). */
+  export type SpeedMode = 'time' | 'beat';
+  /** Speed configuration (time- or beat-synced). Mirrors the core type. */
   export interface SpeedConfig {
       mode: SpeedMode;
       /** Cycle length in milliseconds (mode `time`). */
@@ -1315,6 +1487,235 @@ declare module '@pixelmapper/extension-api' {
   export type Json = string | number | boolean | null | Json[] | {
       [key: string]: Json;
   };
+
+  // ── packages/extension-api/src/output-sinks.ts ──────────────────
+  /**
+   * Output sinks (ADR 0005 D2, API 1.8; sink sockets API 1.10).
+   *
+   * A connector that wants real-time output describes **where** its data goes
+   * instead of receiving `sendFrame` calls: `Connector.outputSink()` returns a
+   * serializable `OutputSinkSpec`, the host hands all specs to the engine host,
+   * and the engine host encodes and sends every frame without JavaScript on
+   * the UI thread (web: the engine worker, desktop: the native engine).
+   *
+   * Control traffic (discovery, RDM, configuration, firmware updates, logs,
+   * status) stays in the connector. The specs only describe the per-frame data
+   * path. Every field is plain JSON (structured-clone and IPC safe).
+   *
+   * Common rules for all specs:
+   * - Universes are Pixelmapper universes (1-based, 512 slots each). Universes
+   *   beyond the rendered frame are skipped, like on the legacy path.
+   * - DMX indices are absolute and 0-based (address − 1 in the flat frame).
+   * - A spec is re-read when the connector's `sinkRevision` changes; return
+   *   `null` while there is nothing to send to (not connected, flashing, …).
+   */
+  /**
+   * Destination of one Art-Net universe, as in the bridge contract's DMX
+   * routes (`artnet-bridge-ws-protocol.md` §6): a port of a discovered node
+   * (unicast to the node's current IP) or a fixed IP (manual targets).
+   */
+  export type ArtNetSinkTarget = {
+      nodeId: string;
+      portAddress: number;
+  } | {
+      ip: string;
+      portAddress: number;
+  };
+  /**
+   * How the engine host reaches the Art-Net bridge. The bridge builds the
+   * ArtDmx / ArtSync packets and limits the rate per node (RefreshRate,
+   * keepalive); the sink only sends frame sets.
+   */
+  export type ArtNetBridgeEndpoint = 
+  /** `pmnet-bridge serve` over WebSocket (browser). */
+  {
+      transport: 'websocket';
+      url: string;
+  }
+  /** The bridge built into the desktop app (`Platform.artnetBridge`). */
+   | {
+      transport: 'in-process';
+  };
+  /** One routed universe of an Art-Net sink. */
+  export interface ArtNetSinkRoute {
+      /** Pixelmapper universe whose 512 slots are sent. */
+      universe: number;
+      /** Where they go. */
+      target: ArtNetSinkTarget;
+  }
+  /**
+   * Art-Net through the bridge: every frame becomes one frame set (bridge
+   * contract §7) with one entry per route, followed by ArtSync when `sync`.
+   * Sinks of several connectors with the same `bridge` share one connection
+   * and one frame set.
+   */
+  export interface ArtNetSinkSpec {
+      kind: 'artnet';
+      bridge: ArtNetBridgeEndpoint;
+      /** Routes in output order; a universe may appear several times (several ports). */
+      routes: ArtNetSinkRoute[];
+      /** Ask the bridge to send ArtSync after each frame set (frame-set flag bit 0). */
+      sync: boolean;
+  }
+  /** Strip layout of one slot (`TYPE_STRIP_SLOTS`, `extensions/connector-esp/protocol.ts`). */
+  export interface EspStripLayout {
+      /** GPIO pin of the data line. */
+      pin: number;
+      /** Chip type name, e.g. `WS2812B`. */
+      chipType: string;
+      ledCount: number;
+      groupSize: number;
+      ledsPerMeter: number;
+  }
+  /** One strip slot of a `ws-frames` sink: a contiguous DMX range sent as pixel bytes. */
+  export interface EspStripSlot {
+      /** First absolute DMX index (0-based) of the strip's channels. */
+      start: number;
+      /** Number of channels (R,G,B(,W) per logical pixel). */
+      count: number;
+      /** Layout sent with `TYPE_STRIP_SLOTS` whenever the slot list changes. */
+      layout: EspStripLayout;
+  }
+  /**
+   * ESP32 strip node over WebSocket (`encoding: 'esp-pixels'`): the slot
+   * layout (`TYPE_STRIP_SLOTS`) when the slot list changes or the socket
+   * (re)opens, then per frame one `TYPE_PIXEL_FRAME` per slot (slot index =
+   * array index).
+   */
+  export interface WsFramesSinkSpec {
+      kind: 'ws-frames';
+      /** WebSocket URL of the node. */
+      url: string;
+      encoding: 'esp-pixels';
+      slots: EspStripSlot[];
+  }
+  /**
+   * USB serial DMX node (`encoding: 'esp-dmx'`): `TYPE_UNIVERSE_MAP` of
+   * `universes` when it changes or the port (re)opens, then per frame one
+   * `TYPE_DMX_FRAME` per entry of `universes`.
+   */
+  export interface SerialEspDmxSinkSpec {
+      kind: 'serial-esp';
+      encoding: 'esp-dmx';
+      /**
+       * Opaque token of the serial connection the connector opened; changes on
+       * every (re)open. The desktop engine host resolves a `native-serial:`
+       * token to the native port (ADR 0005 P6); the web host runs no serial
+       * sinks (O1), so such connectors stay on the legacy path there.
+       */
+      portToken: string;
+      /** Universe per mapped output, in output order. */
+      universes: number[];
+  }
+  /** Absolute DMX indices (0-based, −1 = channel missing) of a color fixture. */
+  export interface EspColorChannels {
+      r: number;
+      g: number;
+      b: number;
+      /** Dimmer; a missing dimmer sends full brightness (255). */
+      dimmer: number;
+  }
+  /**
+   * ESP-NOW USB bridge (`encoding: 'esp-color'`): one fixture's color as
+   * `TYPE_COLOR_CMD` (r, g, b, dimmer) when it changes, and at least every
+   * `heartbeatMs` so a freshly booted bridge follows a static look.
+   */
+  export interface SerialEspColorSinkSpec {
+      kind: 'serial-esp';
+      encoding: 'esp-color';
+      /** See `SerialEspDmxSinkSpec.portToken`. */
+      portToken: string;
+      channels: EspColorChannels;
+      heartbeatMs: number;
+  }
+  /** Serializable description of a real-time output; executed by the engine host. */
+  export type OutputSinkSpec = ArtNetSinkSpec | WsFramesSinkSpec | SerialEspDmxSinkSpec | SerialEspColorSinkSpec;
+  /** Kinds of output sinks. */
+  export type OutputSinkKind = OutputSinkSpec['kind'];
+  /**
+   * A sink could not send (socket closed, port gone, bridge refused a route).
+   * `fatal` = the sink stopped and needs a new spec; else it keeps retrying.
+   */
+  export interface SinkErrorEvent {
+      type: 'sink.error';
+      connectorId: string;
+      message: string;
+      fatal: boolean;
+      /** `Date.now()` of the error. */
+      at: number;
+  }
+  /** Periodic sink statistics (about once per second while a sink runs). */
+  export interface SinkStatsEvent {
+      type: 'sink.stats';
+      connectorId: string;
+      /** Frames sent per second over the last interval. */
+      fps: number;
+      /** Frames dropped (backpressure, not connected) since the previous stats event. */
+      drops: number;
+      /** `Date.now()` of the last successful send; 0 = nothing sent yet. */
+      lastSendAt: number;
+  }
+  /** Status events of running sinks; the host maps them onto the connector's `status` and `logs`. */
+  export type OutputSinkEvent = SinkErrorEvent | SinkStatsEvent;
+  /**
+   * Callbacks of a sink socket. Called asynchronously, never from `open`.
+   */
+  export interface SinkSocketHandlers {
+      /** The socket is open; `send` may be used. */
+      onOpen(): void;
+      /** One message from the peer (text, or binary as bytes). */
+      onMessage(data: string | Uint8Array): void;
+      /**
+       * The socket is gone (also when it never opened, or the engine host
+       * restarted): the WebSocket close code, 1006 when there was none. Not
+       * called after `close()`.
+       */
+      onClose(code: number, reason: string): void;
+  }
+  /**
+   * Control side of a WebSocket that the engine host owns (ADR 0005 D5,
+   * web: the engine worker). The connector keeps its control traffic
+   * (handshake, commands, logs, version requests) and sends it through
+   * here; the host sends the per-frame data of every sink whose URL equals
+   * the socket's URL (`ArtNetSinkSpec.bridge.url`, `WsFramesSinkSpec.url`)
+   * into the same socket, so the peer sees one client and the message order
+   * of both stays the order of one socket.
+   */
+  export interface SinkSocket {
+      /** True between `onOpen` and the close. */
+      readonly isOpen: boolean;
+      /** Sends one message (control traffic; bytes are copied). May throw when the socket is gone. */
+      send(data: string | Uint8Array): void;
+      /**
+       * Whether sink frames may flow into this socket now. False after open;
+       * the connector sets it once its handshake is done (e.g. the Art-Net
+       * bridge `hello`). The host resets it when the socket closes.
+       */
+      setReady(ready: boolean): void;
+      /** Closes the socket. Idempotent; no handler runs afterwards. */
+      close(): void;
+  }
+  /** Host service behind `sinkSockets` (API 1.10). */
+  export interface SinkSocketApi {
+      /**
+       * Opens a WebSocket to `url` in the engine host. One socket per URL: a
+       * second `open` for the same URL closes the first. Returns null when the
+       * engine host does not own sockets (native desktop host, tests, older hosts):
+       * the connector then opens its WebSocket itself and stays on the legacy
+       * output path for that URL.
+       */
+      open(url: string, handlers: SinkSocketHandlers): SinkSocket | null;
+  }
+  /**
+   * Sockets owned by the engine host (API 1.10, ADR 0005 D5). Null-safe
+   * outside the app: `open` returns null without a host or on hosts before
+   * 1.10.
+   *
+   * @example
+   * const socket = sinkSockets.open(url, { onOpen, onMessage, onClose })
+   *   ?? openOwnWebSocket(url); // fallback: legacy path
+   */
+  export const sinkSockets: SinkSocketApi;
 
   // ── packages/extension-api/src/params.ts ────────────────────────
   /**
@@ -1722,6 +2123,18 @@ declare module '@pixelmapper/extension-api' {
   /** Options for opening a serial port. */
   export interface SerialOpenOptions {
       baudRate: number;
+      /** Stop bits per byte (API 1.13); default 1. DMX512 uses 2. */
+      stopBits?: 1 | 2;
+  }
+  /**
+   * Output signals of a serial port (API 1.13), named like Web Serial's
+   * `SerialOutputSignals`. Absent keys stay unchanged.
+   */
+  export interface SerialOutputSignals {
+      /** Holds the TX line in the break condition (DMX512 frame start). */
+      break?: boolean;
+      requestToSend?: boolean;
+      dataTerminalReady?: boolean;
   }
   /** Callbacks of an open serial connection. */
   export interface SerialEvents {
@@ -1732,10 +2145,33 @@ declare module '@pixelmapper/extension-api' {
   }
   /** An open serial connection. */
   export interface SerialConnection {
+      /**
+       * Token under which the engine host can write to this connection without
+       * JavaScript (`SerialEsp*SinkSpec.portToken`, ADR 0005 P6, API 1.9). Set by
+       * the desktop app (`native-serial:<handle>`, unique per open); absent on
+       * the web, where connectors fall back to their own token.
+       */
+      readonly portToken?: string;
       /** Writes bytes; rejects when the port is gone. */
       write(data: Uint8Array): Promise<void>;
+      /**
+       * Sets output signals (API 1.13), in order with `write`: resolves once the
+       * port took them. Optional: hosts before 1.13 omit it.
+       */
+      setSignals?(signals: SerialOutputSignals): Promise<void>;
       /** Closes the port. Idempotent. */
       close(): Promise<void>;
+  }
+  /** What the platform knows about a serial port (API 1.14). `null` = unknown here. */
+  export interface SerialPortInfo {
+      /** Identifies the port while it stays plugged in (desktop: OS path; web: a number per granted port, new after a reload). */
+      id: string;
+      /** USB product name (desktop only). */
+      name: string | null;
+      usbVendorId: number | null;
+      usbProductId: number | null;
+      /** USB serial number (desktop only): the same for a device on every start. */
+      serialNumber: string | null;
   }
   /**
    * A serial port the user granted. Can be opened again after a close without
@@ -1743,12 +2179,20 @@ declare module '@pixelmapper/extension-api' {
    * is gone and the port must be requested again.
    */
   export interface SerialPortHandle {
+      /** Description of the port (API 1.14); hosts before 1.14 omit it. */
+      readonly info?: SerialPortInfo;
       open(options: SerialOpenOptions, events: SerialEvents): Promise<SerialConnection>;
   }
   /** Serial port access. */
   export interface SerialApi {
       /** Lets the user pick a port. Web: must be called from a user gesture. */
       requestPort(): Promise<SerialPortHandle>;
+      /**
+       * Ports that can be opened without asking the user (API 1.14): every port
+       * present in the desktop app, the ports granted earlier on the web.
+       * Optional: hosts before 1.14 omit it.
+       */
+      listPorts?(): Promise<SerialPortHandle[]>;
   }
   /** A MIDI input port. */
   export interface MidiInputPort extends MidiPortInfo {
@@ -1917,6 +2361,8 @@ declare module '@pixelmapper/extension-api' {
       showValue?: boolean;
       /** Display unit appended to the value; `'%'` shows the normalized value as percent. */
       unit?: string;
+      /** Preformatted value readout (e.g. "½×"); overrides the min/max/unit formatting. */
+      valueText?: string;
       /**
        * Presentation hint. `'track'` (default): a linear fill slider.
        * `'box'`: a compact square swatch dragged horizontally (property sidebar).

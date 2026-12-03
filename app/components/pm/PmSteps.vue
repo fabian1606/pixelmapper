@@ -8,7 +8,7 @@
  */
 import { computed, ref } from 'vue';
 import type { StepsEmits, StepsProps, StepsValue } from '@pixelmapper/extension-api';
-import { GROUP_COLORS, groupLetter } from '~/components/engine/distribution/group-colors';
+import { GROUP_COLORS, groupLetter } from './group-colors';
 
 const props = withDefaults(defineProps<StepsProps>(), { disabled: false, size: 'md', activeGroups: 0, playhead: null });
 const emit = defineEmits<StepsEmits>();

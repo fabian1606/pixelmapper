@@ -1,17 +1,21 @@
 /**
- * Tauri platform (ADR 0003 D4): the web platform plus native overrides.
+ * Tauri platform (ADR 0003 D4): every capability is native — the in-process
+ * Art-Net bridge (`artnetBridge`), `http` and `resources` (ADR 0004 D19),
+ * `midi` and `serial` (step 3; ports are chosen in the in-app
+ * `SerialPortPickerHost`) and the native engine host (`createEngineHost`,
+ * ADR 0005 P5).
  *
- * Every capability not yet ported keeps its web implementation (or `null`
- * where WKWebView lacks it). Ported so far: the in-process Art-Net bridge
- * (`artnetBridge`), `http` and `resources` (ADR 0004 D19), `midi` (step 3).
- * Next: `serial` (step 3).
+ * Nothing is imported from `../web`: that module re-exports the worker engine
+ * host, and importing it would emit the WASM engine worker chunk into the
+ * desktop bundle although it never starts there.
  */
 import type { Platform } from '@pixelmapper/extension-api';
-import { createWebPlatform } from '../web';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { createTauriArtNetBridge } from './artnet-bridge';
 import { createTauriMidi } from './midi';
+import { createTauriSerial } from './serial';
+import { requestSerialPortPick } from '../../composables/use-serial-port-picker';
 import { createTauriHttp, createTauriResources } from './native-files';
 import { NO_WINDOW_CHROME, type WindowChrome } from '../window-chrome';
 import { DESKTOP_ACCOUNT_POLICY, type AccountPolicy } from '../account-policy';
@@ -27,10 +31,10 @@ const TRAFFIC_LIGHT_INSET = 92;
 /** Entry point resolved by the `#platform` alias in Tauri builds. */
 export function createPlatform(): Platform {
   return {
-    ...createWebPlatform(),
     kind: 'tauri',
     artnetBridge: createTauriArtNetBridge(),
     midi: createTauriMidi(),
+    serial: createTauriSerial(requestSerialPortPick),
     http: createTauriHttp(),
     resources: createTauriResources(),
   };
@@ -77,6 +81,12 @@ function watchFullscreen(callback: (fullscreen: boolean) => void): () => void {
 export function getAccountPolicy(): AccountPolicy {
   return DESKTOP_ACCOUNT_POLICY;
 }
+
+/**
+ * Engine host (ADR 0005 D4, P5): the native engine in `src-tauri` behind the
+ * `EngineHost` contract; the WASM engine worker is never started here.
+ */
+export { createTauriEngineHost as createEngineHost } from './engine';
 
 /** Native menu bar and file dialogs. */
 export { createTauriAppShell as getAppShell } from './app-shell';

@@ -1,7 +1,7 @@
 import { ref } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Preset } from '~/utils/engine/preset-types';
-import type { ModifierInstance } from '~/utils/engine/types';
+import type { Effect } from '~/utils/effects/types';
 import type { SceneNode } from '~/utils/engine/core/group';
 import { extractCategories } from './preset-diff';
 import { resolvePreset } from './preset-resolve';
@@ -18,9 +18,9 @@ import { useEngineStore } from '~/stores/engine-store';
 /**
  * Global preset state composable (singleton).
  *
- * All methods receive the live `effects` array from `EffectEngine.effects`
- * so that modifiers are included in preset saves, unsaved-change detection,
- * and preset application.
+ * All methods receive the project's effect list (`engineStore.effects`) so
+ * that effects (motion + texture) are included in preset saves and
+ * unsaved-change detection.
  */
 export function usePresets() {
   const store = useEngineStore();
@@ -37,12 +37,12 @@ export function usePresets() {
     return raw ? resolvePreset(raw, savedPresets.value) : null;
   }
 
-  function getUnsavedChanges(fixtures: Fixture[], effects: ModifierInstance[] = [], nodes?: SceneNode[]) {
+  function getUnsavedChanges(fixtures: Fixture[], effects: readonly Effect[] = [], nodes?: SceneNode[]) {
     return extractCategories(fixtures, effects, getActivePresetResolved(), nodes);
   }
 
 
-  function savePreset(name: string, fixtures: Fixture[], effects: ModifierInstance[], nodes?: SceneNode[]): Preset {
+  function savePreset(name: string, fixtures: Fixture[], effects: readonly Effect[], nodes?: SceneNode[]): Preset {
     // UUID so presets created on different (offline) clients never collide (ADR 0004 D6).
     const id = newPrefixedId('preset');
     const preset: Preset = {
@@ -56,7 +56,7 @@ export function usePresets() {
     return preset;
   }
 
-  function overwritePreset(id: string, fixtures: Fixture[], effects: ModifierInstance[], nodes?: SceneNode[]): Preset | null {
+  function overwritePreset(id: string, fixtures: Fixture[], effects: readonly Effect[], nodes?: SceneNode[]): Preset | null {
     const preset = savedPresets.value.find((p) => p.id === id);
     if (!preset) return null;
     preset.categories = extractCategories(fixtures, effects, null, nodes);

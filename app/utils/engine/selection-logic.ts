@@ -1,4 +1,4 @@
-import type { SceneNode } from './core/group';
+import type { FixtureGroup, SceneNode } from './core/group';
 
 /**
  * Shared selection-interpretation rules for the 2D editor and 3D viewport.
@@ -25,18 +25,41 @@ export function buildAncestorPath(node: SceneNode): SceneNode[] {
 /**
  * Finds the deepest level of `path` (root first) that is "in context" with
  * the current selection — either that node itself is selected, or one of its
- * siblings (same parent) is selected. This lets an additive click on another
- * member of a group you've already drilled into select that member directly,
- * instead of jumping back up to selecting the whole group.
+ * siblings (a member of the same group, linked members included) is
+ * selected. This lets an additive click on another member of a group you've
+ * already drilled into select that member directly, instead of jumping back
+ * up to selecting the whole group.
+ *
+ * The group of level `i` is `path[i - 1]`, not `node.parent`: a path through
+ * a linked group (`buildSelectionPath`) puts the fixture below that group.
  */
 export function resolveSelectionDepth(path: SceneNode[], selected: Set<string | number>): number {
   for (let i = path.length - 1; i >= 0; i--) {
     const node = path[i]!;
     if (selected.has(node.id)) return i;
-    const parent = node.parent;
-    if (parent && parent.children.some(c => selected.has(c.id))) return i;
+    const group = i > 0 ? (path[i - 1] as FixtureGroup) : null;
+    if (group && (group.children.some(c => selected.has(c.id)) || group.links.some(f => selected.has(f.id)))) return i;
   }
   return -1;
+}
+
+/**
+ * Click path for `node` given the current selection (root first).
+ *
+ * Normally the primary tree path (`buildAncestorPath`). When that path is not
+ * in context with the selection but a group the fixture is *linked* into is
+ * (that group or one of its members is selected — e.g. "Front" was picked in
+ * the sidebar), the path runs through the linked group instead, so clicking
+ * and double-click drilling work inside it like in a primary group.
+ */
+export function buildSelectionPath(node: SceneNode, selected: Set<string | number>): SceneNode[] {
+  const primary = buildAncestorPath(node);
+  if (!('linkedIn' in node) || resolveSelectionDepth(primary, selected) !== -1) return primary;
+  for (const group of node.linkedIn) {
+    const path = [...buildAncestorPath(group), node];
+    if (resolveSelectionDepth(path, selected) !== -1) return path;
+  }
+  return primary;
 }
 
 /**

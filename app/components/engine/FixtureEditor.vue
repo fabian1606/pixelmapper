@@ -5,12 +5,13 @@ import { storeToRefs } from 'pinia';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import FixtureCanvas from './FixtureCanvas.vue';
-import FixtureEditorSpatialControls from './FixtureEditorSpatialControls.vue';
-import ModifierCanvasHandles from './canvas-hints/ModifierCanvasHandles.vue';
-import ModifierFieldOverlay from '~/components/plugin-host/ModifierFieldOverlay.vue';
 import { useCamera } from './composables/use-camera';
+import { useFaceCamera } from './composables/use-face-camera';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { faceCenter, faceFitPoints } from '~/utils/views/face-fit-points';
 import { useSelection } from './composables/use-selection';
 import { useSwapHandles } from './composables/use-swap-handles';
+import { useCanvasSceneDrop } from './composables/use-canvas-scene-drop';
 import { useHistory } from './composables/use-history';
 import { useEngineStore } from '~/stores/engine-store';
 import { MoveFixtureCommand } from './commands/move-fixture-command';
@@ -21,18 +22,38 @@ import type { EffectEngine } from '~/utils/engine/engine';
 import { useLiveBusStore } from '~/stores/live-bus-store';
 import { userColor } from '~/composables/live-ops/colors';
 import CollaboratorCursors from './CollaboratorCursors.vue';
-import { SetModifiersCommand } from '~/components/engine/commands/set-modifiers-command';
-import { cloneModifiers } from '~/utils/engine/modifiers';
-import type { ModifierInstance } from '~/utils/engine/types';
-import { useDistributionToolStore } from '~/stores/distribution-tool-store';
 import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
-import OrderTool from './distribution/OrderTool.vue';
-import DistributionOverlay from './distribution/DistributionOverlay.vue';
+import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useEffectMembership } from '~/composables/effects/use-effect-membership';
+import EffectCanvasOverlay from './canvas-tools/EffectCanvasOverlay.vue';
+import { overlayCapturesPointer } from './canvas-tools/canvas-gating';
+import { overlayClickSelection } from './canvas-tools/fixture-click';
+import { resolveCanvasFeatures, selectionGestures, type CanvasFeatures } from './canvas-features';
 
+/**
+ * The fixture canvas — in the editor and embedded (dialogs, extension host
+ * view `sceneCanvas`). `features` says what it offers (`canvas-features.ts`;
+ * default: the full editor); only those tools, handles and side effects
+ * exist. With `pickable`, a click on a pickable fixture emits `pick`
+ * instead of selecting (e.g. "which fixture is this device?").
+ */
 interface Props {
   fixtures: Fixture[];
   width?: number;
   height?: number;
+  /** What the canvas offers; merged over the full editor set. */
+  features?: Partial<CanvasFeatures>;
+  /**
+   * Fixtures a click picks (emits `pick`); without it nothing is pickable.
+   * A click picks, a drag still moves (when `move` is on).
+   */
+  pickable?: (id: string | number) => boolean;
+  /** Fixtures drawn greyed out (e.g. the ones that cannot be picked). */
+  dimmed?: (id: string | number) => boolean;
+  /** Fixtures that blink white on the canvas, by id (not by DMX address). */
+  blinking?: readonly (string | number)[];
+  /** Pick mark per fixture: `available` (ring) or `taken` (ring + badge), null = none. */
+  marked?: (id: string | number) => 'available' | 'taken' | 'current' | null;
 }
 
 interface Emits {
@@ -40,10 +61,21 @@ interface Emits {
   (e: 'delete-selected'): void;
   (e: 'group'): void;
   (e: 'ungroup', group: FixtureGroup): void;
+  /** A pickable fixture was clicked. */
+  (e: 'pick', id: string | number): void;
+  /**
+   * Right-click on the canvas (not on a kind handle): the nearest fixture
+   * under the pointer (null on empty canvas), the normalized position
+   * (top view) and the client coordinates for a menu.
+   */
+  (e: 'canvas-context', target: { id: string | number | null; position: { x: number; y: number }; clientX: number; clientY: number }): void;
 }
 
 const props = defineProps<Props>();
 const emit = defineEmits<Emits>();
+/** The resolved feature set. `renderer` is read once at mount. */
+const features = computed(() => resolveCanvasFeatures(props.features));
+const renderer = features.value.renderer;
 
 import { WORLD_WIDTH, WORLD_HEIGHT, STAGE_SIZE_METERS } from '~/utils/engine/constants';
 
@@ -68,33 +100,63 @@ const { camera, viewportToWorld, worldToViewport, onWheel, centerOn, fitAll } = 
 const history = useHistory();
 const engineStore = useEngineStore();
 
+// Effect editor gating (rule 13): in the Motion / Texture tab — and in the
+// Steps tab while the Gradient tool is armed — the effect overlay owns the
+// pointer: fixtures get no hover, swap handles or selection.
+const effectEditor = useEffectEditorStore();
+// The tools work in every view face (view per element), so no face gating.
+const effectOwnsPointer = computed(() => features.value.effectOverlay && overlayCapturesPointer(effectEditor.state));
+
+/** Fixture under a viewport point (Reassign clicks of the effect overlay). */
+function hitTestFixture(vx: number, vy: number): string | null {
+  return fixtureCanvas.value?.hitTest(vx, vy) ?? null;
+}
+
+/** Member mode of the effect timeline (a motion/texture element is selected). */
+const effectMembership = useEffectMembership();
+
+/**
+ * Select-tool click on the effect overlay (Motion / Texture tab) that member
+ * mode did not take (`memberToggle`): another fixture moves the selection
+ * (the panel stays open on it), empty canvas clears it (the panel closes).
+ */
+function onOverlayFixtureClick(id: string | number | null, additive: boolean) {
+  const fixture = id === null ? null : props.fixtures.find(f => String(f.id) === String(id)) ?? null;
+  const next = overlayClickSelection(fixture as unknown as SceneNode | null, selectedIdsModel.value, additive);
+  if (next) selectedIdsModel.value = next;
+}
+
 // ─── Zoom ─────────────────────────────────────────────────────────────────────
+/** Current view face of the canvas (zoom targets are projected onto it). */
+const canvasView = useCanvasViewStore();
+
 function zoomTo(node: SceneNode) {
   // Hidden editor (other viewport mode active): centering against a 0×0
   // viewport would throw the camera permanently off-world.
   if (editorWidth.value < 50 || editorHeight.value < 50) return;
-  let avgPos = { x: 0, y: 0 };
-  if (node instanceof FixtureGroup) {
-    const gf = node.getAllFixtures();
-    if (gf.length === 0) return;
-    avgPos.x = gf.reduce((s: number, f: Fixture) => s + f.fixturePosition.x, 0) / gf.length;
-    avgPos.y = gf.reduce((s: number, f: Fixture) => s + f.fixturePosition.y, 0) / gf.length;
-  } else {
-    avgPos.x = (node as Fixture).fixturePosition.x;
-    avgPos.y = (node as Fixture).fixturePosition.y;
-  }
+  // Center of the fixture origins as drawn in the current view face.
+  const members = node instanceof FixtureGroup ? node.getAllFixtures() : [node as Fixture];
+  const center = faceCenter(members, canvasView.face, WORLD_WIDTH, WORLD_HEIGHT);
+  if (!center) return;
   if (camera.scale < 1.0) camera.scale = 1.0;
-  centerOn(avgPos.x * WORLD_WIDTH, avgPos.y * WORLD_HEIGHT, editorWidth.value, editorHeight.value);
+  centerOn(center.wx, center.wy, editorWidth.value, editorHeight.value);
 }
 
+/** Fits the camera to all heads as projected in the current view face. */
 function zoomToFit() {
   if (editorWidth.value < 50 || editorHeight.value < 50) return;
-  const points = props.fixtures.map(f => ({
-    wx: f.fixturePosition.x * WORLD_WIDTH,
-    wy: f.fixturePosition.y * WORLD_HEIGHT,
-  }));
+  const points = faceFitPoints(props.fixtures, canvasView.face, WORLD_WIDTH, WORLD_HEIGHT);
   fitAll(points, editorWidth.value, editorHeight.value);
   fixtureCanvas.value?.draw();
+}
+
+// One camera per view face: restore on switch, fit on the first visit (the
+// editor's camera). An embedded view just fits on a face switch, and once
+// its first fixtures exist (e.g. created while it is open).
+if (features.value.persistCamera) useFaceCamera(camera, zoomToFit, () => fixtureCanvas.value?.draw());
+else {
+  watch(() => canvasView.face, zoomToFit);
+  watch(() => props.fixtures.length, (n, before) => { if (n > 0 && before === 0) zoomToFit(); });
 }
 
 defineExpose({ zoomTo, zoomToFit });
@@ -102,6 +164,36 @@ defineExpose({ zoomTo, zoomToFit });
 const selectedIdsModel = defineModel<Set<string | number>>('selectedIds', { default: () => new Set() });
 
 const fixtureCanvas = ref<InstanceType<typeof FixtureCanvas> | null>(null);
+/** Greyed-out fixtures (`dimmed`); undefined when nothing is dimmed. */
+/** Pick marks by fixture id (undefined when nothing is marked). */
+const marks = computed(() => {
+  const marked = props.marked;
+  if (!marked) return undefined;
+  const out = new Map<string | number, 'available' | 'taken' | 'current'>();
+  for (const f of props.fixtures) {
+    const m = marked(f.id);
+    if (m) out.set(f.id, m);
+  }
+  return out;
+});
+/** Blinking fixtures as a set (undefined when none). */
+const highlightIds = computed(() => (props.blinking?.length ? new Set(props.blinking) : undefined));
+const mutedIds = computed(() => {
+  const dimmed = props.dimmed;
+  return dimmed ? new Set(props.fixtures.filter(f => dimmed(f.id)).map(f => f.id)) : undefined;
+});
+
+// Assign mode ends by itself when there is no effect to assign to (e.g. the
+// last fixture left it, or the focus moved off the layer).
+watch(effectMembership.candidate, (c) => {
+  if (features.value.effectOverlay && !c && effectEditor.assigning) effectEditor.setAssigning(false);
+});
+
+// Assign mode outlines on the canvas (members yellow, selected non-members
+// dimmed); re-sent when the canvas (re)mounts.
+watch([() => effectMembership.outlines.value, fixtureCanvas], ([outlines, canvas]) => {
+  if (features.value.effectOverlay) canvas?.syncEffectFocus(outlines);
+}, { immediate: true });
 
 const { selectedIds, editingId, focusedHandle, interaction, alignmentGuides, onViewportMouseDown, onMouseMove, onMouseUp, tryDeleteHandleAt, deleteFocusedHandle } =
   useSelection(
@@ -123,6 +215,7 @@ const { selectedIds, editingId, focusedHandle, interaction, alignmentGuides, onV
     () => camera.scale,
     () => engineStore.sceneNodes,
     () => ({ width: editorWidth.value, height: editorHeight.value }),
+    () => selectionGestures(features.value),
   );
 
 // ─── Swap handles (Figma-style: drag a center dot; hovered partner moves aside, ghost shows the landing spot) ───
@@ -135,8 +228,10 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
   worldToViewport,
   viewportToWorld,
   getScale: () => camera.scale,
-  // Hidden while another interaction or the distribution order tool owns the pointer.
-  isAvailable: () => interaction.value.type === 'idle' && !orderToolActive.value && !isSpatialDragging.value,
+  // Handles, hover zones and ghosts follow the face the canvas shows.
+  getFace: () => canvasView.face,
+  // Hidden while another interaction owns the pointer.
+  isAvailable: () => features.value.swap && interaction.value.type === 'idle' && !effectOwnsPointer.value,
   onLayoutChange: () => {
     engineStore.triggerCanvasSync();
     fixtureCanvas.value?.sync();
@@ -147,6 +242,20 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
     fixtureCanvas.value?.sync();
   },
 });
+
+// ─── Sidebar drag & drop: group fixtures are drop zones, the target group is outlined ───
+const { highlights: dropHighlights, onDragOver: onSceneDragOver, onDragLeave: onSceneDragLeave, onDrop: onSceneDrop } =
+  useCanvasSceneDrop({
+    getFixtures: () => props.fixtures,
+    hitTest: hitTestFixture,
+    rect,
+    worldToViewport,
+    getScale: () => camera.scale,
+    worldWidth: WORLD_WIDTH,
+    worldHeight: WORLD_HEIGHT,
+    // Drop outlines sit where the current face draws each fixture.
+    getFace: () => canvasView.face,
+  });
 
 /** Neutral, low-key handle color — must not compete with the fixture glows. */
 const SWAP_HANDLE_COLOR = '#9ca3af';
@@ -215,6 +324,7 @@ const { remoteSelections, remoteCameras, followedSessionId } = storeToRefs(liveB
 // Follow mode: mirror the remote user's full camera state (position + zoom)
 // — but only when they're in the editor (their camera has context='editor').
 watchEffect(() => {
+  if (!features.value.collaboration) return;
   const sid = followedSessionId.value;
   if (!sid) return;
   const remote = remoteCameras.value.get(sid);
@@ -227,21 +337,16 @@ watchEffect(() => {
 
 // Broadcast camera state so followers can mirror our viewport
 watch(camera, (c) => {
-  if (!followedSessionId.value) {
+  if (features.value.collaboration && !followedSessionId.value) {
     liveBus.dispatch('camera.sync', { x: c.x, y: c.y, scale: c.scale, context: 'editor' });
   }
 }, { deep: true });
 
-const activeModifier = computed(() => effectEngine?.activeModifier.value ?? null);
-
-let modifierDragBeforeEffects: ModifierInstance[] | null = null;
-const isSpatialDragging = ref(false);
-
 watch(selectedIdsModel, (newVal) => {
-  if (effectEngine && newVal.size === 0) {
+  if (features.value.effectOverlay && effectEngine && newVal.size === 0) {
     effectEngine.activeModifier.value = null;
   }
-  liveBus.dispatch('selection.set', { ids: Array.from(newVal) });
+  if (features.value.collaboration) liveBus.dispatch('selection.set', { ids: Array.from(newVal) });
 });
 
 watch([() => engineStore.channelsRevision, () => history.version.value], () => {
@@ -249,6 +354,7 @@ watch([() => engineStore.channelsRevision, () => history.version.value], () => {
 });
 
 watch(remoteSelections, (sel) => {
+  if (!features.value.collaboration) return;
   const entries: Array<{ id: string; r: number; g: number; b: number }> = [];
   for (const [userId, ids] of sel.entries()) {
     const hex = userColor(userId).replace('#', '');
@@ -262,45 +368,6 @@ watch(remoteSelections, (sel) => {
   fixtureCanvas.value?.syncRemoteSelections(entries);
 });
 
-function handleModifierChange(modifier: ModifierInstance, changes: Partial<ModifierInstance>) {
-  if (!effectEngine) return;
-  if (!modifierDragBeforeEffects) modifierDragBeforeEffects = cloneModifiers(effectEngine.modifiers);
-  Object.assign(modifier, changes);
-  engineStore.flushEngineOutput?.();
-}
-
-function handleSpatialDragStart() {
-  isSpatialDragging.value = true;
-}
-
-function handleModifierDragEnd(_modifier?: ModifierInstance, description = 'Update Spatial Handle') {
-  isSpatialDragging.value = false;
-  if (modifierDragBeforeEffects && effectEngine) {
-    const afterEffects = cloneModifiers(effectEngine.modifiers);
-    history.execute(new SetModifiersCommand(effectEngine, modifierDragBeforeEffects, afterEffects, description));
-    modifierDragBeforeEffects = null;
-  }
-}
-
-// ─── Distribution order tools (plan M4.3) ─────────────────────────────────────
-const distributionTool = useDistributionToolStore();
-/** A reassign session is on for the active modifier. */
-const orderToolActive = computed(() => !!activeModifier.value && distributionTool.modifierId === activeModifier.value.id);
-
-/** Live order change from the canvas tool. */
-function handleOrderChange(distribution: ModifierInstance['distribution']) {
-  if (!activeModifier.value) return;
-  handleModifierChange(activeModifier.value, { distribution });
-  liveBus.dispatch('modifier.update', { effectId: activeModifier.value.id, changes: { distribution } });
-}
-
-// A reassign session commits once when it ends (Esc, Done, line drawn, other modifier).
-watch(() => distributionTool.modifierId, () => handleModifierDragEnd(undefined, 'Reassign Order'));
-// Selecting another modifier ends the tool.
-watch(() => activeModifier.value?.id, (id) => {
-  if (distributionTool.modifierId && distributionTool.modifierId !== id) distributionTool.stop();
-});
-
 function rect(): DOMRect {
   return viewportEl.value!.getBoundingClientRect();
 }
@@ -308,27 +375,47 @@ function rect(): DOMRect {
 // ─── Cursor ───────────────────────────────────────────────────────────────────
 const cursor = ref('default');
 
+/** Nearest pickable fixture under the pointer (pick mode), else null. */
+function pickableAt(e: MouseEvent): string | number | null {
+  if (!props.pickable) return null;
+  const r = rect();
+  const ids = fixtureCanvas.value?.hitTestStack(e.clientX - r.left, e.clientY - r.top) ?? [];
+  for (const hit of ids) {
+    const f = props.fixtures.find(x => String(x.id) === hit);
+    if (f && props.pickable(f.id)) return f.id;
+  }
+  return null;
+}
+
 function updateCursor(e: MouseEvent) {
+  // No selection tools: only "pickable here" matters.
+  if (features.value.selection === 'none') {
+    cursor.value = pickableAt(e) !== null ? 'pointer' : 'default';
+    return;
+  }
   const t = interaction.value.type;
   if (swapDrag.value) { cursor.value = 'grabbing'; return; }
   if (t === 'drag') { cursor.value = 'grabbing'; return; }
   if (t === 'kind-handle') { cursor.value = 'grabbing'; return; }
   if (t === 'line') { cursor.value = 'crosshair'; return; }
   // Shift held (before/without a drag) previews the line-select tool.
-  if (e.shiftKey) { cursor.value = 'crosshair'; return; }
+  if (e.shiftKey && features.value.selection === 'multi') { cursor.value = 'crosshair'; return; }
   if (t === 'rotate') { cursor.value = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\' viewBox=\'0 0 20 20\'%3E%3Cpath d=\'M10 2 A8 8 0 1 1 2 10\' fill=\'none\' stroke=\'white\' stroke-width=\'2\' stroke-linecap=\'round\'/%3E%3Cpolygon points=\'10,0 7,4 13,4\' fill=\'white\'/%3E%3C/svg%3E") 10 10, alias'; return; }
   const r = rect();
   const vx = e.clientX - r.left;
   const vy = e.clientY - r.top;
   if (t === 'idle' && isOverSwapHandle(vx, vy)) { cursor.value = 'grab'; return; }
-  const handleHit = fixtureCanvas.value?.hitTestHandle?.(vx, vy);
+  const handleHit = features.value.kindHandles ? fixtureCanvas.value?.hitTestHandle?.(vx, vy) : undefined;
   if (handleHit) {
     const role = props.fixtures.find(f => String(f.id) === handleHit.fixtureId)?.kind?.compiled?.handles.find(h => h.id === handleHit.handleId)?.role;
     cursor.value = role === 'midpoint' ? 'copy' : 'grab';
-  } else if (fixtureCanvas.value?.hitTestRotationZone(vx, vy)) {
+  } else if (features.value.rotate && fixtureCanvas.value?.hitTestRotationZone(vx, vy)) {
     cursor.value = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\' viewBox=\'0 0 20 20\'%3E%3Cpath d=\'M10 2 A8 8 0 1 1 2 10\' fill=\'none\' stroke=\'white\' stroke-width=\'2\' stroke-linecap=\'round\'/%3E%3Cpolygon points=\'10,0 7,4 13,4\' fill=\'white\'/%3E%3C/svg%3E") 10 10, alias';
+  } else if (pickableAt(e) !== null) {
+    // Pick mode: a click picks (a drag still moves).
+    cursor.value = 'pointer';
   } else if (fixtureCanvas.value?.hitTest(vx, vy)) {
-    cursor.value = 'grab';
+    cursor.value = features.value.move ? 'grab' : 'pointer';
   } else {
     cursor.value = 'default';
   }
@@ -336,15 +423,34 @@ function updateCursor(e: MouseEvent) {
 
 // ─── Viewport event delegation ─────────────────────────────────────────────────
 function handleWheel(e: WheelEvent) {
-  liveBus.followedSessionId = null; // user navigated → stop following
+  if (features.value.collaboration) liveBus.followedSessionId = null; // user navigated → stop following
   onWheel(e, rect());
 }
+/** Pick mode: the pickable fixture pressed on and where (a click without movement picks it on release). */
+let pickPress: { id: string | number; x: number; y: number } | null = null;
+/** Movement (px) up to which a press counts as a click. */
+const PICK_CLICK_PX = 4;
+
 function handleMouseDown(e: MouseEvent) {
+  pickPress = null;
   // Middle-mouse or space-drag pans the viewport — stop following
-  if (e.button === 1) liveBus.followedSessionId = null;
-  // Swap handles sit on top of the fixture bodies, so they win over select/drag.
+  if (e.button === 1 && features.value.collaboration) liveBus.followedSessionId = null;
+  // Swap handles sit on top of the fixture bodies, so they win over pick/select/drag.
   if (onSwapMouseDown(e, rect())) { updateHoveredFixture(e); updateCursor(e); return; }
+  // Pick mode: remember the press; selection and drag (if offered) still run.
+  if (props.pickable && e.button === 0) {
+    const id = pickableAt(e);
+    if (id !== null) pickPress = { id, x: e.clientX, y: e.clientY };
+  }
   onViewportMouseDown(e, rect());
+}
+
+/** Emits `pick` when the press on a pickable fixture ended without moving. */
+function finishPick(e?: MouseEvent) {
+  const press = pickPress;
+  pickPress = null;
+  if (!press || !e || e.type === 'mouseleave') return;
+  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <= PICK_CLICK_PX) emit('pick', press.id);
 }
 
 /**
@@ -356,9 +462,22 @@ function handleMouseDown(e: MouseEvent) {
 function handleContextMenu(e: MouseEvent) {
   e.preventDefault();
   const r = rect();
-  if (tryDeleteHandleAt(e.clientX - r.left, e.clientY - r.top)) {
+  const vx = e.clientX - r.left;
+  const vy = e.clientY - r.top;
+  if (features.value.kindHandles && tryDeleteHandleAt(vx, vy)) {
     fixtureCanvas.value?.sync();
+    return;
   }
+  // Report the target (embedded views build their own menu from it).
+  const hit = fixtureCanvas.value?.hitTestStack(vx, vy)[0];
+  const fixture = hit ? props.fixtures.find(f => String(f.id) === hit) : undefined;
+  const world = viewportToWorld(vx, vy);
+  emit('canvas-context', {
+    id: fixture?.id ?? null,
+    position: { x: world.x / WORLD_WIDTH, y: world.y / WORLD_HEIGHT },
+    clientX: e.clientX,
+    clientY: e.clientY,
+  });
 }
 
 /**
@@ -372,6 +491,7 @@ function handleContextMenu(e: MouseEvent) {
  * behaviour kicks in.
  */
 function handleKeyDown(e: KeyboardEvent) {
+  if (!features.value.kindHandles) return;
   if (e.key !== 'Backspace' && e.key !== 'Delete') return;
   const target = e.target as HTMLElement | null;
   if (target && (
@@ -394,7 +514,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeyDown, { capture: true });
 });
 // ─── Hover (mirrored as a row highlight in the scene sidebar) ────────────────
-const canvasHover = useCanvasHoverStore();
+const canvasHoverStore = useCanvasHoverStore();
+/** The sidebar hover, only when this canvas publishes it (`hoverSync`). */
+const canvasHover = {
+  setHovered: (id: string | null, swap?: boolean) => { if (features.value.hoverSync) canvasHoverStore.setHovered(id, swap); },
+};
 
 /**
  * Publishes the fixture under the pointer so the sidebar can highlight its row.
@@ -416,12 +540,19 @@ onBeforeUnmount(() => canvasHover.setHovered(null));
 function handleMouseMove(e: MouseEvent) {
   // Swap state first, so the hover reflects this move's partner.
   if (onSwapMouseMove(e, rect())) { updateHoveredFixture(e); updateCursor(e); return; }
-  updateHoveredFixture(e);
-  onMouseMove(e, rect());
-  const t = interaction.value.type;
-  if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync();
-  updateCursor(e);
+  if (effectOwnsPointer.value) {
+    // Rule 13: no fixture hover while the effect overlay owns the pointer.
+    canvasHover.setHovered(null);
+    cursor.value = 'default';
+  } else {
+    updateHoveredFixture(e);
+    onMouseMove(e, rect());
+    const t = interaction.value.type;
+    if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync();
+    updateCursor(e);
+  }
 
+  if (!features.value.collaboration) return;
   // Broadcast cursor position (bus throttles via rAF internally)
   const r = rect();
   const world = viewportToWorld(e.clientX - r.left, e.clientY - r.top);
@@ -440,6 +571,7 @@ function handleMouseMove(e: MouseEvent) {
   }
 }
 function handleMouseUp(e?: MouseEvent) {
+  finishPick(e);
   if (e?.type === 'mouseleave') canvasHover.setHovered(null);
   // Leaving the viewport cancels a swap preview instead of committing it.
   if (onSwapMouseUp(e?.type === 'mouseleave')) {
@@ -468,6 +600,9 @@ function handleMouseUp(e?: MouseEvent) {
     @mouseup="handleMouseUp"
     @mouseleave="handleMouseUp"
     @contextmenu="handleContextMenu"
+    @dragover="features.sceneDrop && onSceneDragOver($event)"
+    @dragleave="features.sceneDrop && onSceneDragLeave($event)"
+    @drop="features.sceneDrop && onSceneDrop($event)"
   >
     <!-- WASM Canvas: grid, fixture glows, borders, marquee -->
     <FixtureCanvas
@@ -482,6 +617,11 @@ function handleMouseUp(e?: MouseEvent) {
       :world-height="WORLD_HEIGHT"
       :viewport-width="editorWidth"
       :viewport-height="editorHeight"
+      :renderer="renderer"
+      :muted-ids="mutedIds"
+      :highlight-ids="highlightIds"
+      :marks="marks"
+      :always-labels="features.labels === 'always'"
     />
 
     <!-- Shift line-select tool: the virtual line drawn across fixtures -->
@@ -577,78 +717,42 @@ function handleMouseUp(e?: MouseEvent) {
       />
     </svg>
 
-    <!-- Distribution of the active modifier: rank badges, group colors, head arrows -->
-    <DistributionOverlay
-      v-if="activeModifier?.distribution && !orderToolActive"
-      :fixtures="fixtures"
-      :modifier="activeModifier"
-      :world-width="WORLD_WIDTH"
-      :world-height="WORLD_HEIGHT"
-      :world-to-viewport="worldToViewport"
+    <!-- Sidebar drag: outline of every fixture in the group the drop would land in -->
+    <svg
+      v-if="dropHighlights.length > 0"
+      class="absolute inset-0 w-full h-full pointer-events-none"
+    >
+      <rect
+        v-for="h in dropHighlights"
+        :key="`dh-${h.id}`"
+        :x="-h.halfW" :y="-h.halfH"
+        :width="h.halfW * 2" :height="h.halfH * 2"
+        rx="4"
+        :transform="`translate(${h.x} ${h.y}) rotate(${h.rotation})`"
+        fill="color-mix(in oklab, var(--primary) 15%, transparent)"
+        stroke="var(--primary, #3b82f6)"
+        stroke-width="1.5"
+      />
+    </svg>
+
+    <!-- Effect editor (plan §4.3): motion glyphs, handles, tool gestures; owns the pointer in Motion/Texture -->
+    <EffectCanvasOverlay
+      v-if="features.effectOverlay"
+      :editor-width="editorWidth"
+      :editor-height="editorHeight"
       :camera="camera"
-    />
-    <OrderTool
-      v-if="orderToolActive && activeModifier"
-      :modifier="activeModifier"
-      :fixtures="fixtures"
       :world-width="WORLD_WIDTH"
       :world-height="WORLD_HEIGHT"
-      :viewport-to-world="viewportToWorld"
       :world-to-viewport="worldToViewport"
-      :hit-test="(vx, vy) => fixtureCanvas?.hitTest(vx, vy)"
-      @change="handleOrderChange"
-      @done="distributionTool.stop()"
+      :hit-test-fixture="hitTestFixture"
+      :member-toggle="effectMembership.toggle"
+      :member-hint="effectMembership.hint"
+      @fixture-click="onOverlayFixtureClick"
     />
 
     <!-- Collaborator cursors + remote selections -->
-    <CollaboratorCursors :camera="camera" />
+    <CollaboratorCursors v-if="features.collaboration" :camera="camera" />
 
-    <!-- Active modifier field preview while dragging spatial handles (preview pool) -->
-    <div
-      v-if="isSpatialDragging && activeModifier"
-      class="absolute left-0 top-0 pointer-events-none"
-      :style="{
-        width: `${WORLD_WIDTH}px`,
-        height: `${WORLD_HEIGHT}px`,
-        transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.scale})`,
-        transformOrigin: '0 0',
-      }"
-    >
-      <ModifierFieldOverlay :modifier="activeModifier" :bpm="effectEngine?.globalBpm.value ?? 120" />
-    </div>
-
-    <FixtureEditorSpatialControls
-      v-if="activeModifier && !orderToolActive && activeModifier.distribution?.scope === 'across' && ['linear', 'radial', 'conical'].includes(activeModifier.distribution.mode)"
-      :viewport-el="viewportEl"
-      :editor-width="editorWidth"
-      :editor-height="editorHeight"
-      :camera="camera"
-      :active-modifier="activeModifier"
-      :world-width="WORLD_WIDTH"
-      :world-height="WORLD_HEIGHT"
-      :world-to-viewport="worldToViewport"
-      @dragStart="handleSpatialDragStart"
-      @modifierChange="handleModifierChange"
-      @modifierDragEnd="handleModifierDragEnd"
-      @redraw="() => { engineStore.flushEngineOutput?.(); fixtureCanvas?.draw(); }"
-    />
-
-    <!-- Canvas hints (plan M4): handles of the active modifier's hinted params, any distribution mode -->
-    <ModifierCanvasHandles
-      v-if="activeModifier && !orderToolActive"
-      :viewport-el="viewportEl"
-      :editor-width="editorWidth"
-      :editor-height="editorHeight"
-      :camera="camera"
-      :active-modifier="activeModifier"
-      :world-width="WORLD_WIDTH"
-      :world-height="WORLD_HEIGHT"
-      :world-to-viewport="worldToViewport"
-      @dragStart="handleSpatialDragStart"
-      @modifierChange="handleModifierChange"
-      @modifierDragEnd="handleModifierDragEnd"
-      @redraw="() => { engineStore.flushEngineOutput?.(); fixtureCanvas?.draw(); }"
-    />
   </div>
 </template>
 

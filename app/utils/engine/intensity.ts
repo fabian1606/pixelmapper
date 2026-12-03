@@ -4,7 +4,7 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 //
 // Master and group dimmer faders don't touch channel values: they become
 // per-channel factors the engine applies after chasers and modifiers
-// (TYPE_INTENSITY_BIN 0x17). Presets, color variants and effects keep running
+// (TYPE_INTENSITY_BIN 0x18). Presets, color variants and effects keep running
 // underneath, nothing can reset the faders, and every output — DMX, 2D canvas
 // preview, 3D — shows the dimmed level.
 //
@@ -50,7 +50,7 @@ export function buildIntensityEntries(
   return entries;
 }
 
-/** Encodes the 0x17 payload: `u32 count; { u32 dmxIndex; f32 factor }`. */
+/** Encodes the 0x18 payload: `u32 count; { u32 dmxIndex; f32 factor }`. */
 export function encodeIntensity(entries: readonly [number, number][]): Uint8Array {
   const view = new DataView(new ArrayBuffer(4 + entries.length * 8));
   view.setUint32(0, entries.length, true);

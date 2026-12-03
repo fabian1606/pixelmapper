@@ -8,7 +8,9 @@
  * One instance per app (see `shared.ts`). Connects, checks the `hello`
  * version, reconnects with exponential backoff, correlates commands with
  * results, fans out events, keeps poll targets across reconnects and sends
- * DMX as one binary frame set per rendered frame. Builds no Art-Net packets.
+ * DMX as one binary frame set per rendered frame — unless the transport
+ * says the engine host owns the DMX (`ownsDmx`, worker relay in the
+ * browser, ADR 0005 D5). Builds no Art-Net packets.
  *
  * Results are correlated by `id` only: the bridge runs network commands
  * (RDM, TOD, ArtAddress, …) concurrently, so their replies may overtake each
@@ -198,10 +200,20 @@ export class WsBridgeBackend implements ArtNetBackend {
   }
 
   sendDmx(target: DmxTarget, data: Uint8Array): void {
-    if (!this.handshaken) return;
+    // On a relayed connection the engine host owns routes and frame sets.
+    if (!this.handshaken || this.transport?.ownsDmx) return;
     const refused = this.router.queue(target, data);
     if (refused) return this.reportRefusedTarget(target, refused);
     if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => this.flush());
+  }
+
+  releaseDmx(targets: readonly DmxTarget[]): void {
+    if (!this.router.release(targets)) return;
+    // Not connected: the next session starts with the (reduced) table anyway.
+    // Relayed: this backend never sent routes, the engine host owns them.
+    if (!this.handshaken || this.transport?.ownsDmx || this.flushScheduled) return;
     this.flushScheduled = true;
     queueMicrotask(() => this.flush());
   }
@@ -325,6 +337,8 @@ export class WsBridgeBackend implements ArtNetBackend {
         if (this.session !== session) return;
         this.handshaken = true;
         this.attempts = 0;
+        // Relay: the engine host may start sending frame sets now.
+        this.transport?.markReady?.();
         this.dmxError.value = null;
         this.refusedTargets.clear();
         for (const ip of this.pollTargets.keys()) this.fireAndForget('addPollTarget', { ip });

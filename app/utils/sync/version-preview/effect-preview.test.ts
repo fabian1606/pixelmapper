@@ -117,7 +117,7 @@ describe('effect text', () => {
     expect(formatSpeed({ mode: 'time', timeMs: 500 })).toBe('500 ms');
     expect(formatSpeed({ mode: 'beat', beatValue: 0.25 })).toBe('1/4 beat');
     expect(formatSpeed({ mode: 'beat', beatValue: 2 })).toBe('2 beats');
-    expect(formatSpeed({ mode: 'infinite' })).toBe('∞');
+    expect(formatSpeed({ mode: 'beat', beatValue: 0 })).toBeNull();
   });
 });
 

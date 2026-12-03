@@ -9,7 +9,7 @@ import { buildModifiersBin, TYPE_MODIFIERS_BIN } from '~/utils/connectors/binary
 import { getManifest } from '~/utils/plugins/plugin-store';
 import { Fixture } from '~/utils/engine/core/fixture';
 
-/** Decodes the distribution blocks of a v2 modifiers packet (test helper, mirrors bin_protocol.rs). */
+/** Decodes the view and distribution blocks of a v3 modifiers packet (test helper, mirrors bin_protocol.rs). */
 function decode(packet: Uint8Array) {
   const v = new DataView(packet.buffer, packet.byteOffset + 5);
   let o = 0;
@@ -21,7 +21,9 @@ function decode(packet: Uint8Array) {
   const count = u16();
   const out = [];
   for (let i = 0; i < count; i++) {
-    u32(); u16(); u8(); u8(); u8(); f32(); // key, plugin, signature, output, blend, strength
+    u32(); // key
+    const view = u8(); // v3: view face id
+    u16(); u8(); u8(); u8(); f32(); // plugin, signature, output, blend, strength
     u8(); f32(); f32(); f32(); // speed
     const dist = {
       scope: u8(), mode: u8(), origin: [f32(), f32()], end: [f32(), f32()], reverse: u8(),
@@ -35,7 +37,7 @@ function decode(packet: Uint8Array) {
     o += maskBytes;
     const nParams = u16();
     const params = Array.from({ length: nParams }, f32);
-    out.push({ dist, params });
+    out.push({ view, dist, params });
   }
   return { version, instances: out, size: packet.length };
 }
@@ -88,8 +90,8 @@ describe('buildModifiersBin', () => {
     expect(packet[0]).toBe(0xaa);
     expect(packet[1]).toBe(0x55);
     expect(packet[2]).toBe(TYPE_MODIFIERS_BIN);
-    // Payload: version 2, count 2.
-    expect(packet[5]).toBe(2);
+    // Payload: version 3, count 2.
+    expect(packet[5]).toBe(3);
     expect(packet[6]! | (packet[7]! << 8)).toBe(2);
   });
 
@@ -101,7 +103,7 @@ describe('buildModifiersBin', () => {
   });
 });
 
-describe('buildModifiersBin v2 distribution (M3.4)', () => {
+describe('buildModifiersBin v3 distribution (M3.4)', () => {
   it('round-trips the distribution block and the rank table', () => {
     const fixtures = rowOf(4);
     const m = createModifier(builtinHash(BUILTIN_ALIASES.waveform), {
@@ -113,7 +115,8 @@ describe('buildModifiersBin v2 distribution (M3.4)', () => {
       },
     });
     const { version, instances } = decode(buildModifiersBin([m], fixtures, getManifest).packet);
-    expect(version).toBe(2);
+    expect(version).toBe(3);
+    expect(instances[0]!.view).toBe(0); // no view = top
     const d = instances[0]!.dist;
     expect(d).toMatchObject({ scope: 0, mode: 4, reverse: 1, grouping: 2, n: 3, seed: 9, withinOffset: 0 });
     // Line right → left over the targeted fixtures: f3 first, then f1, f0.
@@ -140,5 +143,34 @@ describe('buildModifiersBin v2 distribution (M3.4)', () => {
     expect(instances[0]!.dist.ranks.length).toBe(200);
     // 8 ordered instances × (200 rank entries + mask + params) — documented budget: < 64 KB.
     expect(size).toBeLessThan(16_000);
+  });
+});
+
+describe('buildModifiersBin view faces (view faces plan, Phase 5)', () => {
+  it('writes the view face byte of every instance', () => {
+    const wave = builtinHash(BUILTIN_ALIASES.waveform);
+    const mods = [createModifier(wave), { ...createModifier(wave), view: 'front' as const }, { ...createModifier(wave), view: 'right' as const }];
+    const { instances } = decode(buildModifiersBin(mods, [], getManifest).packet);
+    expect(instances.map(i => i.view)).toEqual([0, 2, 5]);
+  });
+
+  it('orders ranks on the instance face (front: by height)', () => {
+    // Four fixtures stacked at the same x, z rising with the index.
+    const fixtures = rowOf(4).map((f, i) => {
+      f.fixturePosition = { x: 0.5, y: 0.5 };
+      f.positionZ = 0.1 * i;
+      return f;
+    });
+    const m = {
+      ...createModifier(builtinHash(BUILTIN_ALIASES.waveform), {
+        targetChannels: ['DIMMER'],
+        // Front canvas: v = −z, so a line from v −1 down to v 0 runs from the top to the floor.
+        distribution: { mode: 'order', order: { ranks: {}, line: { a: { x: 0.5, y: -1 }, b: { x: 0.5, y: 0 } }, snap: 0.5 } },
+      }),
+      view: 'front' as const,
+    };
+    const d = decode(buildModifiersBin([m], fixtures, getManifest).packet).instances[0]!.dist;
+    // Highest fixture (f3) first, floor fixture (f0) last.
+    expect(Object.fromEntries(d.ranks)).toEqual({ 3: 0, 2: 1, 1: 2, 0: 3 });
   });
 });

@@ -106,6 +106,26 @@ describe('ArtNetNodeConnector — node binding', () => {
     expect(backend.pollTargets.size).toBe(0);
   });
 
+  it('reaches a known offline node at a new IP by polling it directly', async () => {
+    const { backend, deps } = await setup();
+    const c = create(ArtNetNodeConnector.configForNode(makeNode()), deps);
+    await c.connect();
+    expect(backend.pollTargets.size).toBe(0);
+
+    // The node moved to another subnet: the broadcast poll no longer reaches it.
+    c.applyConfig(ArtNetNodeConnector.reconnectPatch('172.17.16.7'));
+    await nextTick();
+    expect(backend.pollTargets.get('172.17.16.7')).toBe(1);
+    // Still the known node (id kept), not a manual target.
+    expect(c.isManualTarget.value).toBe(false);
+    expect(c.errorMessage.value).toBe('Node offline — polling 172.17.16.7, waiting for its ArtPollReply');
+
+    backend.emit({ type: 'node', node: makeNode({ ip: '172.17.16.7' }) });
+    await nextTick();
+    expect(c.status.value).toBe('connected');
+    expect(c.getConfig()).toMatchObject({ nodeId: '7FF0:8A1B2C3D', ip: '172.17.16.7', manual: true });
+  });
+
   it('keeps per-port mappings when ports change direction', async () => {
     const { backend, deps } = await setup();
     const c = create({ ...ArtNetNodeConnector.configForNode(makeNode()), outputMapping: [10, 11, 12, 13] }, deps);
@@ -138,6 +158,101 @@ describe('ArtNetNodeConnector — DMX out', () => {
     backend.emit({ type: 'nodeGone', nodeId: '7FF0:8A1B2C3D', lastSeen: 0 });
     c.sendFrame(data, 2);
     expect(backend.dmx).toHaveLength(3);
+  });
+});
+
+describe('ArtNetNodeConnector — output sink (ADR 0005 D2)', () => {
+  it('describes the same routes sendFrame uses, through the bridge, and bumps sinkRevision on change', async () => {
+    const { backend, deps } = await setup();
+    backend.emit({ type: 'node', node: makeNode() });
+    const c = create({ ...ArtNetNodeConnector.configForNode(makeNode()), outputMapping: [2, 2, 0, 7] }, deps);
+    expect(c.outputSink()).toBeNull();
+    const before = c.sinkRevision.value;
+    await c.connect();
+    expect(c.sinkRevision.value).toBeGreaterThan(before);
+    expect(c.outputSink()).toEqual({
+      kind: 'artnet',
+      bridge: { transport: 'websocket', url: 'ws://127.0.0.1:7777' },
+      routes: [
+        { universe: 2, target: { nodeId: '7FF0:8A1B2C3D', portAddress: 1 } },
+        { universe: 2, target: { nodeId: '7FF0:8A1B2C3D', portAddress: 2 } },
+        { universe: 7, target: { nodeId: '7FF0:8A1B2C3D', portAddress: 4 } },
+      ],
+      sync: true,
+    });
+
+    // A port switched to input carries no output (like sendFrame).
+    let rev = c.sinkRevision.value;
+    backend.emit({ type: 'node', node: makeNode({ ports: [1, 2, 3, 4].map(b => makePort(b, b, b === 4 ? { direction: 'input' } : {})) }) });
+    await nextTick();
+    await nextTick();
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()?.routes.map(r => r.target)).toEqual([
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 1 },
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 2 },
+    ]);
+
+    // Node offline: the sink stays (the bridge holds the route), with no routes.
+    rev = c.sinkRevision.value;
+    backend.emit({ type: 'nodeGone', nodeId: '7FF0:8A1B2C3D', lastSeen: 0 });
+    await nextTick();
+    await nextTick();
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()?.routes).toEqual([]);
+
+    rev = c.sinkRevision.value;
+    await c.disconnect();
+    expect(c.sinkRevision.value).toBeGreaterThan(rev);
+    expect(c.outputSink()).toBeNull();
+  });
+
+  it('routes a manual target by IP and Port-Address', async () => {
+    const { deps } = await setup();
+    const c = create({ ...ArtNetNodeConnector.configForIp('10.0.0.60'), ...ArtNetNodeConnector.manualOutputsPatch([{ universe: 1, portAddress: 0 }, { universe: 3, portAddress: 17 }]) }, deps);
+    await c.connect();
+    expect(c.outputSink()?.routes).toEqual([
+      { universe: 1, target: { ip: '10.0.0.60', portAddress: 0 } },
+      { universe: 3, target: { ip: '10.0.0.60', portAddress: 17 } },
+    ]);
+  });
+});
+
+describe('ArtNetNodeConnector — hand-over to the output sink (ADR 0005 P7)', () => {
+  it('releases the routes the legacy path used once its sink runs, and on removal', async () => {
+    const { backend, deps } = await setup();
+    backend.emit({ type: 'node', node: makeNode() });
+    const c = create({ ...ArtNetNodeConnector.configForNode(makeNode()), outputMapping: [2, 2, 0, 7] }, deps);
+    await c.connect();
+    const data = new Uint8Array(512).fill(3);
+    c.sendFrame(data, 2);
+    c.sendFrame(data, 2);
+    c.sendFrame(data, 7);
+
+    c.onSinkRunning(true);
+    expect(c.sinkRunning.value).toBe(true);
+    expect(backend.released).toEqual([
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 1 },
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 2 },
+      { nodeId: '7FF0:8A1B2C3D', portAddress: 4 },
+    ]);
+    // Nothing left to release on a second hand-over.
+    c.onSinkRunning(true);
+    expect(backend.released).toHaveLength(3);
+
+    // Back on the legacy path: new legacy routes are released when the connector goes away.
+    c.onSinkRunning(false);
+    expect(c.sinkRunning.value).toBe(false);
+    c.sendFrame(data, 7);
+    await c.disconnect();
+    expect(backend.released.slice(3)).toEqual([{ nodeId: '7FF0:8A1B2C3D', portAddress: 4 }]);
+  });
+
+  it('releases nothing when the legacy path never sent', async () => {
+    const { backend, deps } = await setup();
+    const c = create(ArtNetNodeConnector.configForIp('10.0.0.60'), deps);
+    await c.connect();
+    c.onSinkRunning(true);
+    expect(backend.released).toEqual([]);
   });
 });
 

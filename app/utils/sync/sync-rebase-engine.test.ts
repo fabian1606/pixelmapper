@@ -7,8 +7,10 @@ import { onSyncConflicts, type SyncConflictReport } from '~/utils/sync/sync-conf
 import { SyncPosition } from '~/utils/sync/sync-position';
 import { BEFORE_SYNC_LABEL } from '~/utils/sync/sync-push';
 import { restoreBeforeSync } from '~/utils/sync/sync-restore';
-import { makeState, mod } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, FakePort, makeDeps, readBase, seedBase, setModifiers } from '~/utils/sync/sync-test-kit';
+import { createMotionSegment } from '~/utils/effects/defaults';
+import type { Effect } from '~/utils/effects/types';
+import { eff, makeState, mod, stateWithEffects } from '~/utils/sync/merge/adapters/test-state';
+import { appendRow, FakePort, makeDeps, readBase, seedBase, setEffect, setModifiers } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /** Rebase of offline changes onto concurrent server changes (ADR 0004 §3.2 step 4, D4, D5). */
@@ -52,6 +54,24 @@ async function offlineClient(base: ProjectSnapshot, local: { id: string; type: s
 // ── Rebase ───────────────────────────────────────────────────────────────────
 
 describe('rebase on sync', () => {
+  it('SetEffect: offline motion edit + foreign fixture change and new effect → all survive', async () => {
+    const A = eff('A');
+    const A_motion: Effect = { ...eff('A'), motion: { ...A.motion, items: [createMotionSegment('travel', { id: 's1' })] } };
+    const A_fixtures: Effect = { ...eff('A'), fixtureIds: [1, 2, 3] };
+    const B = eff('B', { category: 'color' });
+    const base = stateWithEffects([A]);
+    const { port } = await offlineClient(base, { id: 'local-e', type: 'SetEffect', payload: setEffect('A', A, A_motion) });
+    server.insert(PID, 'SetEffect', setEffect('A', A, A_fixtures));
+    server.insert(PID, 'SetEffect', setEffect('B', null, B));
+
+    await engine!.requestSync();
+
+    const merged: Effect = { ...A_motion, fixtureIds: [1, 2, 3] };
+    expect((port.state as { effects?: Effect[] }).effects).toEqual([merged, B]);
+    const pushed = server.rowsOf(PID).find(r => r.change_id === 'local-e')!;
+    expect(pushed.payload).toEqual(setEffect('A', A_fixtures, merged));
+  });
+
   it('local edit of A + foreign add of B → both survive; rebased payload is pushed after the safety snapshot', async () => {
     const A1 = mod('A', { speed: 1 });
     const A4 = mod('A', { speed: 4 });

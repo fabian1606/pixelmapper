@@ -13,7 +13,6 @@ import debugSlots from '~~/extensions/_debug-slots/extension';
 import { resetRegistry } from '~/utils/extensions/registry';
 import { installSharedGlobals } from '~/utils/extensions/shared-globals';
 import { Fixture } from '~/utils/engine/core/fixture';
-import { BUILTIN_ALIASES, builtinHash, createModifier } from '~/utils/engine/modifiers';
 
 // ── Slot catalog (plan P7.2) ────────────────────
 // With PM_COLLECT_SLOTS=1 the slots rendered by these mounts (and their
@@ -71,7 +70,7 @@ describe('P1.6 debug-slots labels', () => {
     const FixtureSidebar = (await import('~/components/engine/FixtureSidebar.vue')).default;
     const fixture = makeFixture('a');
     const w = mount(() => h(SidebarProvider, () => h(FixtureSidebar, {
-      nodes: [fixture], selectedIds: new Set<string | number>(), fixtures: [fixture], effects: [],
+      nodes: [fixture], selectedIds: new Set<string | number>(), fixtures: [fixture],
     })), { global, attachTo: document.body });
     await flushPromises();
     const ids = slotIds(w.html());
@@ -116,21 +115,6 @@ describe('P1.6 debug-slots labels', () => {
     // No label (the debug extension labels actions/start/header only), but recorded for the catalog.
     expect(renderedSlots.get('selection:after')).toContain('fixture');
     w.unmount();
-  });
-
-  it('modifier list: modifier rows', async () => {
-    const ChaserModifiersList = (await import('~/components/engine/ChaserModifiersList.vue')).default;
-    const effect = createModifier(builtinHash(BUILTIN_ALIASES.waveform), { targetChannels: ['DIMMER'] });
-    const w = mount(ChaserModifiersList, {
-      props: {
-        activeModifiers: [effect], activeModifier: null, availableChannelTypes: ['DIMMER'],
-        pinnedModifiers: [], pinnedEffectIds: new Set<string>(),
-      },
-      global,
-    });
-    await flushPromises();
-    expect(slotIds(w.html())).toEqual(expect.arrayContaining(['modifiers:header', 'modifiers/modifier:actions']));
-    expect(scopesOf(w.html(), 'modifiers/modifier:actions')).toContain('modifier');
   });
 
   it('library browser: panel + category menu items', async () => {

@@ -102,6 +102,23 @@ export class DmxRouter {
     this.dirty = true;
   }
 
+  /**
+   * Removes the routes of `targets` (and their queued data); returns true
+   * when the table changed, so it is re-sent with the next batch.
+   */
+  release(targets: readonly DmxTarget[]): boolean {
+    let changed = false;
+    for (const target of targets) {
+      const entry = this.routes.get(targetKey(target));
+      if (!entry) continue;
+      this.routes.delete(targetKey(target));
+      this.pending.delete(entry.route);
+      changed = true;
+    }
+    if (changed) this.dirty = true;
+    return changed;
+  }
+
   /** Drops queued universes (connection lost). */
   clearPending(): void {
     this.pending.clear();

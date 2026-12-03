@@ -4,7 +4,7 @@
  *
  * 1. Header — name, IP, identity, firmware, status chips, Identify.
  * 2. Failsafe — one mode for all ports, or “Custom per port”.
- * 3. Ports — toolbar (Add all, Auto-address, Update tubes…) and one flat,
+ * 3. Ports — toolbar (Set up devices…, Update tubes…) and one flat,
  *    collapsible block per port with its essentials, its RDM devices and
  *    its advanced settings (`NodePortBlock`).
  * 4. Network, Device, Advanced — collapsed sections.
@@ -12,7 +12,8 @@
  * Ports are open by default when the node has at most two; every block's
  * open state is remembered per connector. The node's RDM description,
  * `PORTn_ENABLED` and the node-change signal are read once here and shared
- * by all blocks. A click on a device row opens the device dialog.
+ * by all blocks. A click on a device row opens the device dialog. Devices
+ * come into the project only through "Set up devices…" (all nodes).
  */
 import { computed, ref } from 'vue';
 import type { RdmUid } from '../bridge/protocol-model';
@@ -27,9 +28,10 @@ import { failsafePorts, sharedFailsafe } from '../node-config/port-rules';
 import { useNodeChangeSignal } from '../node-config/use-node-change-signal';
 import { provideNodeDescription, useNodeContext } from '../node-config/use-node-context';
 import { usePortEnabled } from '../node-config/use-port-enabled';
-import type { ArtNetNodeConnector } from '../node/node-connector';
+import { ArtNetNodeConnector } from '../node/node-connector';
 import { RDM_SETTINGS_REREAD_MS } from '../rdm/parameter-form/use-rdm-parameter-form';
 import DeviceDialog from '../components/DeviceDialog.vue';
+import SetupDevicesDialog from '../components/setup/SetupDevicesDialog.vue';
 import FirmwareUpdateDialog from '../firmware/FirmwareUpdateDialog.vue';
 import NodeAdvancedSection from '../node-config/NodeAdvancedSection.vue';
 import NodeDeviceSection from '../node-config/NodeDeviceSection.vue';
@@ -39,6 +41,7 @@ import FailsafeGroup from './FailsafeGroup.vue';
 import InfoTip from './InfoTip.vue';
 import NodeCardHeader from './NodeCardHeader.vue';
 import NodePortBlock from './NodePortBlock.vue';
+import NodeReconnectIp from './NodeReconnectIp.vue';
 import { PORTS_OPEN_BY_DEFAULT_MAX, provideCardCollapse } from './use-card-collapse';
 import { useNodeIdentify } from './use-node-identify';
 import { usePortEntries, type PortEntry } from './use-port-entries';
@@ -92,10 +95,8 @@ const devicesOf = (e: PortEntry) => rows.value.filter(r => samePort(r.port, e.po
 /** The port answered TodNak. */
 const noRdmOn = (e: PortEntry) => !!deviceList?.noRdmPorts.value.some(p => samePort(p.port, e.port));
 
-/** New devices of all ports (toolbar Add all). */
-const addable = computed(() => rows.value.filter(r => r.canAdd));
-/** True when Auto-address has something to do. */
-const hasLinked = computed(() => rows.value.some(r => r.fixtureId !== null && r.entry.present));
+/** Devices on this node's ports (Set up devices… needs one). */
+const hasDevices = computed(() => rows.value.some(r => r.entry.present));
 const nodeSummary = computed(() => (actions.summary.value?.scope === 'node' ? actions.summary.value : null));
 
 /** Sets the universe of output `index` (0 = off). */
@@ -107,6 +108,8 @@ function setUniverse(index: number, universe: number) {
 
 /** Device whose dialog is open. */
 const openUid = ref<RdmUid | null>(null);
+/** "Set up devices…" open. */
+const settingUp = ref(false);
 
 // ── Failsafe ───────────────────────────────────
 
@@ -135,6 +138,11 @@ function follow(target: { nodeId: string; ip: string }) {
   emit('change', { nodeId: target.nodeId, ip: target.ip });
 }
 
+/** The node is offline: poll it at the IP the user entered (other subnet, behind a router). */
+function reconnect(ip: string) {
+  emit('change', ArtNetNodeConnector.reconnectPatch(ip));
+}
+
 /** Classes of the toolbar buttons. */
 const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disabled:opacity-50';
 </script>
@@ -143,6 +151,7 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disab
   <div class="flex flex-col gap-2" data-node-card>
     <NodeCardHeader :connector="connector" :identify="nodeId ? identify : null" :online="online" />
     <p v-if="!connected" class="text-[11px] text-muted-foreground">Connect the Art-Net bridge to configure the node.</p>
+    <NodeReconnectIp v-else-if="!node && nodeId" :ip="connector.ip.value" @reconnect="reconnect" />
 
     <FailsafeGroup v-if="showFailsafe && node" :node="node" :backend="backend" :online="online" :custom="failsafeCustom" @update:custom="failsafeChoice = $event" />
 
@@ -152,26 +161,16 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disab
         <span v-if="rdmSupported" class="ml-auto flex flex-wrap items-center justify-end gap-1" data-port-toolbar>
           <template v-if="runtime">
             <button
-            type="button"
-            :class="[BUTTON, 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/20']"
-            :disabled="actions.nodeBusy.value || !addable.length"
-            :title="addable.length ? `Add ${addable.length} devices with their current address and mode (one undo step)` : 'No new devices'"
-            data-add-all
-            @click="actions.add(addable.map(r => r.uid))"
-          >
-            Add all
-          </button>
-          <button
-            type="button"
-            :class="[BUTTON, 'border-border hover:bg-accent']"
-            :disabled="actions.nodeBusy.value || !hasLinked"
-            title="Re-address all linked devices of this node gap-free in canvas order"
-            data-auto-address
-            @click="actions.autoAddressNode()"
-          >
-            Auto-address
-          </button>
-            <InfoTip topic="autoAddress" />
+              type="button"
+              :class="[BUTTON, 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/20']"
+              :disabled="!hasDevices"
+              :title="hasDevices ? 'Place the RDM devices of all nodes on the canvas and set their modes and addresses' : 'No RDM devices found'"
+              data-setup-devices
+              @click="settingUp = true"
+            >
+              Set up devices…
+            </button>
+            <InfoTip topic="setupDevices" />
           </template>
           <button
             type="button"
@@ -223,13 +222,13 @@ const BUTTON = 'px-1.5 py-0.5 rounded border transition-colors text-[11px] disab
     </div>
 
     <FirmwareUpdateDialog v-if="nodeId && rdmSupported" v-model:open="firmwareOpen" :node-id="nodeId" :backend="backend" :manager="manager" :read-tube="readTube" />
+    <SetupDevicesDialog v-if="settingUp && runtime" :runtime="runtime" @close="settingUp = false" />
     <DeviceDialog
       v-if="openUid"
       :open="!!openUid"
       :uid="openUid"
       :runtime="runtime"
       @update:open="(v: boolean) => { if (!v) openUid = null; }"
-      @add="openUid && actions.add([openUid])"
     />
   </div>
 </template>

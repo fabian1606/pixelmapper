@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { diffSnapshots } from '~/utils/sync/version-diff';
 import { flattenScene } from './scene';
 import { humanize } from './compare';
+import { createEffect, createMotionSegment } from '~/utils/effects/defaults';
 
 // ── Builders ─────────────────────────────────────────────────────────────────
 
@@ -125,6 +126,24 @@ describe('diffSnapshots › entities', () => {
     expect(d.modifiers.added).toEqual([{ id: 'd', name: 'd' }]);
     expect(d.modifiers.removed).toEqual([{ id: 'b', name: 'b' }]);
     expect(d.modifiers.reordered).toBe(true);
+  });
+
+  it('effects: added, removed and changed layers; named by category and fixture count', () => {
+    const e1 = createEffect('intensity', 'motion', [1, 2], 'e1');
+    const e2 = createEffect('color', 'motion', [3], 'e2');
+    const e1Changed = {
+      ...e1,
+      fixtureIds: [1, 2, 3],
+      motion: { ...e1.motion, items: [createMotionSegment('travel', { id: 's1' })] },
+    };
+    const e3 = createEffect('position', 'motion', [4, 5], 'e3');
+    const d = diffSnapshots(snap({ effects: [e1, e2] }), snap({ effects: [e1Changed, e3] }));
+    expect(d.effects.added).toEqual([{ id: 'e3', name: 'Position · 2 fixtures' }]);
+    expect(d.effects.removed).toEqual([{ id: 'e2', name: 'Color · 1 fixture' }]);
+    expect(d.effects.changed).toEqual([{ id: 'e1', name: 'Intensity · 3 fixtures', fields: ['fixtures', 'motion'], previousName: 'Intensity · 2 fixtures' }]);
+    expect(d.empty).toBe(false);
+    // `effects` is an entity list, never a project setting.
+    expect(d.settings).toEqual([]);
   });
 
   it('presets: added, removed, overwritten (createdAt ignored)', () => {

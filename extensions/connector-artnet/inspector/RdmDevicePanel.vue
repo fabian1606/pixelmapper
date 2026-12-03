@@ -10,8 +10,8 @@
  *   panel unmounts), DEVICE_LABEL, the further parameters (generic form);
  * - with `patchEditable`: the device's DMX address and personality
  *   (`RdmPatchFields`: device first, an effectively linked fixture follows);
- * - “Update firmware…” for our tubes, Unlink / Re-link with a fixture, and
- *   *Add* (emitted) for a present device that is not on the canvas yet.
+ * - “Update firmware…” for our tubes and Unlink / Re-link with a fixture
+ *   (devices are placed through “Set up devices…”).
  *
  * Laid out for the narrow sidebar: long values truncated with a tooltip.
  * With `compact` (inspector) only the Mismatch actions stay visible; the rest
@@ -32,7 +32,7 @@ import { deviceStoreTubeReader } from '../firmware/device-store-reader';
 import { uidManufacturer } from '../rdm/parameter-form/parameter-fields';
 import TubeFirmwareButton from '../firmware/TubeFirmwareButton.vue';
 import RdmParameterForm from '../rdm/parameter-form/RdmParameterForm.vue';
-import { canAddDevice, devicePortText, firmwareText, portText } from './device-panel-info';
+import { devicePortText, firmwareText, portText } from './device-panel-info';
 import IdentifyButton from './IdentifyButton.vue';
 import RdmDeviceLabelField from './RdmDeviceLabelField.vue';
 import RdmPatchFields from './RdmPatchFields.vue';
@@ -52,11 +52,6 @@ const props = withDefaults(defineProps<{
   /** Fold everything but the Mismatch actions into a collapsed “Details” block (inspector). */
   compact?: boolean;
 }>(), { runtime: undefined, patchEditable: false, showKind: true, compact: false });
-
-const emit = defineEmits<{
-  /** “Add”: put the device on the canvas with its current address and mode (the parent runs it). */
-  add: [];
-}>();
 
 /** PIDs this panel shows itself (or that are fixture fields): not in the generic form. */
 const OWN_PIDS = [RDM_PID.DEVICE_LABEL, RDM_PID.IDENTIFY_DEVICE, RDM_PID.SOFTWARE_VERSION_LABEL, RDM_PID.DMX_START_ADDRESS, RDM_PID.DMX_PERSONALITY];
@@ -94,7 +89,7 @@ const statusText = computed(() => {
   if (!runtime) return 'Device features are not active.';
   const s = state.value;
   if (s) return s.status.reasons.join(' · ') || 'Address and mode changes are sent to the device.';
-  return device.value?.present ? 'Use Add to put it on the canvas with its current address and mode.' : 'Not on the canvas, and not in the last device list of its port.';
+  return device.value?.present ? 'Not placed yet: use Set up devices… on the Connectors page.' : 'Not on the canvas, and not in the last device list of its port.';
 });
 
 /** Node port (of the link, else where the device was last listed) with its universe. */
@@ -137,7 +132,6 @@ const readTube = deviceStoreTubeReader(runtime?.store ?? null, backend);
 const identify = useDeviceIdentify(runtime?.store ?? null, () => props.uid);
 const { on: identifying, busy: identifyBusy, error: identifyError } = identify;
 
-const canAdd = computed(() => canAddDevice(device.value, props.fixtureId));
 
 // ── Mismatch, Unlink / Re-link ─────────────────
 
@@ -208,16 +202,6 @@ async function runLink(action: (runtime: DeviceRuntime, fixtureId: FixtureId) =>
         <p v-else-if="device?.loading" class="text-[11px] text-muted-foreground">Reading the device…</p>
         <div class="flex flex-wrap items-center gap-2">
           <TubeFirmwareButton v-if="firmwareUpdatable && nodeId" :node-id="nodeId" :uid="uid" :backend="backend" :read-tube="readTube" />
-          <button
-            v-if="canAdd"
-            type="button"
-            :class="['ml-auto', PRIMARY]"
-            title="Add the device to the canvas with its current address and mode"
-            data-add-device
-            @click="emit('add')"
-          >
-            Add
-          </button>
           <template v-if="state">
             <button
               v-if="state.effective"

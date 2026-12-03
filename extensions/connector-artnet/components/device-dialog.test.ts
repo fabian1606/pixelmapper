@@ -49,10 +49,9 @@ async function tube(linked: boolean): Promise<FixtureId | null> {
   return h.runtime.fixturesOfUid(A)[0]!.fixtureId;
 }
 
-/** Mounts the dialog for A with `v-model:open` in a host; records `add`. */
+/** Mounts the dialog for A with `v-model:open` in a host. */
 async function mountDialog() {
   const open = ref(true);
-  const adds = ref(0);
   const Host = defineComponent({
     setup() {
       return () => render(DeviceDialog, {
@@ -60,13 +59,12 @@ async function mountDialog() {
         'runtime': h.runtime,
         'open': open.value,
         'onUpdate:open': (v: boolean) => { open.value = v; },
-        'onAdd': () => { adds.value++; },
       });
     },
   });
   const wrapper = mount(Host, { attachTo: document.body });
   await refresh();
-  return { wrapper, open, adds };
+  return { wrapper, open };
 }
 
 /** Types `value` into the device's address field and commits it (Enter). */
@@ -146,13 +144,12 @@ describe('DeviceDialog', () => {
     wrapper.unmount();
   });
 
-  it('offers Add for a device that is not on the canvas', async () => {
+  it('points an unplaced device to Set up devices', async () => {
     await tube(false);
-    const { wrapper, adds } = await mountDialog();
-    expect(q('[data-rdm-status]').text()).toBe('Use Add to put it on the canvas with its current address and mode.');
+    const { wrapper } = await mountDialog();
+    expect(q('[data-rdm-status]').text()).toBe('Not placed yet: use Set up devices… on the Connectors page.');
     expect(document.body.querySelector('[data-unlink]')).toBeNull();
-    await q('[data-add-device]').trigger('click');
-    expect(adds.value).toBe(1);
+    expect(document.body.querySelector('[data-add-device]')).toBeNull();
     // Without a fixture an address edit only changes the device.
     await commitAddress('40');
     await refresh();

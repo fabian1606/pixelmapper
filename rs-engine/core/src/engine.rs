@@ -3,22 +3,32 @@
 // Render pipeline per frame (ADR §6.5):
 //   1. tempo layers: base beat (piecewise BPM clock + tap nudges), then the
 //      speed multiplier (speed_layer.rs) → effective beat and speed time,
-//   2. base values from chasers,
-//   3. for each modifier instance in list order: collect samples for its
+//   2. base values from chasers (steps, timing per effect-editor plan §2.3),
+//   3. effects: motion mask and textures on intensity channels (effects.rs),
+//   4. for each modifier instance in list order: collect samples for its
 //      signature (scalar channels / rgb heads / pan-tilt heads), compute
 //      phase and seeds, run the plugin through `ModifierRuntime`, blend,
-//   4. intensity: scale channels by their factor (master / group dimmers),
-//   5. write the DMX buffer with per-channel range remapping.
+//   5. intensity: scale channels by their factor (master / group dimmers),
+//   6. write the DMX buffer with per-channel range remapping,
+//   7. output layers: fader overrides, then the highlight blink
+//      (output_layers.rs, ADR 0005 D1) — `dmx_buffer` is the final output.
 // Modifiers themselves live in content plugins; the core only orchestrates.
+// Effects and instances compute on the projection of the heads onto their
+// view face (view faces plan, Phase 5): `views` caches the projected
+// positions and a room per face in use; `top` uses the world x/y directly.
 
 use crate::beat_clock::BeatClock;
 use crate::speed_layer::SpeedLayer;
 use crate::distribution::Distribution;
+use crate::effects::{render_effects, EffectDef, EffectsFrame};
+use crate::output_layers::OutputLayers;
 use crate::phase::{phase_speed, speed_phase};
 use crate::room::Room;
 use crate::runtime::{ctx, sample, FrameCtx, ModifierRuntime, NullRuntime, PluginRef, Sample};
 use crate::signatures::{from_dmx16, remap_range, rgb_read, rgb_write, to_dmx16, ColorSystem, Signature};
+use crate::timing::{chaser_step_position, length_in_unit};
 use crate::types::{BlendMode, ChaserConfig, OutputMode, RenderTarget, SpeedConfig, SpeedMode};
+use crate::view::{face_bit, ViewCache, ViewFace, VIEW_FACE_COUNT};
 
 // ── Frame clock ──────────────────────────────────
 
@@ -116,7 +126,7 @@ fn fmix32(mut h: u32) -> u32 {
 }
 
 /// Stable 24-bit seed of (fixture, head, instance).
-fn sample_seed(id_hash: u32, head: usize, key: u32) -> u32 {
+pub(crate) fn sample_seed(id_hash: u32, head: usize, key: u32) -> u32 {
     fmix32(id_hash ^ (head as u32).wrapping_mul(0x9e37_79b1) ^ key.wrapping_mul(0x85eb_ca6b)) & 0x00ff_ffff
 }
 
@@ -209,6 +219,8 @@ pub struct ModifierInstance {
     /// Targeted fixtures by group index (`None` = all).
     pub fixture_mask: Option<Vec<bool>>,
     pub params: Vec<f32>,
+    /// View face the instance computes in (sample x/y, distribution, room).
+    pub view: ViewFace,
     /// Set after a runtime error; cleared when plugin/params change.
     pub disabled: bool,
 }
@@ -289,10 +301,17 @@ pub struct EffectEngine {
     /// Fixture id hashes by group index.
     pub fixture_hashes: Vec<u32>,
     pub instances: Vec<ModifierInstance>,
+    /// Motion/texture effects (packet 0x17, effect editor).
+    pub effects: Vec<EffectDef>,
+    /// Beat time of the last rendered frame (frame messages, timeline playhead).
+    pub last_beat_time: f32,
     /// v1.3: bounding box of all channel positions (rebuilt on layout sync).
     pub room: Room,
     /// v1.3: meters per normalized world unit (layout packet header).
     pub meters_per_unit: f32,
+    /// Projected positions and rooms per view face (cleared on layout sync,
+    /// built for the faces in use before a frame renders).
+    pub views: ViewCache,
     runtime: Box<dyn ModifierRuntime>,
     // Scratch buffers reused every frame.
     refs: Vec<SampleRef>,
@@ -306,6 +325,12 @@ pub struct EffectEngine {
     /// Intensity factors (dmx index, 0..1) from master / group dimmers,
     /// applied after the modifiers. Channels not listed stay at full.
     intensity: Vec<(usize, f32)>,
+    /// Fader overrides + highlight written onto `dmx_buffer` after the remap
+    /// (packets 0x19 / 0x1A; ADR 0005 D1).
+    pub output: OutputLayers,
+    /// Host wall clock (ms since the Unix epoch) of the next frame; drives
+    /// the highlight blink phase (`set_wall_clock`).
+    wall_ms: f64,
 }
 
 impl Default for EffectEngine {
@@ -332,8 +357,11 @@ impl EffectEngine {
             heads: Vec::new(),
             fixture_hashes: Vec::new(),
             instances: Vec::new(),
+            effects: Vec::new(),
+            last_beat_time: 0.0,
             room: Room::default(),
             meters_per_unit: 0.0,
+            views: ViewCache::default(),
             runtime,
             refs: Vec::new(),
             samples: Vec::new(),
@@ -342,6 +370,8 @@ impl EffectEngine {
             target_head: Vec::new(),
             perms: std::collections::HashMap::new(),
             intensity: Vec::new(),
+            output: OutputLayers::default(),
+            wall_ms: 0.0,
         }
     }
 
@@ -404,7 +434,10 @@ impl EffectEngine {
             0x14 => crate::bin_protocol::parse_layout_bin(self, data),
             0x15 => crate::bin_protocol::parse_channels_bin(self, data),
             0x16 => crate::bin_protocol::parse_modifiers_bin(self, data),
-            0x17 => crate::bin_protocol::parse_intensity_bin(self, data),
+            0x17 => crate::bin_protocol::parse_effects_bin(self, data),
+            0x18 => crate::bin_protocol::parse_intensity_bin(self, data),
+            0x19 => crate::bin_protocol::parse_overrides_bin(self, data),
+            0x1A => crate::bin_protocol::parse_highlight_bin(self, data),
             _ => -1,
         }
     }
@@ -445,6 +478,8 @@ impl EffectEngine {
         }
         self.heads = build_heads(&self.targets);
         self.room = Room::from_points(self.targets.iter().map(|t| (t.world_x, t.world_y)), self.meters_per_unit);
+        // Projections depend on the positions: rebuilt on the next frame.
+        self.views.clear();
         // Head count per fixture for scalar samples.
         let mut counts = vec![1usize; self.fixture_hashes.len()];
         for h in &self.heads {
@@ -464,6 +499,13 @@ impl EffectEngine {
     /// underneath and every output (DMX, preview) shows the dimmed level.
     pub fn set_intensity(&mut self, entries: Vec<(usize, f32)>) {
         self.intensity = entries.into_iter().map(|(i, f)| (i, f.clamp(0.0, 1.0))).collect();
+    }
+
+    /// Sets the host wall clock (ms since the Unix epoch) used by the next
+    /// `render` for the highlight blink phase (see output_layers.rs). Hosts
+    /// call it before every render; f64 keeps millisecond precision.
+    pub fn set_wall_clock(&mut self, wall_ms: f64) {
+        self.wall_ms = wall_ms;
     }
 
     /// Updates chaser configs of channels.
@@ -505,6 +547,11 @@ impl EffectEngine {
         self.instances = prepared;
     }
 
+    /// Replaces the effect list (packet 0x17).
+    pub fn sync_effects(&mut self, effects: Vec<EffectDef>) {
+        self.effects = effects;
+    }
+
     /// Re-enables disabled instances (e.g. after plugins were (re)loaded).
     pub fn retry_disabled(&mut self) {
         for i in 0..self.instances.len() {
@@ -518,38 +565,24 @@ impl EffectEngine {
 
     // ── Render helpers ───────────────────────────
 
-    fn resolve_speed_to_ms(speed: &SpeedConfig, bpm: f32) -> f32 {
-        match speed.mode {
-            SpeedMode::Infinite => f32::INFINITY,
-            SpeedMode::Time => speed.time_ms,
-            SpeedMode::Beat => (60000.0 / bpm) * speed.beat_value,
-        }
-    }
-
-    /// Chaser value of a target at `time_ms`.
-    fn chaser_value(chaser: &ChaserConfig, time_ms: f32, bpm: f32) -> f32 {
+    /// Chaser value of a target (effect-editor plan §2.3): the step at the
+    /// layer clock (beat time + offset, or ms) with per-step lengths,
+    /// playback and the common cycle. A step fades in from the previous step
+    /// (in play order) over the fade duration, as before; a single step, a
+    /// stopped chaser or a section without length is static.
+    pub fn chaser_value(chaser: &ChaserConfig, time_ms: f32, beat_time: f32, bpm: f32) -> f32 {
         let step = |i: usize| *chaser.step_values.get(i).unwrap_or(&0.0);
         let active = chaser.active_edit_step.min(chaser.step_values.len().saturating_sub(1));
         if !chaser.is_playing || chaser.steps_count <= 1 {
             return step(active);
         }
-        let step_ms = Self::resolve_speed_to_ms(&chaser.step_duration, bpm);
-        let fade_ms = Self::resolve_speed_to_ms(&chaser.fade_duration, bpm);
-        if step_ms.is_infinite() {
+        let Some(pos) = chaser_step_position(chaser, beat_time, time_ms) else {
             return step(active);
-        }
-        let offset_ms = if chaser.step_duration.mode == SpeedMode::Beat {
-            chaser.step_duration.beat_offset * 60000.0 / bpm
-        } else {
-            0.0
         };
-        let cycle = step_ms * chaser.steps_count as f32;
-        let t = (time_ms + offset_ms).max(0.0) % cycle;
-        let current = (t / step_ms).floor() as usize;
-        let next = (current + 1) % chaser.steps_count;
-        let in_step = t % step_ms;
-        let factor = if fade_ms > 0.0 && in_step < fade_ms { in_step / fade_ms } else { 1.0 };
-        step(current) + (step(next) - step(current)) * factor
+        // Fade length in the step unit (beats or ms).
+        let fade = length_in_unit(&chaser.fade_duration, chaser.step_duration.mode, bpm).max(0.0);
+        let factor = if fade > 0.0 && pos.in_step < fade { pos.in_step / fade } else { 1.0 };
+        step(pos.prev) + (step(pos.index) - step(pos.prev)) * factor
     }
 
     /// Normalized value of a (coarse, fine) pair in `buf`.
@@ -691,6 +724,28 @@ impl EffectEngine {
         }
     }
 
+    // ── View faces ───────────────────────────────
+
+    /// Builds the projection cache of every face an effect or an active
+    /// instance uses (no-op once cached; `top` needs none).
+    fn ensure_views(&mut self) {
+        // Face set: every segment / texture face of every effect, plus the
+        // face of every active instance.
+        let effect_faces = self.effects.iter().fold(0u8, |a, e| a | e.faces());
+        let faces = self.instances.iter().filter(|i| !i.disabled).fold(effect_faces, |a, i| a | face_bit(i.view));
+        for face in (0..VIEW_FACE_COUNT as u8).filter(|id| faces & (1 << id) != 0).map(ViewFace::from_id) {
+            if face == ViewFace::Top || self.views.is_cached(face) {
+                continue;
+            }
+            self.views.ensure(
+                face,
+                self.targets.iter().map(|t| (t.world_x, t.world_y, t.world_z)),
+                self.heads.iter().map(|h| (h.x, h.y, h.z)),
+                self.meters_per_unit,
+            );
+        }
+    }
+
     // ── Render ───────────────────────────────────
 
     /// Renders one frame at `time_ms` (ms since the clock epoch).
@@ -710,28 +765,42 @@ impl EffectEngine {
         // 1. Base values from chasers (speed time; one beat = 60000 / base bpm of it).
         for t in &self.targets {
             if t.dmx_index >= self.render_buffer.len() { continue; }
-            let v = t.chaser_config.as_ref().map(|c| Self::chaser_value(c, speed_ms, base_bpm)).unwrap_or(0.0).clamp(0.0, 255.0);
+            // Beat-unit steps follow the effective beat, ms-unit steps the speed time
+            // (one beat = 60000 / base bpm of speed time).
+            let v = t.chaser_config.as_ref().map(|c| Self::chaser_value(c, speed_ms, beat_time, base_bpm)).unwrap_or(0.0).clamp(0.0, 255.0);
             self.base_buffer[t.dmx_index] = v;
             self.render_buffer[t.dmx_index] = v;
         }
+        self.last_beat_time = beat_time;
+        self.ensure_views();
 
-        // 2. Modifiers in list order.
+        // 2. Effects: motion mask and textures; the result is the modifiers' base.
+        if !self.effects.is_empty() {
+            let frame = EffectsFrame { targets: &self.targets, fixture_hashes: &self.fixture_hashes, views: &self.views, beat_time, time_ms: speed_ms };
+            render_effects(&self.effects, &frame, &mut self.render_buffer, sample_seed);
+            self.base_buffer.copy_from_slice(&self.render_buffer);
+        }
+
+        // 3. Modifiers in list order.
         for idx in 0..self.instances.len() {
             if !self.instances[idx].disabled {
                 self.render_instance(idx, Clock { time_ms, speed_ms, beat_time, base_bpm, speed });
             }
         }
 
-        // 3. Intensity (master / group dimmers) on top of everything.
+        // 4. Intensity (master / group dimmers) on top of everything.
         for &(i, f) in &self.intensity {
             if let Some(v) = self.render_buffer.get_mut(i) { *v *= f; }
         }
 
-        // 4. DMX output with per-channel range remap.
+        // 5. DMX output with per-channel range remap.
         for t in &self.targets {
             if t.dmx_index >= self.dmx_buffer.len() { continue; }
             self.dmx_buffer[t.dmx_index] = remap_range(self.render_buffer[t.dmx_index], t.range_min, t.range_max) as u8;
         }
+
+        // 6. Output layers (fader overrides, highlight): the final output.
+        self.output.apply(&mut self.dmx_buffer, self.wall_ms);
     }
 
     /// Runs one modifier instance and blends its output.
@@ -772,6 +841,15 @@ impl EffectEngine {
         self.perms.clear();
         let mut max_heads = 1usize;
 
+        // View face: projected positions and room (top = world x/y and the layout room).
+        let face = self.views.face(inst.view);
+        let room = face.map(|f| f.room).unwrap_or(self.room);
+        let project = |cached: Option<(f32, f32)>, x: f32, y: f32, z: f32| match cached {
+            Some(p) => p,
+            None if inst.view == ViewFace::Top => (x, y),
+            None => inst.view.project(x, y, z),
+        };
+
         // Samples (base = working value before this modifier).
         self.samples.clear();
         for &r in &self.refs {
@@ -783,7 +861,8 @@ impl EffectEngine {
                     s.0[sample::CHANNEL_SEED_LO] = (seed & 0xffff) as f32;
                     s.0[sample::CHANNEL_SEED_HI] = (seed >> 16) as f32;
                     s.0[sample::BASE0] = self.render_buffer[t.dmx_index] / 255.0;
-                    (t.group_index, t.head_index, self.target_head.get(i).copied().unwrap_or(1), t.world_x, t.world_y, t.world_z)
+                    let (x, y) = project(face.and_then(|f| f.targets.get(i).copied()), t.world_x, t.world_y, t.world_z);
+                    (t.group_index, t.head_index, self.target_head.get(i).copied().unwrap_or(1), x, y, t.world_z)
                 }
                 SampleRef::Head(h) => {
                     let head = &self.heads[h];
@@ -794,15 +873,16 @@ impl EffectEngine {
                         s.0[sample::BASE0] = Self::read_pair(&self.render_buffer, pc, pf);
                         s.0[sample::BASE0 + 1] = Self::read_pair(&self.render_buffer, tc, tf);
                     }
-                    (head.group, head.head, head.head_count, head.x, head.y, head.z)
+                    let (x, y) = project(face.and_then(|f| f.heads.get(h).copied()), head.x, head.y, head.z);
+                    (head.group, head.head, head.head_count, x, y, head.z)
                 }
             };
             let d = inst.distribution.sample(x, y, group, head, head_count, &mut self.perms);
             max_heads = max_heads.max(head_count);
             s.0[sample::X] = x;
             s.0[sample::Y] = y;
-            // v1.3: height and room coordinates.
-            let (u, v) = self.room.uv(x, y);
+            // v1.3: height (true z in every face) and room coordinates of the face.
+            let (u, v) = room.uv(x, y);
             s.0[sample::Z] = z;
             s.0[sample::U] = u;
             s.0[sample::V] = v;
@@ -827,9 +907,9 @@ impl EffectEngine {
         fctx.0[ctx::HANDLE_ORIGIN_Y] = inst.distribution.origin.1;
         fctx.0[ctx::HANDLE_END_X] = inst.distribution.end.0;
         fctx.0[ctx::HANDLE_END_Y] = inst.distribution.end.1;
-        fctx.0[ctx::WORLD_ASPECT] = self.room.aspect();
-        fctx.0[ctx::WORLD_DEPTH] = self.room.depth;
-        fctx.0[ctx::METERS_PER_UNIT] = self.room.meters_per_unit;
+        fctx.0[ctx::WORLD_ASPECT] = room.aspect();
+        fctx.0[ctx::WORLD_DEPTH] = room.depth;
+        fctx.0[ctx::METERS_PER_UNIT] = room.meters_per_unit;
 
         self.out.clear();
         self.out.resize(self.samples.len() * arity, 0.0);

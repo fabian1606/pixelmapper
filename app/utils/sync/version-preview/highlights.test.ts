@@ -182,8 +182,8 @@ describe('highlight mapping', () => {
     const preset = {
       id: 'p', name: 'Red', createdAt: '',
       categories: [
-        { type: 'color', label: '', fixtureIds: ['a', 'zz'], channels: [{ channelIndex: 0, channelType: 'RED', stepValues: [255] }], modifiers: [] },
-        { type: 'movement', label: '', fixtureIds: ['a', 'b'], channels: [{ channelIndex: 1, channelType: 'PAN', stepValues: [10] }], modifiers: [] },
+        { type: 'color', label: '', fixtureIds: ['a', 'zz'], channels: [{ channelIndex: 0, channelType: 'RED', stepValues: [255] }], effect: { id: 'e1', category: 'color', fixtureIds: ['a', 'zz'] } },
+        { type: 'movement', label: '', fixtureIds: ['a', 'b'], channels: [{ channelIndex: 1, channelType: 'PAN', stepValues: [10] }] },
       ],
     } as unknown as Preset;
     const colors = presetFixtureColors(preset, { a: 0, b: 1, c: 2 });
@@ -191,7 +191,7 @@ describe('highlight mapping', () => {
     const recolored = recolorModel(model, colors);
     expect(recolored.fixtures.map(f => f.color)).toEqual(['#ff0000', '#e4e4e7', UNTOUCHED_COLOR]);
     expect(model.fixtures[2]!.color).not.toBe(UNTOUCHED_COLOR);
-    expect(presetSummary(preset)).toBe('Color · Movement · 3 fixtures');
+    expect(presetSummary(preset)).toBe('Color · Movement · 1 effect · 3 fixtures');
     expect(presetSummary({ ...preset, type: 'flash', categories: null } as unknown as Preset)).toBe('Flash preset · 0 fixtures');
     expect(presetStatusText({ status: 'changed', preset, changedKeys: ['categories', 'basePresetId'] })).toBe('Changed: content, base preset id');
   });

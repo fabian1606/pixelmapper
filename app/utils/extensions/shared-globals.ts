@@ -9,6 +9,7 @@
  * plugins that ran earlier are drained.
  */
 import * as vue from 'vue';
+import { defineAsyncComponent } from 'vue';
 import * as pinia from 'pinia';
 import * as apiModule from '@pixelmapper/extension-api';
 import type { ExtensionManifest, HostApi } from '@pixelmapper/extension-api';
@@ -32,7 +33,7 @@ import type { SceneNode } from '~/utils/engine/core/group';
 import { collectFixtures } from '~/utils/engine/scene-tree';
 
 /** Optional host implementation overrides (tests). */
-type HostOverrides = Partial<Pick<HostApi, 'useLiveValue' | 'onFrame' | 'useReplaceable' | 'platform'>>;
+type HostOverrides = Partial<Pick<HostApi, 'useLiveValue' | 'onFrame' | 'useReplaceable' | 'platform' | 'hostViews'>>;
 
 /** Registers a manifest, logging (not throwing) validation errors so one bad extension cannot stop boot. */
 function safeRegister(manifest: ExtensionManifest): void {
@@ -74,6 +75,13 @@ export function installSharedGlobals(overrides: HostOverrides = {}): void {
     // The user's connector instances and the user key (API 1.4).
     connectors: createHostConnectorSet(),
     getUserKey,
+    // WebSockets owned by the engine host (API 1.10, ADR 0005 D5).
+    sinkSockets: { open: (url, handlers) => useEngineStore().engine.openSinkSocket(url, handlers) },
+    // The editor's own components for extension dialogs (API 1.12); loaded on first use.
+    hostViews: overrides.hostViews ?? {
+      sceneCanvas: defineAsyncComponent(() => import('~/components/extension-host/SceneCanvasHostView.vue')),
+      addressGrid: defineAsyncComponent(() => import('~/components/design/AddressGrid.vue')),
+    },
   };
 
   globalThis.__PIXELMAPPER_SHARED__ = {

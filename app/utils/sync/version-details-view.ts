@@ -68,7 +68,8 @@ export function diffSections(diff: SnapshotDiff, cap = DETAIL_LINE_CAP): DetailS
   const groups: [string, DetailLine[]][] = [
     ['Fixtures', kindLines(diff.fixtures)],
     ['Groups', kindLines(diff.groups)],
-    ['Effects', kindLines(diff.modifiers)],
+    // Effects plus legacy modifiers (only differ across the migration).
+    ['Effects', [...kindLines(diff.effects), ...kindLines(diff.modifiers)]],
     ['Presets', kindLines(diff.presets)],
     ['Live pages', kindLines(diff.livePages)],
     ['Project settings', diff.settings.map(s => ({

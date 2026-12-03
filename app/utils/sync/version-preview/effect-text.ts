@@ -55,10 +55,9 @@ export function effectTitle(highlight: EffectHighlight, manifest: ContentPluginM
 
 // ── Values ───────────────────────────────────────────────────────────────────
 
-/** Speed in words: "500 ms", "2 s", "1/4 beat", "2 beats", "∞". */
+/** Speed in words: "500 ms", "2 s", "1/4 beat", "2 beats". */
 export function formatSpeed(speed: Partial<SpeedConfig> | undefined): string | null {
   if (!speed || typeof speed !== 'object') return null;
-  if (speed.mode === 'infinite') return '∞';
   if (speed.mode === 'time' && typeof speed.timeMs === 'number') {
     return speed.timeMs < 1000 ? `${num(speed.timeMs, 0)} ms` : `${num(speed.timeMs / 1000)} s`;
   }

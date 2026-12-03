@@ -14,7 +14,7 @@ merge/
   adapters/
     registry.ts          registerRebaseAdapter, rebaseChange, pass-through default
     helpers.ts           result builders, scene/live lookups, conflict helpers
-    modifiers.ts presets.ts scene.ts fixtures.ts channels.ts live-pages.ts engine.ts
+    modifiers.ts effects.ts presets.ts scene.ts fixtures.ts channels.ts live-pages.ts engine.ts
     index.ts             registerBuiltinRebaseAdapters()
   index.ts               public API; importing it registers the built-in adapters
 ```
@@ -76,6 +76,7 @@ A `skipped` change must be dropped from the outbox (acked locally, not pushed). 
 | Type | Strategy |
 |---|---|
 | `SetModifiers` | `mergeEntityLists(before, after, current.modifiers)` → `{ before: current, after: merged }` |
+| `SetEffect` | One effect keyed by id (`effects.ts`): `mergeEntityLists([before], [after], [current effect])`, so fields edited remotely survive, and motion segments / textures merge by id. Create: kept (field merge if the id exists remotely). Edit of an effect deleted remotely: re-created with a `remove-modify` conflict. Delete: skipped with `remove-modify` if modified remotely. Skip when the merged effect already equals the current one. Rebased payload `{ before: current effect, after: merged }`. Snapshots without `effects` count as an empty list |
 | `modifier.sync` (live-op) | `mergeEntityLists(previous?.modifiers ?? [], modifiers, current.modifiers)`. Without `previous`, remote additions survive, but a modifier deleted locally can reappear |
 | `modifier.update` (live-op) | Pass through if the modifier exists, otherwise skip. With `previous`, remote edits of the same field are reported |
 | `OverwritePreset` | Skip if the preset is gone. Categories have no ids, so the array is atomic: `mergeValues(oldCats, newCats, current.categories)`. Rebased `oldCats` = current, `presetName` = current name |

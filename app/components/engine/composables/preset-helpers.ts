@@ -4,7 +4,6 @@ import type {
   PresetChannelSnapshot,
 } from '~/utils/engine/preset-types';
 import { cloneModifier } from '~/utils/engine/modifiers';
-import type { Channel } from '~/utils/engine/core/channel';
 
 // ─── Channel category sets ────────────────────────────────────────────────────
 
@@ -38,54 +37,44 @@ export function getCategoryType(channelType: ChannelType): PresetCategoryType {
   return 'other';
 }
 
-/** Returns the channel-type category for an effect based on its targetChannels. */
-export function getEffectCategoryType(effect: ModifierInstance): PresetCategoryType {
-  if (!effect.targetChannels || effect.targetChannels.length === 0) return 'other';
-  const firstChannel = effect.targetChannels[0];
-  return firstChannel !== undefined ? getCategoryType(firstChannel) : 'other';
-}
-
-/** Returns true if a channel has been actively programmed from its default. */
-export function isChannelProgrammed(ch: Channel): boolean {
-  if (ch.chaserConfig.isPlaying || ch.chaserConfig.stepsCount > 1) return true;
-  return ch.chaserConfig.stepValues.some((v) => v !== ch.defaultValue);
-}
+/** Whether a channel is programmed — the shared rule of panel, timeline and presets. */
+export { isChannelProgrammed } from '~/utils/effects/programmed-categories';
 
 // ─── Fingerprinting ───────────────────────────────────────────────────────────
 
 /**
+ * Timing part of a channel fingerprint: step/fade durations, step count,
+ * playing state and the effect-editor fields (`stepLengths`, `playback`,
+ * `cycle`). Fixtures with equal values but different step timing must not
+ * share one row, since the row keeps only one chaser config.
+ */
+function chaserTimingKey(s: PresetChannelSnapshot): string {
+  const c = s.chaserConfig;
+  if (!c) return '';
+  const d = (x: { mode: string; timeMs: number; beatValue: number; beatOffset: number } | undefined) =>
+    x ? `${x.mode}/${x.timeMs}/${x.beatValue}/${x.beatOffset}` : '';
+  return [c.stepsCount, c.isPlaying ? 1 : 0, d(c.stepDuration), d(c.fadeDuration),
+    (c.stepLengths ?? []).join(','), c.playback ?? 'loop', c.cycle ?? 0].join(';');
+}
+
+/**
  * Builds a stable key for grouping channel snapshots.
- * Fixtures with identical category values share one row.
+ * Fixtures with identical category values (and step timing) share one row.
  */
 export function getChannelFingerprint(snapshots: PresetChannelSnapshot[]): string {
   return snapshots
-    .map((s) => `${s.channelIndex}:${s.channelType}:${s.stepValues.join(',')}`)
+    .map((s) => `${s.channelIndex}:${s.channelType}:${s.stepValues.join(',')}:${chaserTimingKey(s)}`)
     .sort()
     .join('|');
 }
 
-/**
- * Stable identity key of a modifier: its instance id (falls back to the
- * plugin hash). Used to match a live modifier to its saved counterpart so any
- * parameter change collapses to one change row.
- */
-export function getModifierIdentity(m: ModifierInstance): string {
-  return m.id || m.plugin;
-}
-
-/**
- * Deterministic fingerprint of a modifier including all values (plugin,
- * targets, generic fields, params). Detects parameter changes.
- */
-export function getModifierFingerprint(m: ModifierInstance): string {
-  const channels = [...(m.targetChannels ?? [])].sort().join(',');
-  const params = JSON.stringify(Object.keys(m.params ?? {}).sort().map(k => [k, m.params[k]]));
-  return `${m.plugin}|${m.signature}|${channels}|${m.strength}|${m.blendMode}|${JSON.stringify(m.speed)}|${JSON.stringify(m.distribution)}|${params}`;
-}
-
 // ─── Modifier serialisation ───────────────────────────────────────────────────
 
-/** Snapshots a live modifier (deep copy) for presets and pinned modifiers. */
+/**
+ * Snapshots a live modifier (deep copy). Presets no longer store modifiers
+ * (they store `Effect` snapshots, see `preset-effects.ts`); kept for the
+ * pinned-modifiers store.
+ */
 export function snapshotEffect(m: ModifierInstance): ModifierInstance {
   const snap = cloneModifier(m);
   snap.targetFixtureIds = [...(m.targetFixtureIds ?? [])];

@@ -17,6 +17,10 @@ import { FakeSyncServer } from '~/utils/sync/sync-test-server';
  * `Worker`); the test controls when the worker reports `ready`.
  */
 
+// Every test re-imports the engine module graph after `vi.resetModules()`;
+// under a fully parallel run that import alone has exceeded the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
 // ── Fakes ────────────────────────────────────────────────────────────────────
 
 /** Stubbed engine workers; `ready()` delivers the worker's ready message. */
@@ -96,7 +100,7 @@ async function projectSnapshot(): Promise<ProjectSnapshot> {
   a.name = 'Stage A';
   const b = Fixture.createRGBFixture('fx-b');
   b.name = 'Stage B';
-  return serializeProject([a, b], [], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [], [], null, 128);
+  return serializeProject([a, b], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [], [], null, 128);
 }
 
 /** Fixture ids of a stored/serialized snapshot (flattened). */

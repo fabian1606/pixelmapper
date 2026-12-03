@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, inject, nextTick } from 'vue';
+import { ref, computed, watch, watchEffect, inject, nextTick } from 'vue';
 import { onClickOutside } from '@vueuse/core';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { OctagonX, ListOrdered } from 'lucide-vue-next';
@@ -9,7 +9,8 @@ import {
   getAvailableCategories
 } from '~/utils/engine/channel-categories';
 import type { Fixture } from '~/utils/engine/core/fixture';
-import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
+import type { SceneNode } from '~/utils/engine/core/group';
+import { collectFixtures, isCoveredBySelection } from '~/utils/engine/scene-tree';
 import type { ChannelType } from '~/utils/engine/types';
 import FixturePropertiesTabBar from './FixturePropertiesTabBar.vue';
 import FixturePropertiesChannelList from './FixturePropertiesChannelList.vue';
@@ -29,6 +30,11 @@ import { provideScope } from '~/composables/extensions/provide-scope';
 import { fixtureView } from '~/utils/extensions/scope-views';
 import { modelTick } from '~/utils/extensions/model-tick';
 import type { SignatureTarget } from '@pixelmapper/extension-api';
+import { useEngineStore } from '~/stores/engine-store';
+import { useEffectEditorStore } from '~/stores/effect-editor-store';
+import { useActiveEffectSync } from '~/composables/effects/use-active-effect';
+import { removeFixturesFromEffects } from '~/utils/effects/effect-identity';
+import { programmedCategories } from '~/utils/effects/programmed-categories';
 interface Props {
   selectedIds: Set<string | number>;
   fixtures: Fixture[];
@@ -57,6 +63,32 @@ const { tabChannelFilter, channelSections } = useChannelSections(activeTab, getS
 
 // Category Effects Manager reference to access the active configuration
 const effectsManager = ref<InstanceType<typeof CategoryEffectsManager> | null>(null);
+
+// ── Effect editor context ─────────────────────────────────────────────────────
+// The panel's category and edited fixtures are mirrored into the effect-editor
+// store, so `useActiveEffect` (panel tabs, canvas overlay, timeline) can read
+// them; the sync keeps the store's shown effect and element ids current (D8).
+const engineStore = useEngineStore();
+const effectEditor = useEffectEditorStore();
+watchEffect(() => {
+  effectEditor.setPanelContext(activeTab.value, activeTab.value ? getSelectedFixtures() : []);
+});
+// The timeline (all channels) asks for another category: open it here; the
+// effect sync applies the requested selection once its session is open.
+watch(() => effectEditor.categoryRequest, (req) => {
+  if (req && req.category !== activeTab.value) activeTab.value = req.category;
+});
+useActiveEffectSync();
+
+/**
+ * Removes fixtures from the motion/texture effects (of one category, or all)
+ * as one undo step; used by "Stop" next to the channel reset.
+ */
+function stopEffects(fixtureIds: (string | number)[], category: ChannelCategoryKey | null, description: string) {
+  const scoped = category ? engineStore.effects.filter(e => e.category === category) : engineStore.effects;
+  const { changes } = removeFixturesFromEffects(scoped, fixtureIds);
+  if (changes.length > 0) engineStore.commitEffectChanges(changes, description);
+}
 
 onClickOutside(
   sidebarRef,
@@ -137,6 +169,7 @@ function stopAllOrSelected() {
   }
 
   commitSnapshots(snapshots, 'Stop All');
+  stopEffects(targetFixtures.map(f => f.id), null, 'Stop All Effects');
 }
 
 function resetActiveTabGroup() {
@@ -177,6 +210,7 @@ function resetActiveTabGroup() {
   }
 
   commitSnapshots(snapshots, `Reset ${activeTab.value}`);
+  stopEffects(fixtures.map(f => f.id), activeTab.value, `Reset ${activeTab.value} Effects`);
 }
 
 // ─── Category sync ────────────────────────────────────────────────────────────
@@ -194,16 +228,8 @@ function getSelectedFixtures(): Fixture[] {
   // and an empty traversal would otherwise never read `selectedIds`.
   void modelTick.value;
   void props.selectedIds;
-  const result: Fixture[] = [];
-  function traverse(nodes: SceneNode[], inherited = false) {
-    for (const node of nodes) {
-      const selected = inherited || props.selectedIds.has(node.id);
-      if (node instanceof FixtureGroup) traverse(node.children, selected);
-      else if (selected) result.push(node as Fixture);
-    }
-  }
-  traverse(props.nodes);
-  return result;
+  // Selected directly, through an ancestor group or a group it is linked into.
+  return collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, props.selectedIds));
 }
 
 
@@ -254,24 +280,11 @@ const activeTabFixtureCount = computed(() => {
 
 // Calculate which categories have any modified values (programmed) or active modifiers
 const modifiedCategories = computed<Set<ChannelCategoryKey>>(() => {
-  const modified = new Set<ChannelCategoryKey>();
   const fixtures = getSelectedFixtures();
-  
-  for (const fixture of fixtures) {
-    for (const channel of fixture.channels) {
-      const isProgrammed = channel.chaserConfig.isPlaying ||
-        channel.chaserConfig.stepsCount > 1 ||
-        channel.chaserConfig.stepValues.some((v: number) => v !== (channel.defaultValue ?? 0));
-      if (isProgrammed) {
-        // Find which category this channel belongs to
-        for (const cat of CHANNEL_CATEGORIES) {
-          if (cat.id === 'intensity' && channel.role === 'DIMMER') modified.add(cat.id);
-          else if (cat.id === 'color' && channel.role === 'COLOR') modified.add(cat.id);
-          else if (cat.types.includes(channel.type)) modified.add(cat.id);
-        }
-      }
-    }
+  // Channel values and motion / texture effects (shared with the timeline).
+  const modified = programmedCategories(fixtures, engineStore.effects);
 
+  for (const fixture of fixtures) {
     if (effectEngine) {
       for (const effect of effectEngine.modifiers) {
         if (effect.targetFixtureIds?.includes(fixture.id)) {
@@ -296,16 +309,12 @@ const stopAllTooltip = computed(() => {
   return 'Stop all functions';
 });
 
-// Expose openTab so parent (index.vue) can open a specific tab programmatically
-function openTab(tabKey: string, isModifier?: boolean, effectId?: string) {
+// Expose openTab so parent (index.vue) can open a specific tab programmatically.
+// `isEffect` (a preset category with motion/texture) opens the Motion tab,
+// otherwise Steps. The effect itself follows from category + selection.
+function openTab(tabKey: string, isEffect?: boolean, _effectId?: string) {
   activeTab.value = tabKey as typeof activeTab.value;
-  if (isModifier) {
-    nextTick(() => {
-      effectsManager.value?.openModifier(effectId);
-    });
-  } else {
-    nextTick(() => effectsManager.value?.openSteps());
-  }
+  nextTick(() => effectEditor.selectTab(isEffect ? 'motion' : 'steps'));
 }
 
 defineExpose({ openTab });
@@ -365,7 +374,7 @@ defineExpose({ openTab });
         </div>
 
         <div class="flex-1 min-h-0 flex flex-col">
-          <!-- Category Effects Manager (Steps & Modifiers) -->
+          <!-- Category Effects Manager (Steps · Motion · Texture) -->
           <CategoryEffectsManager
             auto-close
             ref="effectsManager"
@@ -374,7 +383,7 @@ defineExpose({ openTab });
           />
 
           <!-- Overlay Content (Faders) -->
-          <ScrollArea v-show="!effectsManager || effectsManager.layerMode !== 'modifiers'" class="flex-1 min-h-0">
+          <ScrollArea v-show="!effectsManager || effectsManager.showsChannels" class="flex-1 min-h-0">
             <div class="p-4 space-y-4">
               <component :is="Before" />
               <FixturePropertiesChannelList

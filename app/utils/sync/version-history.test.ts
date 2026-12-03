@@ -85,6 +85,7 @@ describe('labels and summary', () => {
   it('formats summaries with plurals and hides zero groups', () => {
     expect(formatSummary({ fixtures: 1, groups: 0, modifiers: 2 })).toBe('1 fixture · 2 modifiers');
     expect(formatSummary({ fixtures: 12, groups: 1, modifiers: 1 })).toBe('12 fixtures · 1 group · 1 modifier');
+    expect(formatSummary({ fixtures: 2, groups: 0, modifiers: 0, effects: 3 })).toBe('2 fixtures · 3 effects');
   });
 
   it('formats times', () => {

@@ -82,10 +82,10 @@ export interface RgbColor {
   b: number;
 }
 
-/** Timing mode of a speed setting. */
-export type SpeedMode = 'time' | 'beat' | 'infinite';
+/** Timing mode of a speed setting (`infinite` removed, effect-editor plan D5). */
+export type SpeedMode = 'time' | 'beat';
 
-/** Speed configuration (time-, beat- or un-synced). Mirrors the core type. */
+/** Speed configuration (time- or beat-synced). Mirrors the core type. */
 export interface SpeedConfig {
   mode: SpeedMode;
   /** Cycle length in milliseconds (mode `time`). */

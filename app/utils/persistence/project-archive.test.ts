@@ -12,13 +12,18 @@ import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import { buildProjectArchive, readProjectArchive, referencedPluginHashes } from './project-archive';
 import { importArchive } from './project-transfer';
 
-/** Minimal snapshot referencing two plugins. */
+/**
+ * Minimal snapshot referencing two plugins (through legacy modifier entries:
+ * the hash scan walks the whole JSON). Asserted so it also type-checks
+ * while `effects` is being added to the snapshot type.
+ */
 function snapshot(custom: string): ProjectSnapshot {
   return {
     schemaVersion: 2, sceneNodes: [], savedPresets: [], pinnedModifiers: [], globalBases: {},
     modifiers: [{ plugin: custom } as never, { plugin: BUILTIN_PLUGINS[0]!.hash } as never],
+    effects: [],
     requires: [{ id: 'demo', version: '^1.0' }],
-  };
+  } as ProjectSnapshot;
 }
 
 describe('project archives', () => {

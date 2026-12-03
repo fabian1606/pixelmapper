@@ -14,7 +14,10 @@ import type { RemoteResult } from '~/utils/sync/remote-api-types';
 export interface SnapshotSummary {
   fixtures: number;
   groups: number;
+  /** Legacy modifier count (always 0 for projects saved with effects). */
   modifiers: number;
+  /** Effect count; only present once the server computes it. */
+  effects?: number;
 }
 
 /** One server snapshot in the version history. */
@@ -85,7 +88,13 @@ function parseEntry(raw: unknown): SnapshotListEntry | null {
     createdAt: r.createdAt,
     createdBy: typeof r.createdBy === 'string' ? r.createdBy : null,
     authorName: typeof r.authorName === 'string' && r.authorName ? r.authorName : null,
-    summary: { fixtures: count(s?.fixtures), groups: count(s?.groups), modifiers: count(s?.modifiers) },
+    summary: {
+      fixtures: count(s?.fixtures),
+      groups: count(s?.groups),
+      modifiers: count(s?.modifiers),
+      // Optional: older servers do not count effects.
+      ...(s?.effects !== undefined && s?.effects !== null ? { effects: count(s.effects) } : {}),
+    },
   };
 }
 

@@ -8,6 +8,7 @@
  */
 import type { Component, Ref } from 'vue';
 import { getHostApi } from './host';
+import type { OutputSinkSpec } from './output-sinks';
 
 // ── Connectors ──────────────────────────────────
 
@@ -21,7 +22,7 @@ export interface LogLine {
   text: string;
 }
 
-/** Rendered-output state passed to connectors every frame. */
+/** Rendered-output state passed to legacy connectors once per preview. */
 export interface ConnectorEngineState {
   /** Current tempo. */
   bpm: number;
@@ -56,10 +57,37 @@ export interface Connector {
   outputMapping: Ref<number[]>;
   connect(): Promise<void>;
   disconnect(): Promise<void>;
-  /** Called once per frame per active output; MUST be non-blocking. */
+  /**
+   * Called once per preview per active output; MUST be non-blocking. Legacy
+   * path for connectors without a running output sink (ADR 0005 D2): not
+   * real-time, it runs on the UI thread at preview rate.
+   */
   sendFrame(dmxBuffer: Uint8Array, universe?: number): void;
-  /** Called every frame while connected (connectors without DMX outputs). */
+  /** Called once per preview while connected (legacy path, connectors without DMX outputs). */
   onEngineState?(state: ConnectorEngineState): void;
+  /**
+   * Real-time output of this instance (ADR 0005 D2, API 1.8), or `null` =
+   * legacy path (`sendFrame` / `onEngineState`). The host re-reads it when
+   * `sinkRevision` changes and hands it to the engine host, which sends
+   * every frame without the UI thread. Return `null` while there is nothing
+   * to send to (not connected, flashing). Optional; absent = `null`.
+   */
+  outputSink?(): OutputSinkSpec | null;
+  /**
+   * Bumped whenever the result of `outputSink()` may have changed
+   * (connection opened/closed, mapping, targets). Optional (API 1.8).
+   */
+  sinkRevision?: Ref<number>;
+  /**
+   * Called when the engine host starts (`true`) or stops (`false`) running
+   * this instance's output sink (API 1.11). While it runs, the host sends
+   * no `sendFrame` / `onEngineState`. On `true` a connector MUST release
+   * output state of its own legacy path that keeps sending on its own
+   * (e.g. Art-Net bridge routes, which the bridge refreshes every second),
+   * so the device never sees two sources; on `false` it resumes the legacy
+   * path. Optional.
+   */
+  onSinkRunning?(running: boolean): void;
   /** True when the host may connect on startup without a user gesture. */
   canAutoConnect(): boolean;
   /**

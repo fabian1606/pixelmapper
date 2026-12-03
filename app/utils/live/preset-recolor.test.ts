@@ -32,7 +32,7 @@ function snap(channelIndex: number, channelType: string, stepValues: number[], p
 function preset(channels: PresetChannelSnapshot[]): Preset {
   return {
     id: 'p', name: 'p', createdAt: '',
-    categories: [{ type: 'color', label: 'bar', fixtureIds: ['bar'], channels, modifiers: [] }],
+    categories: [{ type: 'color', label: 'bar', fixtureIds: ['bar'], channels }],
   };
 }
 

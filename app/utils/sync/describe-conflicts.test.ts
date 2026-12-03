@@ -4,7 +4,8 @@ import type { LivePage } from '~/utils/live/types';
 import type { MergeConflict } from '~/utils/sync/merge/types';
 import type { SyncConflictItem } from '~/utils/sync/sync-conflicts';
 import { describeConflicts } from '~/utils/sync/describe-conflicts';
-import { fixture, group, makeState, mod, preset } from '~/utils/sync/merge/adapters/test-state';
+import { createMotionSegment, createTexture } from '~/utils/effects/defaults';
+import { eff, fixture, group, makeState, mod, preset, stateWithEffects } from '~/utils/sync/merge/adapters/test-state';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -86,5 +87,46 @@ describe('describeConflicts', () => {
     const lines = describeConflicts(items, state, { maxLines: 8 });
     expect(lines).toHaveLength(9);
     expect(lines[8]).toBe('and 4 more');
+  });
+
+  describe('effects (SetEffect)', () => {
+    /** Effect "e1" with one motion segment and one texture. */
+    const effect = (() => {
+      const base = eff('effect-1', { fixtureIds: [1, 2, 3] });
+      return {
+        ...base,
+        motion: { ...base.motion, items: [createMotionSegment('travel', { id: 'seg-1' })] },
+        texture: { ...base.texture, items: [createTexture('noise', { id: 'tex-1' })] },
+      };
+    })();
+    const effState = stateWithEffects([effect, eff('effect-2', { category: 'color', fixtureIds: [4] })]);
+
+    it('names effects by category and fixture count, with the layer in the field', () => {
+      const lines = describeConflicts([
+        item('SetEffect', 'seg-1', ['effect-1', 'motion', 'items', 'seg-1', 'strength']),
+        item('SetEffect', 'tex-1', ['effect-1', 'texture', 'items', 'tex-1', 'params', 'frequency']),
+        item('SetEffect', 'effect-1', ['effect-1', 'motion', 'timing', 'speed', 'beatValue']),
+        item('SetEffect', 'effect-2', ['effect-2', 'fixtureIds']),
+      ], effState);
+      expect(lines).toEqual([
+        'Effect "Intensity · 3 fixtures": motion strength',
+        'Effect "Intensity · 3 fixtures": texture frequency',
+        'Effect "Intensity · 3 fixtures": motion timing',
+        'Effect "Color · 1 fixture": fixtures',
+      ]);
+    });
+
+    it('describes a kept effect and falls back to a short id when it is gone', () => {
+      const lines = describeConflicts([
+        item('SetEffect', 'effect-2', ['effect-2'], 'remove-modify'),
+        item('Composite', 'abcdef0123456789', ['abcdef0123456789', 'category']),
+        item('SetEffect', 'abcdef0123456789', ['abcdef0123456789', 'category']),
+      ], effState);
+      expect(lines).toEqual([
+        'Effect "Color · 1 fixture": kept although deleted elsewhere',
+        'Item "abcdef01": category',
+        'Effect "abcdef01": category',
+      ]);
+    });
   });
 });

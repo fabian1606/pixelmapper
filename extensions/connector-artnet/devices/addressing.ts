@@ -1,25 +1,28 @@
 /**
- * Addressing of devices (plan M6.4, D12):
+ * Addressing of linked devices (plan M6.4, D12; Patch step of "Set up
+ * devices", `architecture/rdm-device-setup.md`). Targets are the
+ * effectively linked devices — of one node, or of all nodes — taken per
+ * port universe in canvas order (top-to-bottom rows, left-to-right):
  *
- * - **Assign free address** — the first gap of the device's footprint in
- *   its port's universe (`findFreeAddressSpan`, every project fixture and
- *   every other device counts as occupied) → RDM SET DMX_START_ADDRESS →
- *   on the device's ACK a linked fixture follows (one undo step).
- * - **Auto-address** — all linked devices of a node, per port universe in
- *   canvas order (top-to-bottom rows, left-to-right), packed gap-free from
- *   the first free address; RDM SETs first, then ONE batch moves the
- *   fixtures of the devices that acknowledged. Failures are per device.
+ * - **pack** ("Auto-address in order") — gap-free from the first free
+ *   address, in canvas order.
+ * - **fix-overlaps** — targets keep their address unless it overlaps
+ *   something (another fixture, a device, an earlier target) or leaves the
+ *   universe; only those move to the first free gap.
  *
- * Fixture moves run as this extension, so the patch sync does not send
- * them back to the devices.
+ * Everything that is not a target stays where it is and counts as
+ * occupied — in particular fixtures without RDM, whose address the app
+ * cannot change. RDM SETs first, then ONE batch moves the fixtures of the
+ * devices that acknowledged. Failures are per device. Fixture moves run as
+ * this extension, so the patch sync does not send them back.
  */
-import { findFreeAddressSpan, getFixture, listFixtures, type Command, type FixtureId } from '@pixelmapper/extension-api';
+import { findFreeAddressSpan, getFixture, listFixtures, type AddressOccupant, type Command, type FixtureId } from '@pixelmapper/extension-api';
 import type { NodeId, RdmUid } from '../bridge/protocol-model';
 import type { DeviceEntry, DeviceStore } from './device-store';
 import type { DeviceRuntime } from './device-runtime';
-import { addressOccupants, deviceSpanOf, type DeviceSpan } from './conflicts';
+import { addressOccupants, deviceSpanOf, overlaps, type DeviceSpan } from './conflicts';
 import { fixtureLinkState } from './fixture-link-state';
-import { absoluteAddress, localAddressOf, universeOf } from './link';
+import { absoluteAddress, localAddressOf, universeOf, UNIVERSE_SIZE } from './link';
 import { portUniverse } from './node-ports';
 
 /** Row tolerance of the canvas order (normalized units). */
@@ -41,42 +44,6 @@ export function presentDeviceSpans(store: DeviceStore): DeviceSpan[] {
   return out;
 }
 
-/** Fixtures effectively linked to `uid` (they follow the device). */
-function followingFixtures(runtime: DeviceRuntime, uid: RdmUid): FixtureId[] {
-  return runtime.fixturesOfUid(uid).filter((f) => {
-    const view = getFixture(f.fixtureId);
-    return !!view && !!fixtureLinkState(runtime, view)?.effective;
-  }).map(f => f.fixtureId);
-}
-
-/**
- * Assign free address: SETs the device to the first free address of its
- * footprint in its port's universe; a linked fixture follows the device's
- * answer. Returns the new local address. Throws a user-facing Error.
- */
-export async function assignFreeAddress(runtime: DeviceRuntime, uid: RdmUid): Promise<number> {
-  const device = runtime.store.get(uid);
-  if (!device?.present || !device.info) throw new Error('The device is offline');
-  const universe = portUniverse(device.nodeId, device.port);
-  if (universe === null) throw new Error('The node port has no universe');
-  const footprint = device.info.dmxFootprint;
-  if (footprint < 1) throw new Error('The device uses no DMX channels');
-  const following = followingFixtures(runtime, uid);
-  const occupants = addressOccupants(listFixtures(), presentDeviceSpans(runtime.store), { fixtureIds: following, uids: [uid] });
-  const start = findFreeAddressSpan(occupants, footprint, 1, { universe });
-  if (start === null) throw new Error(`No free address for ${footprint} channels in U${universe}`);
-
-  const info = await runtime.store.setStartAddress(uid, localAddressOf(start));
-  // The fixture follows what the device reports (D5), falling back to the ACKed value.
-  const address = absoluteAddress(universe, info?.dmxStartAddress ?? localAddressOf(start));
-  const { commands } = runtime.api;
-  const moves: Command[] = following
-    .filter(id => getFixture(id)?.startAddress !== address)
-    .map(fixtureId => commands.setStartAddress({ fixtureId, startAddress: address }));
-  if (moves.length) runtime.api.run(moves.length === 1 ? moves[0]! : commands.batch(moves, 'Assign free address'));
-  return localAddressOf(address);
-}
-
 /** Result of auto-address for one device. */
 export interface AutoAddressOutcome {
   uid: RdmUid;
@@ -86,6 +53,9 @@ export interface AutoAddressOutcome {
   error?: string;
 }
 
+/** How `autoAddress` places the targets. */
+export type ReaddressMode = 'pack' | 'fix-overlaps';
+
 /** One device to re-address with its fixture. */
 interface Target {
   uid: RdmUid;
@@ -93,6 +63,9 @@ interface Target {
   universe: number;
   footprint: number;
   position: { x: number; y: number };
+  /** Current local address of the fixture and of the device. */
+  fixtureLocal: number;
+  deviceLocal: number;
 }
 
 /** Canvas order: rows top to bottom (within a tolerance), then left to right. */
@@ -102,15 +75,26 @@ function byCanvasPosition(a: Target, b: Target): number {
 }
 
 /**
- * Auto-address all effectively linked devices of `nodeId` gap-free per port
- * universe in canvas order; one undo step for the fixtures of the devices
- * that acknowledged their new address.
+ * The target's current span when it can stay (fix-overlaps): inside the
+ * universe and free of `occupants`. Null when it has to move.
  */
-export async function autoAddress(runtime: DeviceRuntime, nodeId: NodeId): Promise<AutoAddressOutcome[]> {
+function keptSpan(target: Target, occupants: readonly AddressOccupant[]): AddressOccupant | null {
+  if (target.fixtureLocal < 1 || target.fixtureLocal + target.footprint - 1 > UNIVERSE_SIZE) return null;
+  const span = { id: `auto:${target.uid}`, startAddress: absoluteAddress(target.universe, target.fixtureLocal), channelCount: target.footprint };
+  return occupants.some(o => overlaps(o, span)) ? null : span;
+}
+
+/**
+ * Re-addresses the effectively linked devices of `nodeId` (null: of every
+ * node) per port universe in canvas order — `pack` gap-free, `fix-overlaps`
+ * moving only devices that overlap. One undo step for the fixtures of the
+ * devices that acknowledged their new address.
+ */
+export async function autoAddress(runtime: DeviceRuntime, nodeId: NodeId | null, mode: ReaddressMode = 'pack'): Promise<AutoAddressOutcome[]> {
   const targets: Target[] = [];
   const outcomes: AutoAddressOutcome[] = [];
   for (const f of runtime.linkedFixtures()) {
-    if (f.link.nodeId !== nodeId) continue;
+    if (nodeId !== null && f.link.nodeId !== nodeId) continue;
     const view = getFixture(f.fixtureId);
     const state = view ? fixtureLinkState(runtime, view) : null;
     if (!view || !state?.effective || state.portUniverse === null) continue;
@@ -119,7 +103,15 @@ export async function autoAddress(runtime: DeviceRuntime, nodeId: NodeId): Promi
       outcomes.push({ uid: f.link.uid, fixtureId: f.fixtureId, error: 'The device is offline' });
       continue;
     }
-    targets.push({ uid: f.link.uid, fixtureId: f.fixtureId, universe: state.portUniverse, footprint: Math.max(1, device.info.dmxFootprint), position: { ...view.position } });
+    targets.push({
+      uid: f.link.uid,
+      fixtureId: f.fixtureId,
+      universe: state.portUniverse,
+      footprint: Math.max(1, device.info.dmxFootprint, view.channels.length),
+      position: { ...view.position },
+      fixtureLocal: view.localAddress,
+      deviceLocal: device.info.dmxStartAddress,
+    });
   }
 
   // Plan addresses: everything except the targets stays occupied.
@@ -129,13 +121,20 @@ export async function autoAddress(runtime: DeviceRuntime, nodeId: NodeId): Promi
   });
   const planned: { target: Target; local: number }[] = [];
   for (const target of [...targets].sort((a, b) => a.universe - b.universe || byCanvasPosition(a, b))) {
-    const start = findFreeAddressSpan(occupants, target.footprint, 1, { universe: target.universe });
+    const kept = mode === 'fix-overlaps' ? keptSpan(target, occupants) : null;
+    const start = kept?.startAddress ?? findFreeAddressSpan(occupants, target.footprint, 1, { universe: target.universe });
     if (start === null) {
       outcomes.push({ uid: target.uid, fixtureId: target.fixtureId, error: `No room left in U${target.universe}` });
       continue;
     }
     occupants.push({ id: `auto:${target.uid}`, startAddress: start, channelCount: target.footprint });
-    planned.push({ target, local: localAddressOf(start) });
+    const local = localAddressOf(start);
+    // Nothing to do when fixture and device already sit there.
+    if (local === target.fixtureLocal && local === target.deviceLocal) {
+      outcomes.push({ uid: target.uid, fixtureId: target.fixtureId, address: local });
+      continue;
+    }
+    planned.push({ target, local });
   }
 
   // RDM first; the fixtures of the devices that acknowledged follow in one step.

@@ -1,0 +1,8 @@
+{
+  "name": "@pixelmapper/ext-connector-dmx-usb",
+  "version": "1.1.0",
+  "description": "USB DMX interfaces: Enttec DMX USB Pro and Open DMX USB.",
+  "private": true,
+  "type": "module",
+  "main": "./nuxt.config.ts"
+}

@@ -8,6 +8,7 @@
 - Supports drag-and-drop to update `fixture.fixturePosition`.
 - Positions are normalized (0–1), making them resolution-independent.
 - Updated positions are immediately encoded into the next `layoutPacket` rebuild (via the `watch(flatFixtures)` watcher in engine-store).
+- **Modifier overlays removed**: the modifier canvas overlays (distribution handle, order tool, rank badges, palette stops, canvas-hint handles, field preview) were removed with the modifier UI in Phase 1 of the effect editor (plan D2). Modifiers stay an engine concept (plugin runtime, `effectEngine.modifiers`, operations); the pure canvas-hint geometry (`canvas-hints/canvas-hint-geometry.ts`) is kept for reuse.
 - **Swap handles (Figma-style)**: with ≥2 fixtures selected (groups count via their members, max 400), an SVG overlay draws a small grey dot at each selected fixture's visual center. Dragging a dot drags that fixture with the pointer. Every fixture's pre-drag footprint is frozen at drag start as its hover zone (`pointInFootprint`, +4 px). Hovering another fixture's zone moves that fixture into the dragged fixture's original place and shows a ghost outline (`fixtureFootprint`) of the dragged fixture where the partner stood. Leaving the zone sends the partner back. Releasing on a partner snaps into the ghost; both changes are one `MoveFixtureCommand` (x/y only; z and rotation stay). Releasing elsewhere or leaving the viewport returns everything to the original positions. Code: `composables/use-swap-handles.ts` (pointer, live placement, ghost) and `utils/engine/swap-positions.ts` (pure math — kind fixtures swap by AABB center, not origin).
 
 ### 60 fps Rendering Optimizations
@@ -29,6 +30,10 @@ All user actions that mutate fixture data go through a `Command` pushed to `useH
 | `SetModifiersCommand` | Adding/removing an effect |
 | `DeleteNodeCommand` | Deleting a fixture or group |
 | `MoveNodeCommand` | Dragging a fixture in the editor |
+| `MoveNodesCommand` | Drag & drop of fixtures/groups in the sidebar tree (reparent / reorder) |
+| `AddLinksCommand` | Alt+drop of fixtures onto a group: links them without moving (linked membership) |
+| `RemoveLinkCommand` | "Remove from Group" on a sidebar link row |
+| `MakePrimaryCommand` | "Make Primary Group" on a link row: swaps the fixture node and the link |
 
 ### SetChannelValuesCommand Flow
 
@@ -53,6 +58,21 @@ watch(() => history.version.value, () => {
 })
 ```
 
+## Modifier UI (removed)
+
+Phase 1 of the effect editor (plan D2, [effect-editor-implementation-plan.md](effect-editor-implementation-plan.md)) removed the modifier UI: `ChaserModifiersList`, `modifier-card/`, `ModifierGenericFields`, the `distribution/` section and overlays, `ModifierCanvasHandles`, `use-chaser-modifiers.ts`, the pinned-modifiers and distribution-tool stores, and the modifier-only plugin-host pieces (`RecipeBar`, `RecipeThumb`, `EndlessStrip`, `ModifierPreview`, `ModifierFieldOverlay`, `NewModifierDialog`, `PluginLibraryDialog`, `DesignPrinciplesDialog`, `PluginIframePanel`, `use-plugin-draft`). The `modifiers:*` extension slots are gone with it. `ParamForm` / `ParamFormGroups` stay (fixture kinds). Engine modifiers remain.
+
+## Effect panel (Steps · Motion · Texture)
+
+`CategoryEffectsManager.vue` is the effect section of the properties panel (approved UX 1A, plan §4.5): the mode switch Steps | Motion | Texture at the very top (counter from two elements), then one tab component from `app/components/engine/effect-panel/`:
+
+- `StepsTab` — TIMING (`LayerTimingRow`: Step Length | Fade Length, offset | playback; only from two steps), step chips with color swatches; the channel faders follow below as before. Steps live on the chasers (`use-chaser-steps.ts`; deleting a step goes through the timeline's `use-timeline-steps.ts`).
+- `MotionTab` (2B) — TIMING, segment chips ("+" arms the Arrow tool), SEGMENT (kind, Strength), ENVELOPE (`EnvelopeEditor`: preset + repeat, four draggable points), More (Easing).
+- `TextureTab` (3B) — TIMING, texture chips ("+" adds Noise over the whole section), NOISE preset, STRENGTH (`StrengthCurveEditor`), SHAPE, More (Coherence, Sync).
+- Empty layers show `EmptyLayerState` (E-B: "Draw Arrow" / "Add Noise").
+
+`LayerTimingRow` builds on `SpeedControl.vue` (mode toggle + length combobox: type "32" / "1/4" or pick). Every edit goes through `useActiveEffect()` (`app/composables/effects/use-active-effect.ts`): `update` = one undo step (split/create on the first edit included), `preview` → `commitPreview` / `cancelPreview` for drags. Tab, selection and tools live in `effect-editor-store`; `FixturePropertiesSidebar` mirrors its category and fixtures into the store (`setPanelContext`) and installs `useActiveEffectSync()`, which opens/re-keys the shown effect and reports the element ids per layer (auto-open of the timeline, D8). Delete/Backspace inside the panel deletes the selected element (last step protected); hidden until Phase 5: Front, Anchor, Pattern, Sparkle, Strobe.
+
 ## Context Menu System
 
 `GlobalContextMenu.vue` (mounted once in `app.vue`) renders the menu opened via `useGlobalContextMenu().openMenu(event, options, context?)`. The optional `context = { id, scopes }` names the menu for extensions (slot `context-menu/<id>:items`) and carries the opener's scopes, which the menu re-provides to contributed items (see [extensions.md](extensions.md)).
@@ -68,6 +88,7 @@ Domain inputs (faders, number fields, color/XY inputs, tap tempo, trigger button
 `FixtureSidebar.vue` provides a navigable tree of all fixtures and groups with:
 
 - **Fixture tree tab** — Hierarchical view with selection sync to the canvas editor. Hovering a fixture in the 2D canvas highlights its row (`canvas-hover-store.ts`), also inside a selected group, and scrolls it into view.
-- **Highlight (identify)** — Context menu of a tree row or the canvas selection: "Highlight (Blink White)" / "Stop Highlight" toggles the fixtures blinking full white at 2 Hz. Not a history command and not persisted: `engine-store` keeps the highlighted ids and writes `highlight-overlay.ts` slots onto the final output buffer after the Simple Desk overrides, so effects can't mask it (needed for RGB-only fixtures, which have no dimmer). Cleared by "Clear all" and on project load.
+- **Drag & drop** — Rows are draggable (native HTML5 DnD). Dragging a selected row drags the whole top-level selection. In the tree, the top/bottom edge of a row inserts before/after it (a line marks the spot), the middle of a group moves into it (appended, group opens), and the empty space below the tree moves to the end of the scene root. The 2D canvas is a second drop surface: every fixture of a group is a drop zone for that group (innermost group; appended). While dragging, all fixtures of the group the drop would land in are outlined in the canvas, and the group (row + children) is tinted in the list. Groups can't be dropped into themselves. Near the tree's top/bottom edge the list auto-scrolls while dragging — slow at the start of the 48 px edge zone, faster the further the pointer goes past the edge (`composables/use-drag-autoscroll.ts`). State: `stores/scene-drag-store.ts` (configured by `FixtureSidebar`); pure helpers (`resolveMove`, drop position, no-op detection) in `composables/use-scene-tree-dnd.ts`; canvas side in `composables/use-canvas-scene-drop.ts`. A drop runs one `MoveNodesCommand` (`commands/move-nodes-command.ts`, persisted as `MoveNodes`, rebase adapter in `sync/merge/adapters/scene.ts`).
+- **Highlight (identify)** — Context menu of a tree row or the canvas selection: "Highlight (Blink White)" / "Stop Highlight" toggles the fixtures blinking full white at 2 Hz. Not a history command and not persisted: `engine-store` keeps the highlighted ids and sends their `highlight-overlay.ts` slots as packet 0x1A; the engine blinks them on its final output after the Simple Desk overrides (ADR 0005 D1), so effects can't mask it (needed for RGB-only fixtures, which have no dimmer). Cleared by "Clear all" and on project load.
 - **Preset/programmer tab** — Active preset management.
-- **Selection info** — Average X/Y position for multi-selections; full channel details (address, type, manufacturer, model) for single selections.
+- **Selection info** — Average X/Y position for multi-selections; full channel details (address, type, manufacturer, model) for single selections. When it grows after a click (height depends on the fixture type), the tree scrolls along so the clicked row stays visible (`composables/use-keep-row-visible.ts`: ResizeObserver on the tree's scroll container; only on shrink and only if the row was visible before).

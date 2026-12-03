@@ -77,7 +77,7 @@ describe('inspect', () => {
 
 describe('describe', () => {
   it('describes an operation with its JSON schema', async () => {
-    const out = await run('describe', { id: 'modifiers.add' });
+    const out = await run('describe', { id: 'modifiers.list' });
     expect(jsonOf<{ inputSchema: { type: string } }>(out).inputSchema.type).toBe('object');
   });
 
@@ -92,14 +92,15 @@ describe('describe', () => {
   });
 
   it('suggests similar ids for unknown operations', async () => {
-    const out = await run('describe', { id: 'modifiers.ad' });
+    const out = await run('describe', { id: 'modifiers.lis' });
     expect(out.isError).toBe(true);
-    expect(textOf(out)).toContain('modifiers.add');
+    expect(textOf(out)).toContain('modifiers.list');
   });
 });
 
 describe('apply', () => {
-  it('adds a modifier as one undo step attributed to the agent; undo restores', async () => {
+  // parked: effect-editor plan D3 (modifiers.add is no longer registered)
+  it.skip('adds a modifier as one undo step attributed to the agent; undo restores', async () => {
     const before = stateFingerprint();
     const out = await run('apply', {
       label: 'Chase',

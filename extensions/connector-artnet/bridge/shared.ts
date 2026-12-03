@@ -4,17 +4,19 @@
  *
  * Both platforms use `WsBridgeBackend`; only its transport differs: the
  * desktop app (whose platform provides `artnetBridge`) talks to the bridge
- * built into the app, the browser to `pmnet-bridge serve` over a WebSocket
- * at the configured URL. Tests can install another backend with
+ * built into the app, the browser to `pmnet-bridge serve` at the configured
+ * URL through the WebSocket the engine worker owns (worker relay, ADR 0005
+ * D5). Tests can install another backend with
  * `installArtNetBackend` without touching connectors or components.
  */
 import { shallowRef } from 'vue';
 import { getPlatform } from '@pixelmapper/extension-api';
-import type { ArtNetBridgeApi } from '@pixelmapper/extension-api';
+import type { ArtNetBridgeApi, ArtNetBridgeEndpoint } from '@pixelmapper/extension-api';
 import type { ArtNetBackend } from './backend';
 import { NodeDirectory } from './node-directory';
 import { WsBridgeBackend } from './ws-bridge-backend';
 import { createInProcessTransport, IN_PROCESS_BRIDGE_LABEL } from './in-process-transport';
+import { createWorkerRelayTransport } from './worker-relay-transport';
 import { EXTENSION_VERSION } from '../version';
 
 /** Default bridge address (`pmnet-bridge serve`). */
@@ -31,6 +33,12 @@ const URL_KEY = 'pm:artnet:bridge-url';
 
 let backend: ArtNetBackend | null = null;
 let directory: NodeDirectory | null = null;
+
+/**
+ * Bumped when the bridge URL setting changes (localStorage is not
+ * reactive); output sinks read it so their bridge endpoint follows.
+ */
+const bridgeUrlRevision = shallowRef(0);
 
 /** The bridge URL from the device setting, else the default. */
 export function getBridgeUrl(): string {
@@ -51,6 +59,7 @@ export function setBridgeUrl(url: string): void {
   catch (err) {
     console.warn('[artnet] cannot store the bridge URL:', err);
   }
+  bridgeUrlRevision.value++;
   // The built-in bridge has no URL; only a WebSocket backend reconnects.
   if (backend instanceof WsBridgeBackend && !usesBuiltInBridge()) backend.setUrl(getBridgeUrl);
 }
@@ -81,7 +90,20 @@ export function createArtNetBackend(bridge: ArtNetBridgeApi | null = platformArt
   if (bridge) {
     return new WsBridgeBackend({ url: () => IN_PROCESS_BRIDGE_LABEL, clientVersion: EXTENSION_VERSION, transport: createInProcessTransport(bridge) });
   }
-  return new WsBridgeBackend({ url: getBridgeUrl, clientVersion: EXTENSION_VERSION, unsupportedReason: bridgeUnsupportedReason });
+  // Browser: the engine worker owns the socket and sends the DMX (ADR 0005
+  // D5); the backend's control traffic is relayed into it. Without a host
+  // that owns sockets this falls back to a plain WebSocket.
+  return new WsBridgeBackend({ url: getBridgeUrl, clientVersion: EXTENSION_VERSION, unsupportedReason: bridgeUnsupportedReason, transport: createWorkerRelayTransport() });
+}
+
+/**
+ * Where an output sink reaches the bridge (ADR 0005 D2): the bridge built
+ * into the desktop app, else `pmnet-bridge serve` at the configured URL.
+ * Reactive on the URL setting (read inside a `watch`/`computed`).
+ */
+export function artNetBridgeEndpoint(): ArtNetBridgeEndpoint {
+  void bridgeUrlRevision.value;
+  return usesBuiltInBridge() ? { transport: 'in-process' } : { transport: 'websocket', url: getBridgeUrl() };
 }
 
 /** True for Safari (not Chromium/Firefox on iOS or macOS). */

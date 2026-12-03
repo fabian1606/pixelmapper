@@ -1,18 +1,25 @@
 // ── rs-engine-core ───────────────────────────────
 //
-// Platform-agnostic DMX engine: layout, chasers, signature mapping, phase,
-// beat clock, blending. Modifiers run behind `runtime::ModifierRuntime`.
+// Platform-agnostic DMX engine: layout, chasers, effects (motion mask,
+// textures), signature mapping, phase, beat clock, blending. Modifiers run behind `runtime::ModifierRuntime`.
 
 pub mod types;
 pub mod engine;
 pub mod bin_protocol;
 pub mod signatures;
 pub mod phase;
+pub mod timing;
+pub mod motion;
+pub mod texture;
+pub mod effects;
 pub mod distribution;
 pub mod beat_clock;
 pub mod speed_layer;
 pub mod runtime;
 pub mod room;
+pub mod view;
+pub mod blend;
+pub mod output_layers;
 
 // ── Host ABI ─────────────────────────────────────
 
@@ -21,10 +28,23 @@ pub mod room;
 /// The worker compares it with `ENGINE_ABI_VERSION` in
 /// `app/utils/engine/engine-abi.ts` and refuses to run a mismatched build
 /// (stale or foreign `pkg/`). Bump both on every incompatible change.
-pub const ENGINE_ABI_VERSION: u32 = 4;
+/// 2: chaser packet 0x15 v2, effects packet 0x17, `WasmEngine::beat_time`.
+/// 3: effects packet 0x17 v2 (spot width, pattern rank count, texture area).
+/// 4: intensity packet 0x18, tempo layers (`align_beat`, `base_beat_time`, `speed_time`, `request_speed`, `speed`).
+/// 5: merge of 3 (effect editor) and 4 (tempo / intensity).
+/// 6: effects packet 0x17 v3 (pattern ranks per head).
+/// 7: view faces: effects packet 0x17 v4 and modifiers packet 0x16 v3 carry a view face byte.
+/// 8: per-element view faces: effects packet 0x17 v5 (view byte per motion segment and texture).
+/// 9: element blend modes: effects packet 0x17 v6 (blend byte + timeline row per motion segment and texture).
+/// 10: final output in the engine (ADR 0005 D1): overrides packet 0x19, highlight packet 0x1A, `WasmEngine::set_wall_clock`.
+pub const ENGINE_ABI_VERSION: u32 = 10;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]
 pub mod runtime_js;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm_bindings;
+
+// Native plugin runtime (wasmtime, ADR 0005 D7); never built for wasm32.
+#[cfg(all(feature = "native-runtime", not(target_arch = "wasm32")))]
+pub mod runtime_wasmtime;

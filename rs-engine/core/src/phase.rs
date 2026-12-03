@@ -10,7 +10,7 @@ use crate::types::{SpeedConfig, SpeedMode};
 /// Temporal phase in cycles.
 /// - time: `t / timeMs`
 /// - beat: `(beatTime + beatOffset) / beatValue`
-/// - infinite: frozen at 0.
+/// - a length of 0 (also the former `infinite` wire id): frozen at 0.
 pub fn speed_phase(speed: &SpeedConfig, time_ms: f32, beat_time: f32) -> f32 {
     match speed.mode {
         SpeedMode::Time if speed.time_ms > 0.0 => time_ms / speed.time_ms,
@@ -40,7 +40,8 @@ mod tests {
     fn speed_modes() {
         assert!((speed_phase(&speed(SpeedMode::Time), 1250.0, 0.0) - 2.5).abs() < 1e-6);
         assert!((speed_phase(&speed(SpeedMode::Beat), 0.0, 3.5) - 2.0).abs() < 1e-6);
-        assert_eq!(speed_phase(&speed(SpeedMode::Infinite), 9999.0, 99.0), 0.0);
+        let frozen = SpeedConfig { beat_value: 0.0, ..speed(SpeedMode::Beat) };
+        assert_eq!(speed_phase(&frozen, 9999.0, 99.0), 0.0);
         assert!((phase_speed(&speed(SpeedMode::Time), 120.0) - 2.0).abs() < 1e-6);
         assert!((phase_speed(&speed(SpeedMode::Beat), 120.0) - 1.0).abs() < 1e-6);
     }

@@ -12,19 +12,29 @@
  * `rs-engine/core/src/lib.rs` (checked by `engine-abi.test.ts`). Bump both
  * on every incompatible change to the `WasmEngine` API or a packet format.
  */
-export const ENGINE_ABI_VERSION = 4;
+export const ENGINE_ABI_VERSION = 10;
+// 2: chaser packet 0x15 v2, effects packet 0x17 (TYPE_EFFECTS_BIN), `WasmEngine.beat_time`.
+// 3: effects packet 0x17 v2 (spot width, pattern rank count, texture area).
+// 4: intensity packet 0x18 (TYPE_INTENSITY_BIN), tempo layers (align_beat, base_beat_time, speed_time, request_speed, speed).
+// 5: merge of 3 (effect editor) and 4 (tempo / intensity).
+// 6: effects packet 0x17 v3 (pattern ranks per head).
+// 7: view faces: effects packet 0x17 v4 and modifiers packet 0x16 v3 carry a view face byte.
+// 8: per-element view faces: effects packet 0x17 v5 (view byte per motion segment and texture).
+// 9: element blend modes: effects packet 0x17 v6 (blend byte + timeline row per motion segment and texture).
+// 10: final output in the engine (ADR 0005 D1): overrides packet 0x19, highlight packet 0x1A, `WasmEngine.set_wall_clock`.
 
 /** `WasmEngine` methods the worker and previews call. */
 export const REQUIRED_ENGINE_METHODS = [
   'set_bpm_at', 'reset_clock', 'align_beat', 'beat_time', 'base_beat_time', 'speed_time',
-  'request_speed', 'speed', 'render', 'dispatch', 'retry_disabled',
+  'request_speed', 'speed', 'render', 'dispatch', 'retry_disabled', 'set_wall_clock',
   'read_signatures', 'read_head_signatures', 'get_dmx_view',
 ] as const;
 
-/** `WasmCanvas` methods the worker calls. */
+/** `WasmCanvas` methods the worker (and the hit-test mirror in FixtureCanvas.vue) calls. */
 export const REQUIRED_CANVAS_METHODS = [
   'init_gl', 'draw', 'sync_fixtures', 'set_camera', 'set_viewport', 'set_world',
-  'set_marquee', 'set_selected', 'set_remote_selections',
+  'set_marquee', 'set_selected', 'set_remote_selections', 'set_effect_focus',
+  'set_face', 'hit_test_stack',
 ] as const;
 
 /** How to fix a broken engine build (shown with every failure). */

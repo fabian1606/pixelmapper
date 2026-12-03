@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, toRef, provide } from 'vue';
 import type { SceneNode, FixtureGroup } from '~/utils/engine/core/group';
 import type { Fixture } from '~/utils/engine/core/fixture';
-import type { ModifierInstance } from '~/utils/engine/types';
 import FixtureSidebarNode from './FixtureSidebarNode.vue';
 import PresetsSidebar from './PresetsSidebar.vue';
 import SelectionInfoSection from './SelectionInfoSection.vue';
+import type { ResolvedMove } from './composables/use-scene-tree-dnd';
+import { useSceneDragStore } from '~/stores/scene-drag-store';
+import { SCENE_LINK_ACTIONS } from './composables/scene-link-actions';
+import { isCoveredBySelection } from '~/utils/engine/scene-tree';
+import { SCENE_ROW_ATTR, useKeepRowVisible } from './composables/use-keep-row-visible';
+import { useDragAutoscroll } from './composables/use-drag-autoscroll';
 import { shortcutLabel } from '~/composables/use-shortcut-bindings';
 import { Lightbulb, Plus, Spotlight, SquareFunction } from 'lucide-vue-next';
 import {
@@ -23,7 +28,6 @@ const props = defineProps<{
   nodes: SceneNode[];
   selectedIds: Set<string | number>;
   fixtures: Fixture[];
-  effects: ModifierInstance[];
 }>();
 
 const emit = defineEmits<{
@@ -34,9 +38,54 @@ const emit = defineEmits<{
   (e: 'requestAddFixture'): void;
   (e: 'editType', node: SceneNode): void;
   (e: 'deleteNode', node: SceneNode): void;
+  (e: 'moveNodes', move: ResolvedMove): void;
+  (e: 'linkNodes', group: FixtureGroup, fixtures: Fixture[]): void;
+  (e: 'removeLink', group: FixtureGroup, fixture: Fixture): void;
+  (e: 'makePrimary', group: FixtureGroup, fixture: Fixture): void;
   (e: 'selectFixtures', ids: (string | number)[]): void;
   (e: 'openPropertiesTab', tab: string, isModifier?: boolean): void;
 }>();
+
+// Drag & drop of scene nodes (rows + 2D canvas share the store); drops bubble
+// up as `moveNodes` so the workspace runs them through history.
+const dnd = useSceneDragStore();
+dnd.configure({
+  rootNodes: () => props.nodes,
+  selectedIds: () => props.selectedIds,
+  onMove: move => emit('moveNodes', move),
+  onLink: (group, fixtures) => emit('linkNodes', group, fixtures),
+});
+
+// Link rows (nested at any depth) reach the workspace through this.
+provide(SCENE_LINK_ACTIONS, {
+  removeLink: (group, fixture) => emit('removeLink', group, fixture),
+  makePrimary: (group, fixture) => emit('makePrimary', group, fixture),
+});
+
+// ── Keep the selected row visible ─────────────────────────────────────────
+// The selection section below the tree grows by a fixture-type-dependent
+// amount after a click; scroll the list along so the clicked row stays visible.
+const contentRef = ref<{ $el?: HTMLElement } | null>(null);
+const contentEl = computed(() => contentRef.value?.$el ?? null);
+/** Last row clicked in the tree (anchor); falls back to the first selected row. */
+let lastClickedId: string | number | null = null;
+
+useKeepRowVisible(contentEl, (el) => {
+  const id = lastClickedId !== null && props.selectedIds.has(lastClickedId) ? lastClickedId : null;
+  const selector = id !== null
+    ? `[${SCENE_ROW_ATTR}="${CSS.escape(String(id))}"]`
+    : `[${SCENE_ROW_ATTR}][data-active="true"]`;
+  return el.querySelector<HTMLElement>(selector);
+});
+
+// Dragging a row near the list's top/bottom edge scrolls the list along.
+useDragAutoscroll(contentEl, toRef(dnd, 'isDragging'));
+
+/** Forwards a row click and remembers it as the scroll anchor. */
+function onRowSelect(id: string | number, mods: { range: boolean; toggle: boolean }) {
+  lastClickedId = id;
+  emit('select', id, mods);
+}
 
 const activeTab = ref<'fixtures' | 'presets' | null>('fixtures');
 
@@ -67,18 +116,10 @@ function createPresetFromSelection(selectedIds: Set<string | number>) {
 defineExpose({ quickSave, overwriteActivePreset, createPresetFromSelection, presetsSidebarRef });
 
 // Selecting a group puts the group's id in selectedIds — not its fixtures'.
-// Walk each fixture's ancestor chain so a selected group (or nested group)
-// contributes its descendant fixtures, matching the 3D viewport's
-// effectiveFixtureSelection() and the multi-fixture case.
+// A fixture counts as selected when it, an ancestor or a group it is linked
+// into is selected, matching the canvases and the 3D viewport.
 const selectedFixtures = computed(() =>
-  props.fixtures.filter((f) => {
-    let node: SceneNode | null = f as unknown as SceneNode;
-    while (node) {
-      if (props.selectedIds.has(node.id)) return true;
-      node = node.parent;
-    }
-    return false;
-  })
+  props.fixtures.filter(f => isCoveredBySelection(f, props.selectedIds))
 );
 </script>
 
@@ -112,16 +153,26 @@ const selectedFixtures = computed(() =>
         </div>
       </SidebarHeader>
 
-      <SidebarContent class="p-0 bg-sidebar overflow-y-auto">
+      <SidebarContent ref="contentRef" class="p-0 bg-sidebar overflow-y-auto">
         <!-- Fixtures tab: scene tree -->
-        <PmPanel id="scene" :as="SidebarGroup" :manual="['header']" v-show="activeTab === 'fixtures'" class="p-2">
+        <!-- Empty space below the tree is a drop zone: moves nodes to the end of the scene root. -->
+        <PmPanel
+          id="scene"
+          :as="SidebarGroup"
+          :manual="['header']"
+          v-show="activeTab === 'fixtures'"
+          class="p-2 flex-1"
+          @dragover="dnd.onDragOverRoot"
+          @dragleave="dnd.onDragLeave"
+          @drop="dnd.onDrop"
+        >
           <SidebarMenu v-if="nodes.length > 0">
             <FixtureSidebarNode
               v-for="node in nodes"
               :key="node.id"
               :node="node"
               :selected-ids="selectedIds"
-              @select="(id, mods) => emit('select', id, mods)"
+              @select="onRowSelect"
               @group="emit('group')"
               @ungroup="g => emit('ungroup', g)"
               @zoom-to="(n: SceneNode) => emit('zoomTo', n)"
@@ -140,7 +191,6 @@ const selectedFixtures = computed(() =>
           <PresetsSidebar
             ref="presetsSidebarRef"
             :fixtures="fixtures"
-            :effects="effects"
             :nodes="nodes"
             @select-fixtures="ids => emit('selectFixtures', ids)"
             @open-properties-tab="(tab, isMod, effId) => emit('openPropertiesTab', tab, isMod, effId)"

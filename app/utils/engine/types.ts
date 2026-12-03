@@ -21,7 +21,8 @@ export type ChannelType =
   // Other
   | 'FOG' | 'FOG_OUTPUT' | 'FOG_TYPE' | 'MAINTENANCE' | 'GENERIC' | 'NO_FUNCTION' | 'CUSTOM';
 
-export type SpeedMode = 'time' | 'beat' | 'infinite';
+/** Timing unit of a layer; `infinite` was removed (effect-editor plan D5): one step is static. */
+export type SpeedMode = 'time' | 'beat';
 
 export interface SpeedConfig {
   mode: SpeedMode;
@@ -42,6 +43,18 @@ export interface ChannelChaserConfig {
   isPlaying: boolean;
   stepDuration: SpeedConfig;
   fadeDuration: SpeedConfig;
+  /**
+   * Own length per step in `stepDuration`'s unit (beats or ms); absent =
+   * every step lasts `stepDuration` (effect-editor plan D6).
+   */
+  stepLengths?: number[];
+  /** How the steps repeat; absent = 'loop'. */
+  playback?: import('~/utils/effects/types').Playback;
+  /**
+   * Common restart length of the owning effect in `stepDuration`'s unit
+   * (plan §2.3); absent or 0 = no common cycle.
+   */
+  cycle?: number;
 }
 
 /** Former spatial direction (schema v2); only read by the v3 migration. */
@@ -104,4 +117,9 @@ export interface ModifierInstance {
   distribution: import('@pixelmapper/extension-api').Distribution;
   /** Plugin params by key (defaults from the manifest). */
   params: Record<string, ParamValue>;
+  /**
+   * View face the instance computes in (view faces plan, Phase 5): heads are
+   * projected onto this face before distribution and plugin. Missing = top.
+   */
+  view?: import('~/utils/views/view-faces').ViewFace;
 }

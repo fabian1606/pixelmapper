@@ -1,31 +1,64 @@
 import type { Fixture } from '~/utils/engine/core/fixture';
+import type { Channel } from '~/utils/engine/core/channel';
 import type { ModifierInstance } from '~/utils/engine/types';
-import type { Preset } from '~/utils/engine/preset-types';
+import type { Preset, PresetChannelSnapshot } from '~/utils/engine/preset-types';
+import type { Effect } from '~/utils/effects/types';
 import { cloneModifier, newModifierId } from '~/utils/engine/modifiers';
 import { getManifest } from '~/utils/plugins/plugin-store';
 import type { RGB } from '~/utils/live/color-utils';
 import { recolorPreset } from '~/utils/live/preset-recolor';
-import { getCategoryType, getEffectCategoryType } from './preset-helpers';
+import { getCategoryType } from './preset-helpers';
+import { applyPresetEffects, releasePresetFixtures } from './preset-effects';
 
 // ─── Reset ────────────────────────────────────────────────────────────────────
+
+/**
+ * Resets one channel's steps to its default value: one step, not playing,
+ * no per-step lengths, default playback and no common cycle.
+ */
+function resetChannel(ch: Channel): void {
+  ch.chaserConfig.stepValues = [ch.defaultValue];
+  ch.chaserConfig.stepsCount = 1;
+  ch.chaserConfig.activeEditStep = 0;
+  ch.chaserConfig.isPlaying = false;
+  delete ch.chaserConfig.stepLengths;
+  delete ch.chaserConfig.playback;
+  delete ch.chaserConfig.cycle;
+}
 
 /** Resets all channels on the given fixtures back to their default values. */
 export function resetFixtureChannels(fixtures: Fixture[]): void {
   for (const fixture of fixtures) {
-    for (const ch of fixture.channels) {
-      ch.chaserConfig.stepValues = [ch.defaultValue];
-      ch.chaserConfig.stepsCount = 1;
-      ch.chaserConfig.activeEditStep = 0;
-      ch.chaserConfig.isPlaying = false;
-      ch.currentBaseValue = ch.defaultValue;
-    }
+    for (const ch of fixture.channels) resetChannel(ch);
   }
 }
 
-// ─── Effect reconstruction ────────────────────────────────────────────────────
+/**
+ * Writes a channel snapshot back onto a live channel, including the
+ * effect-editor chaser fields (`stepLengths`, `playback`, `cycle`); fields
+ * absent in the snapshot are cleared.
+ */
+function restoreChannel(ch: Channel, snap: PresetChannelSnapshot): void {
+  const cfg = snap.chaserConfig;
+  ch.chaserConfig.stepValues = [...snap.stepValues];
+  ch.chaserConfig.stepsCount = cfg?.stepsCount ?? snap.stepValues.length;
+  ch.chaserConfig.activeEditStep = cfg?.activeEditStep ?? 0;
+  ch.chaserConfig.isPlaying = cfg?.isPlaying ?? false;
+  if (cfg?.stepDuration) ch.chaserConfig.stepDuration = { ...cfg.stepDuration };
+  if (cfg?.fadeDuration) ch.chaserConfig.fadeDuration = { ...cfg.fadeDuration };
+  if (cfg?.stepLengths) ch.chaserConfig.stepLengths = [...cfg.stepLengths];
+  else delete ch.chaserConfig.stepLengths;
+  if (cfg?.playback) ch.chaserConfig.playback = cfg.playback;
+  else delete ch.chaserConfig.playback;
+  if (cfg?.cycle !== undefined) ch.chaserConfig.cycle = cfg.cycle;
+  else delete ch.chaserConfig.cycle;
+}
+
+// ─── Modifier reconstruction (pinned modifiers) ───────────────────────────────
 
 /**
- * Recreates a live modifier from a preset/pinned snapshot (deep copy). It
+ * Recreates a live modifier from a pinned snapshot (deep copy). Presets no
+ * longer hold modifiers; kept for the pinned-modifiers store. It
  * keeps the snapshot's id (so the preset diff matches it to its saved
  * counterpart) unless the snapshot has none or the id is in `takenIds`
  * (already used by a live instance): then it gets a fresh id, so two live
@@ -41,53 +74,33 @@ export function reconstructEffect(snap: ModifierInstance, takenIds?: ReadonlySet
 
 // ─── Internal apply helpers ───────────────────────────────────────────────────
 
-/** Removes all effects that target any fixture that the preset controls. */
-function clearPresetEffects(preset: Preset, effects: ModifierInstance[]): void {
-  const allPresetFixtureIds = new Set(preset.categories.flatMap((c) => c.fixtureIds));
-  for (let i = effects.length - 1; i >= 0; i--) {
-    const eff = effects[i];
-    if (eff?.targetFixtureIds?.some((id) => allPresetFixtureIds.has(id))) {
-      effects.splice(i, 1);
-    }
-  }
-}
-
-/** Applies channel snapshots and reconstructs modifier effects from a preset. */
-function applyPresetToFixtures(preset: Preset, fixtures: Fixture[], effects: ModifierInstance[]): void {
+/** Writes the preset's channel snapshots onto its fixtures (type-checked per channel). */
+function restorePresetChannels(preset: Preset, fixtures: Fixture[]): void {
   const fixtureMap = new Map<string | number, Fixture>(fixtures.map((f) => [f.id, f]));
-
-  clearPresetEffects(preset, effects);
-
-  // Ids already live: effects the preset does not touch survive the clear and
-  // may share a snapshot's id (presets captured from the same session keep
-  // the live ids), and a resolved preset can hold one id in two categories.
-  const takenIds = new Set(effects.map(e => e.id));
-
   for (const category of preset.categories) {
     for (const fixtureId of category.fixtureIds) {
       const fixture = fixtureMap.get(fixtureId);
       if (!fixture) continue;
-
       for (const snap of category.channels) {
         const ch = fixture.channels[snap.channelIndex];
         if (!ch || ch.type !== snap.channelType) continue;
-        const baseValue = snap.stepValues[0] ?? ch.defaultValue;
-        ch.chaserConfig.stepValues = [...snap.stepValues];
-        ch.chaserConfig.stepsCount = snap.chaserConfig?.stepsCount ?? snap.stepValues.length;
-        ch.chaserConfig.activeEditStep = snap.chaserConfig?.activeEditStep ?? 0;
-        ch.chaserConfig.isPlaying = snap.chaserConfig?.isPlaying ?? false;
-        if (snap.chaserConfig?.stepDuration) ch.chaserConfig.stepDuration = { ...snap.chaserConfig.stepDuration };
-        if (snap.chaserConfig?.fadeDuration) ch.chaserConfig.fadeDuration = { ...snap.chaserConfig.fadeDuration };
-        ch.currentBaseValue = baseValue;
+        restoreChannel(ch, snap);
       }
     }
+  }
+}
 
-    for (const modSnap of category.modifiers) {
-      const eff = reconstructEffect(modSnap, takenIds);
-      if (eff) {
-        eff.targetFixtureIds = [...category.fixtureIds];
-        takenIds.add(eff.id);
-        effects.push(eff);
+/** Resets every channel of the preset's fixtures whose type belongs to a row's category. */
+function resetPresetChannels(preset: Preset, fixtures: Fixture[]): void {
+  const fixtureMap = new Map<string | number, Fixture>(fixtures.map((f) => [f.id, f]));
+  for (const category of preset.categories) {
+    for (const fixtureId of category.fixtureIds) {
+      const fixture = fixtureMap.get(fixtureId);
+      if (!fixture) continue;
+      // Every channel of the category, not just the stored snapshots, so no
+      // stale steps of an earlier look survive.
+      for (const ch of fixture.channels) {
+        if (getCategoryType(ch.type) === category.type) resetChannel(ch);
       }
     }
   }
@@ -106,81 +119,25 @@ export function applyRGBOverride(preset: Preset, fixtures: Fixture[], rgb: RGB |
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * Applies a preset: clears relevant channels/effects for the preset's
- * fixture-category pairs, then restores values and modifier effects.
+ * Applies a preset. Mutates the fixtures' channels (resets the preset's
+ * fixture/category pairs, then restores the channel snapshots) and returns
+ * the next effect list: the preset's fixtures are taken out of their effects
+ * in the preset's categories and every effect snapshot is added with its
+ * row's fixtures (see `applyPresetEffects`). `effects` is not mutated; the
+ * caller writes the result (`engineStore.setEffects`).
  */
-export function applyPreset(preset: Preset, fixtures: Fixture[], effects: ModifierInstance[]): void {
-  const fixtureMap = new Map<string | number, Fixture>(fixtures.map((f) => [f.id, f]));
-
-  // Clear only the category/fixture pairs this preset controls
-  for (const category of preset.categories) {
-    for (const fixtureId of category.fixtureIds) {
-      const fixture = fixtureMap.get(fixtureId);
-      if (!fixture) continue;
-
-      for (const ch of fixture.channels) {
-        if (getCategoryType(ch.type) === category.type) {
-          ch.chaserConfig.stepValues = [ch.defaultValue];
-          ch.chaserConfig.stepsCount = 1;
-          ch.chaserConfig.activeEditStep = 0;
-          ch.chaserConfig.isPlaying = false;
-          ch.currentBaseValue = ch.defaultValue;
-        }
-      }
-    }
-
-    // Remove effects targeting these fixtures in this category
-    for (let i = effects.length - 1; i >= 0; i--) {
-      const eff = effects[i];
-      if (!eff) continue;
-      if (getEffectCategoryType(eff) === category.type && eff.targetFixtureIds) {
-        eff.targetFixtureIds = eff.targetFixtureIds.filter(
-          (id) => !category.fixtureIds.includes(id as string | number)
-        );
-        if (eff.targetFixtureIds.length === 0) effects.splice(i, 1);
-      }
-    }
-  }
-
-  applyPresetToFixtures(preset, fixtures, effects);
+export function applyPreset(preset: Preset, fixtures: Fixture[], effects: readonly Effect[]): Effect[] {
+  resetPresetChannels(preset, fixtures);
+  restorePresetChannels(preset, fixtures);
+  return applyPresetEffects(preset, effects);
 }
 
 /**
- * Stops a preset: reverts channels to default and removes modifier effects
- * that were applied by this preset.
+ * Stops a preset: reverts the preset's fixture/category channels to default
+ * and returns the next effect list without the preset's fixtures in the
+ * preset's categories. `effects` is not mutated.
  */
-export function stopPreset(preset: Preset, fixtures: Fixture[], effects: ModifierInstance[]): void {
-  const fixtureMap = new Map<string | number, Fixture>(fixtures.map((f) => [f.id, f]));
-
-  for (const category of preset.categories) {
-    for (const fixtureId of category.fixtureIds) {
-      const fixture = fixtureMap.get(fixtureId);
-      if (!fixture) continue;
-
-      // Symmetric with applyPreset: reset every channel of this fixture whose
-      // type belongs to this category, not just the snapshots the preset stored.
-      // Otherwise stale chaserConfig from prior modifiers (noise/sequencer that
-      // baked stepValues into the channels) survives the stop.
-      for (const ch of fixture.channels) {
-        if (getCategoryType(ch.type) === category.type) {
-          ch.chaserConfig.stepValues = [ch.defaultValue];
-          ch.chaserConfig.stepsCount = 1;
-          ch.chaserConfig.activeEditStep = 0;
-          ch.chaserConfig.isPlaying = false;
-          ch.currentBaseValue = ch.defaultValue;
-        }
-      }
-    }
-
-    for (let i = effects.length - 1; i >= 0; i--) {
-      const eff = effects[i];
-      if (!eff) continue;
-      if (getEffectCategoryType(eff) === category.type && eff.targetFixtureIds) {
-        eff.targetFixtureIds = eff.targetFixtureIds.filter(
-          (id) => !category.fixtureIds.includes(id as string | number)
-        );
-        if (eff.targetFixtureIds.length === 0) effects.splice(i, 1);
-      }
-    }
-  }
+export function stopPreset(preset: Preset, fixtures: Fixture[], effects: readonly Effect[]): Effect[] {
+  resetPresetChannels(preset, fixtures);
+  return releasePresetFixtures(preset, effects);
 }

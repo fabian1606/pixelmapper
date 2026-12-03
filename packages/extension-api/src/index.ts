@@ -11,6 +11,7 @@
 export * from './model';
 export * from './params';
 export * from './canvas-hints';
+export * from './host-views';
 export * from './curves';
 export * from './distribution';
 export * from './scopes';
@@ -19,6 +20,7 @@ export * from './replaceables';
 export * from './live';
 export * from './kinds';
 export * from './connectors';
+export * from './output-sinks';
 export { ConnectorBase } from './connector-base';
 export { ControllerDriverBase } from './controller-base';
 export * from './commands';

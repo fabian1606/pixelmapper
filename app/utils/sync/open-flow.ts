@@ -73,7 +73,7 @@ export const DEFAULT_LIVE_PAGE_ID = 'default-page';
 
 /** State of a new project: no fixtures, presets or modifiers; one empty live page. */
 export function emptyProjectSnapshot(): ProjectSnapshot {
-  return serializeProject([], [], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [defaultLivePage({ id: DEFAULT_LIVE_PAGE_ID })]);
+  return serializeProject([], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [defaultLivePage({ id: DEFAULT_LIVE_PAGE_ID })]);
 }
 
 /** Replay outbox rows onto the live state (logged, never throws). */

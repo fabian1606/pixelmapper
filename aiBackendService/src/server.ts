@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import multer from "multer";
 import { extractionGraph } from "./graph.js";
-import { extractTextWithMistralOcr } from "./utils/mistralOcr.js";
+import { extractManualText } from "./utils/pdfToText.js";
 import { enrichFixtureFromManual } from "./nodes/enrichFixture/index.js";
 
 const app = express();
@@ -32,7 +32,7 @@ app.post("/extract-fixture-pdf", upload.single('manualPdf'), async (req, res) =>
 
   try {
     console.log("Starting LangGraph pipeline with PDF upload...");
-    res.write(`data: ${JSON.stringify({ status: "Starting Mistral OCR processing..." })}\n\n`);
+    res.write(`data: ${JSON.stringify({ status: "Processing PDF..." })}\n\n`);
     
     const initialState = {
       pdfFile: {
@@ -91,8 +91,10 @@ app.post("/enrich-fixture-pdf", upload.single('manualPdf'), async (req, res) => 
   res.flushHeaders();
 
   try {
-    res.write(`data: ${JSON.stringify({ status: "Starting Mistral OCR processing..." })}\n\n`);
-    const manualText = await extractTextWithMistralOcr(req.file.originalname, req.file.buffer);
+    // PDF → text (Mistral OCR, Gemini fallback); progress goes to the SSE stream.
+    const manualText = await extractManualText(req.file.originalname, req.file.buffer, (message) => {
+      res.write(`data: ${JSON.stringify({ status: message })}\n\n`);
+    });
 
     const proposals = await enrichFixtureFromManual(existingFixture, manualText, (message) => {
       res.write(`data: ${JSON.stringify({ status: message })}\n\n`);

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Fixture } from './core/fixture';
 import type { Channel } from './core/channel';
-import { applyHighlight, buildHighlightSlots, HIGHLIGHT_HALF_PERIOD_MS } from './highlight-overlay';
+import { buildHighlightSlots, encodeHighlight, HIGHLIGHT_HALF_PERIOD_MS } from './highlight-overlay';
 
 /** Minimal channel with a static value. */
 function channel(partial: Partial<Channel> & Pick<Channel, 'type' | 'role' | 'addressOffset'>): Channel {
@@ -29,19 +29,16 @@ function rgbFixture(startAddress: number): Fixture {
   ], startAddress);
 }
 
+// The blink itself is applied by the engine (ADR 0005 D1): golden tests in
+// output-layers.test.ts and rs-engine/core/src/output_layers_tests.rs.
 describe('highlight overlay', () => {
-  it('blinks RGB-only fixtures white over whatever the engine rendered', () => {
+  it('blinks RGB-only fixtures white and dark, nothing else', () => {
     const slots = buildHighlightSlots([rgbFixture(513)]);
-    const buffer = new Uint8Array(1024).fill(42);
-
-    applyHighlight(buffer, slots, 0);
-    expect([...buffer.subarray(512, 515)]).toEqual([255, 255, 255]);
-
-    applyHighlight(buffer, slots, HIGHLIGHT_HALF_PERIOD_MS);
-    expect([...buffer.subarray(512, 515)]).toEqual([0, 0, 0]);
-    // Channels outside the fixture stay untouched.
-    expect(buffer[511]).toBe(42);
-    expect(buffer[515]).toBe(42);
+    expect(slots).toEqual([
+      { index: 512, on: 255, off: 0 },
+      { index: 513, on: 255, off: 0 },
+      { index: 514, on: 255, off: 0 },
+    ]);
   });
 
   it('keeps the shutter open in the off phase', () => {
@@ -58,9 +55,21 @@ describe('highlight overlay', () => {
         ] },
       }),
     ], 1);
-    const buffer = new Uint8Array(2);
-    applyHighlight(buffer, buildHighlightSlots([fixture]), HIGHLIGHT_HALF_PERIOD_MS);
-    expect(buffer[0]).toBe(0);
-    expect(buffer[1]).toBe(5);
+    expect(buildHighlightSlots([fixture])).toEqual([
+      { index: 0, on: 255, off: 0 },
+      { index: 1, on: 5, off: 5 },
+    ]);
+  });
+
+  it('encodes packet 0x1A: f32 half period, u32 count, { u32 index, u8 on, u8 off }', () => {
+    const bytes = encodeHighlight([{ index: 513, on: 255, off: 0 }, { index: 70000, on: 5, off: 5 }]);
+    const view = new DataView(bytes.buffer);
+    expect(bytes.length).toBe(8 + 2 * 6);
+    expect(view.getFloat32(0, true)).toBe(HIGHLIGHT_HALF_PERIOD_MS);
+    expect(view.getUint32(4, true)).toBe(2);
+    expect([view.getUint32(8, true), bytes[12], bytes[13]]).toEqual([513, 255, 0]);
+    expect([view.getUint32(14, true), bytes[18], bytes[19]]).toEqual([70000, 5, 5]);
+    // No slots = no highlight (8-byte header only).
+    expect([...encodeHighlight([], 100)]).toEqual([...new Uint8Array(new Float32Array([100]).buffer), 0, 0, 0, 0]);
   });
 });

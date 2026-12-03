@@ -3,7 +3,14 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { useHistory } from './use-history';
 import { GroupNodesCommand, UngroupNodesCommand } from '../commands/group-command';
 import { DeleteNodesCommand } from '../commands/delete-node-command';
-import { MoveFixtureCommand } from '../commands/move-fixture-command';
+import { MoveNodesCommand } from '../commands/move-nodes-command';
+import { AddLinksCommand, MakePrimaryCommand, RemoveLinkCommand } from '../commands/link-commands';
+import type { ResolvedMove } from './use-scene-tree-dnd';
+import { MoveFixtureCommand, type FixturePositionSnapshot } from '../commands/move-fixture-command';
+import { useCanvasViewStore } from '~/stores/canvas-view-store';
+import { fixtureOrigin3 } from '~/utils/geometry/fixture-world-3d';
+import { project, unproject } from '~/utils/views/view-faces';
+import { faceMovesHeight } from './view-face-edit';
 import { WORLD_WIDTH, WORLD_HEIGHT } from '~/utils/engine/constants';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { createAddFixturesCommand, selectionWithAdded } from '~/utils/engine/add-fixtures';
@@ -15,6 +22,7 @@ export function useWorkspaceOperations(
   flatFixtures: ComputedRef<Fixture[]>
 ) {
   const history = useHistory();
+  const canvasView = useCanvasViewStore();
 
   /**
    * Adds fixtures from the add dialog through the shared add path (plan
@@ -51,9 +59,32 @@ export function useWorkspaceOperations(
   }
 
   function handleUngroup(group: FixtureGroup) {
+    // Children are read before the command empties the group.
+    const childIds = group.children.map(c => c.id);
     const command = new UngroupNodesCommand(sceneNodes.value, group);
     history.execute(command);
-    selectedIds.value = new Set(group.children.map(c => c.id));
+    selectedIds.value = new Set(childIds);
+  }
+
+  // ── Linked membership ──────────────────────────────────
+
+  /** Links fixtures into a group (sidebar Alt+drop) and selects the group. */
+  function handleAddLinks(group: FixtureGroup, fixtures: Fixture[], index?: number) {
+    if (fixtures.length === 0) return;
+    history.execute(new AddLinksCommand(group, fixtures, index));
+    selectedIds.value = new Set([group.id]);
+  }
+
+  /** "Remove from group" on a link row: drops the link, keeps the fixture. */
+  function handleRemoveLink(group: FixtureGroup, fixture: Fixture) {
+    history.execute(new RemoveLinkCommand(group, fixture));
+    selectedIds.value = new Set(selectedIds.value);
+  }
+
+  /** "Make primary" on a link row: the linked group becomes the fixture's primary group. */
+  function handleMakePrimary(group: FixtureGroup, fixture: Fixture) {
+    history.execute(new MakePrimaryCommand(sceneNodes.value, fixture, group));
+    selectedIds.value = new Set([fixture.id]);
   }
 
   function handleUngroupSelected() {
@@ -74,6 +105,14 @@ export function useWorkspaceOperations(
     }
   }
 
+  /** Sidebar drag & drop: reparents/reorders nodes as one undo step and selects them. */
+  function handleMoveNodes(move: ResolvedMove) {
+    if (move.nodes.length === 0) return;
+    history.execute(new MoveNodesCommand(sceneNodes.value, move.nodes, move.parent, move.index));
+    // New Set also forces the sidebar tree (plain objects) to re-render.
+    selectedIds.value = new Set(move.nodes.map(n => n.id));
+  }
+
   function handleDeleteNodes(nodesToDelete: SceneNode[]) {
     if (nodesToDelete.length === 0) return;
     const command = new DeleteNodesCommand(sceneNodes.value, nodesToDelete);
@@ -87,9 +126,19 @@ export function useWorkspaceOperations(
     const targetFixtures = flatFixtures.value.filter(f => selectedIds.value.has(f.id));
     if (targetFixtures.length < 2) return;
 
+    // Alignment runs on the canvas axes of the current face: `after` holds
+    // projected (u, v) as x / y and is unprojected (depth kept) at the end.
+    // In top this is the identity, so x / y align exactly as before.
+    const face = canvasView.face;
+    const withZ = faceMovesHeight(face);
     const count = targetFixtures.length;
-    const before = targetFixtures.map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }));
-    const after = targetFixtures.map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }));
+    const before: FixturePositionSnapshot[] = targetFixtures.map(f => (withZ
+      ? { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z: f.positionZ }
+      : { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y }));
+    const after = targetFixtures.map((f) => {
+      const p = project(face, fixtureOrigin3(f));
+      return { id: f.id, x: p.u, y: p.v };
+    });
 
     const minX = Math.min(...after.map(f => f.x));
     const maxX = Math.max(...after.map(f => f.x));
@@ -171,7 +220,15 @@ export function useWorkspaceOperations(
       }
     }
 
-    const command = new MoveFixtureCommand(flatFixtures.value, before, after);
+    // Back from the face's (u, v) to world positions; the floor clamps height.
+    const byId = new Map(targetFixtures.map(f => [f.id, f]));
+    const afterWorld: FixturePositionSnapshot[] = after.map((a) => {
+      const f = byId.get(a.id)!;
+      if (face === 'top') return { id: a.id, x: a.x, y: a.y };
+      const p = unproject(face, a.x, a.y, fixtureOrigin3(f));
+      return withZ ? { id: a.id, x: p.x, y: p.y, z: Math.max(0, p.z) } : { id: a.id, x: p.x, y: p.y };
+    });
+    const command = new MoveFixtureCommand(flatFixtures.value, before, afterWorld);
     history.execute(command);
   }
 
@@ -181,6 +238,10 @@ export function useWorkspaceOperations(
     handleUngroup,
     handleUngroupSelected,
     handleDeleteNodes,
+    handleMoveNodes,
+    handleAddLinks,
+    handleRemoveLink,
+    handleMakePrimary,
     handleAlign,
   };
 }

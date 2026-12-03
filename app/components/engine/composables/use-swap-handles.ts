@@ -13,6 +13,8 @@ import {
   type SwapAnchor,
   type WorldPoint,
 } from '~/utils/engine/swap-positions';
+import type { ViewFace } from '~/utils/views/view-faces';
+import { applyDragDelta, dragWorldDelta, faceMovesHeight } from './view-face-edit';
 
 /** Pick-up radius of a swap handle, in CSS px. */
 const SWAP_HANDLE_HIT_PX = 7;
@@ -62,6 +64,8 @@ interface UseSwapHandlesOptions {
   viewportToWorld: (vx: number, vy: number) => Point;
   /** Camera zoom — world px ↔ viewport px. */
   getScale: () => number;
+  /** Face the canvas shows (view faces); omitted → `top` (classic 2D). */
+  getFace?: () => ViewFace;
   /** False while another tool or interaction owns the pointer — handles hide. */
   isAvailable: () => boolean;
   /** Redraws after fixtures were moved directly (drag follow, partner move, revert). */
@@ -88,6 +92,13 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
   let originals = new Map<string | number, Original>();
   /** Pointer → source origin offset (normalized), so the fixture doesn't jump to the cursor. */
   let grabOffset: WorldPoint = { x: 0, y: 0 };
+  /** Pointer at drag start in canvas world px (non-top faces map deltas from here). */
+  let grabWorld: WorldPoint = { x: 0, y: 0 };
+  /** Face the drag started in (a face switch mid-drag must not change the mapping). */
+  let dragFace: ViewFace = 'top';
+
+  /** Face the canvas currently shows. */
+  const currentFace = (): ViewFace => opts.getFace?.() ?? 'top';
 
   /** Viewport-space handles of the current multi-selection (hidden during a swap drag). */
   const handles = computed<SwapHandle[]>(() => {
@@ -96,8 +107,9 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     void engineStore.layoutRevision;
     const selected = selectedLeafFixtures(opts.getFixtures(), opts.selectedIds.value);
     if (selected.length < 2 || selected.length > MAX_SWAP_HANDLES) return [];
+    const face = currentFace();
     return selected.map((f) => {
-      const c = fixtureCenterWorld(f, opts.worldWidth, opts.worldHeight);
+      const c = fixtureCenterWorld(f, opts.worldWidth, opts.worldHeight, face);
       const v = opts.worldToViewport(c.x, c.y);
       return { id: f.id, x: v.x, y: v.y };
     });
@@ -145,15 +157,24 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     return best;
   }
 
-  /** Writes a normalized position directly (positions are plain fields, like the regular drag). */
-  function place(f: Fixture, p: WorldPoint) {
+  /**
+   * Writes a normalized position directly (positions are plain fields, like
+   * the regular drag); the height only when the placement carries one.
+   */
+  function place(f: Fixture, p: WorldPoint & { z?: number }) {
     f.fixturePosition.x = p.x;
     f.fixturePosition.y = p.y;
+    if (p.z !== undefined) f.positionZ = p.z;
+  }
+
+  /** Stored placement of an original (with its height when the drag face shows it). */
+  function home(o: Original): WorldPoint & { z?: number } {
+    return faceMovesHeight(dragFace) ? { ...o.pos, z: o.z ?? 0 } : o.pos;
   }
 
   /** Swapped placements of source and target, both from their originals. */
   function swapped(sourceId: string | number, targetId: string | number) {
-    return swapByCenters(originals.get(sourceId)!, originals.get(targetId)!, opts.worldWidth, opts.worldHeight);
+    return swapByCenters(originals.get(sourceId)!, originals.get(targetId)!, opts.worldWidth, opts.worldHeight, dragFace);
   }
 
   /** Starts a swap drag when a plain left-click lands on a handle. Returns true when consumed. */
@@ -165,18 +186,21 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     if (!h) return false;
 
     // Freeze every fixture's place: these are the hover zones for the whole drag.
+    dragFace = currentFace();
     originals = new Map();
     for (const f of opts.getFixtures()) {
       originals.set(f.id, {
         fixture: f,
         pos: { ...f.fixturePosition },
-        center: fixtureCenterWorld(f, opts.worldWidth, opts.worldHeight),
-        footprint: fixtureFootprint(f),
+        z: Number.isFinite(f.positionZ) ? f.positionZ : 0,
+        center: fixtureCenterWorld(f, opts.worldWidth, opts.worldHeight, dragFace),
+        footprint: fixtureFootprint(f, dragFace),
       });
     }
     const source = originals.get(h.id);
     if (!source) return false;
     const w = opts.viewportToWorld(vx, vy);
+    grabWorld = w;
     grabOffset = { x: w.x / opts.worldWidth - source.pos.x, y: w.y / opts.worldHeight - source.pos.y };
     swapDrag.value = { sourceId: h.id, targetId: null };
     return true;
@@ -189,13 +213,20 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     const source = originals.get(drag.sourceId);
     if (!source) return true;
     const w = opts.viewportToWorld(event.clientX - rect.left, event.clientY - rect.top);
-    place(source.fixture, { x: w.x / opts.worldWidth - grabOffset.x, y: w.y / opts.worldHeight - grabOffset.y });
+    if (dragFace === 'top') {
+      place(source.fixture, { x: w.x / opts.worldWidth - grabOffset.x, y: w.y / opts.worldHeight - grabOffset.y });
+    } else {
+      // The canvas delta becomes a world delta on the face's plane (floor-clamped).
+      const start = { ...source.pos, z: source.z ?? 0 };
+      const d = dragWorldDelta(dragFace, w.x - grabWorld.x, w.y - grabWorld.y, opts.worldWidth, opts.worldHeight, start.z);
+      applyDragDelta(source.fixture, dragFace, start, d);
+    }
 
     const targetId = zoneAt(w, drag.sourceId);
     if (targetId !== drag.targetId) {
       // Previous partner goes home, the new one takes the grabbed fixture's original place.
       const prev = drag.targetId !== null ? originals.get(drag.targetId) : undefined;
-      if (prev) place(prev.fixture, prev.pos);
+      if (prev) place(prev.fixture, home(prev));
       if (targetId !== null) place(originals.get(targetId)!.fixture, swapped(drag.sourceId, targetId).b);
       swapDrag.value = { ...drag, targetId };
     }
@@ -214,14 +245,15 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     swapDrag.value = null;
     const source = originals.get(drag.sourceId);
     const target = drag.targetId !== null ? originals.get(drag.targetId) : undefined;
-    if (source) place(source.fixture, source.pos);
-    if (target) place(target.fixture, target.pos);
+    if (source) place(source.fixture, home(source));
+    if (target) place(target.fixture, home(target));
 
     if (!cancel && source && target) {
       // Both are back at their originals, so the command's execute() applies the swap.
       const s = swapped(source.fixture.id, target.fixture.id);
+      // Snapshots carry the height only for faces that show it (as the regular drag).
       opts.onSwap(
-        [{ id: source.fixture.id, ...source.pos }, { id: target.fixture.id, ...target.pos }],
+        [{ id: source.fixture.id, ...home(source) }, { id: target.fixture.id, ...home(target) }],
         [{ id: source.fixture.id, ...s.a }, { id: target.fixture.id, ...s.b }],
       );
     }

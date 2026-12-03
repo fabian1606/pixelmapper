@@ -26,7 +26,7 @@ extensions/<id>/                     app/ (core)
 2. The **distribution set** (`color-picker`, `pan-tilt`, `connector-artnet`) are Nuxt layers listed in `FIRST_PARTY_EXTENSIONS` in `nuxt.config.ts` (`extends`). Each layer has `plugins/register.ts` calling `registerExtension(manifest)`. Calls that run before step 1 are queued in `globalThis.__PIXELMAPPER_PENDING__` and drained by `installSharedGlobals`, so plugin order does not matter.
 3. `app/plugins/03.extension-loader.client.ts` loads the user's **installed bundles** (see below); `engineStore.loadProject` awaits `extensionsReady()` before it checks `requires` and deserializes fixtures.
 
-Catalog extensions (`neopixel-strip`, `connector-esp`, `controller-akai-apc-mini-mk2`) are installed on demand in production; in dev they are additionally layered for HMR (`PM_CATALOG_LAYERS=0` turns that off). `PM_NO_EXTENSIONS=1` builds the core with `extends: []` (`bun run check:zero-extensions`, ADR D17).
+Catalog extensions (`neopixel-strip`, `connector-esp`, `connector-dmx-usb`, `controller-akai-apc-mini-mk2`) are installed on demand in production; in dev they are additionally layered for HMR (`PM_CATALOG_LAYERS=0` turns that off). `PM_NO_EXTENSIONS=1` builds the core with `extends: []` (`bun run check:zero-extensions`, ADR D17).
 
 `registerExtension` validates the manifest (`validateManifest` in `registry.ts`): kebab-case unique id, semver `version`, `apiVersion` range compatible with `API_VERSION`, command types `<id>/<name>`, live widget types `<id>/<name>`, unique fixture-kind ids and connector types, no duplicate replacement within the extension. Invalid manifests are logged, not thrown, at boot.
 
@@ -61,7 +61,7 @@ Scopes (`ScopeMap` in `packages/extension-api/src/scopes.ts`) are readonly views
 
 - Views are **fresh plain objects** built by projections in `app/utils/extensions/scope-views.ts` (`fixtureView`, `channelView`, `signatureTargetFor`, `modifierView`, …). In dev they are deep-frozen: mutating one throws a `TypeError`.
 - Projections are lazy (`computed`): they only run when something reads the scope, e.g. a slot contribution with a `when` predicate.
-- For `v-for` items use `<ScopeProvider name="modifier" :get="() => modifierView(m, blend)">` (no DOM).
+- For `v-for` items use `<ScopeProvider name="preset" :get="() => presetView(p)">` (no DOM).
 - A component cannot inject what it provides itself; to capture its own scopes (e.g. for a context menu) pass them: `useScopeSnapshot({ fixture: fixtureScopeRef })`.
 
 | Scope | Provided by |
@@ -69,7 +69,7 @@ Scopes (`ScopeMap` in `packages/extension-api/src/scopes.ts`) are readonly views
 | `project`, `selection`, `viewport` | `app.vue` via `provideRootScopes()` (`viewport` mirrors the project page's 2D/3D/raw switch and the live route) |
 | `fixture` | scene rows (`FixtureSidebarNode`), properties sidebar and selection inspector (`SelectionInfoSection`; single selection) |
 | `channel`, `signature` | channel controls (`FixturePropertyControl`) |
-| `modifier` | modifier cards (`ChaserModifiersList`) |
+| `modifier` | none since effect-editor Phase 1 (D2): the modifier card UI that provided it was removed; the scope type stays in the API |
 | `preset` | preset rows (`PresetsSidebar`) |
 | `liveWidget`, `livePage` | `LiveWidget.vue`, live page |
 
@@ -99,7 +99,6 @@ Current slot ids (run `PM_DEBUG_SLOTS=1 bun run dev:nuxt` to see them labelled i
 - `scene:header`, `scene/fixture:badges|actions`, `scene/group:badges|actions`
 - `selection:after` — the selection inspector at the bottom of the scene sidebar (`SelectionInfoSection`): below the fields of a **single** selected fixture (DMX address, mode, kind config), with `fixture`; multi-selections render no slot. For per-fixture sections that belong next to address/mode, e.g. the RDM section of `connector-artnet`. The inspector is capped at 60 % of the sidebar and scrolls, so contributions should stay compact (sidebar width ≈ 230 px).
 - `properties:header|before|after`, `properties/<category>:actions|before|after|items` (`intensity`, `color`, `position`, `beam`, `shaping`, `effects`, `control`), `properties/<category>/channel:badges|actions` — the panel-level `properties:*` slots render only while a category is open: header/before above the category, `after` below it in its own scroll area (at most half the panel); `fixture` is provided for a single selection only
-- `modifiers:*`, `modifiers/modifier:badges|actions`, `modifiers/add:items`
 - `presets:header|before|after`, `presets/preset:badges|actions`
 - `library:*`, `library/categories:items`, `library/<manufacturer>:items`, `add-fixture/sources:items`
 - `header:start|end` (app header), `live:start|end` (live mode toolbar)
@@ -307,3 +306,40 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 ## Connector set and user key (API 1.4)
 
 `connectors` (`packages/extension-api/src/connectors.ts`, host: `app/utils/extensions/connector-api.ts`) is a facade over the connections store: `list(type?)` (the store's reactive array, filtered), `add(connector)` (persisted; `alwaysConnected` instances connect at once), `remove(id)`, `persist(id)` (writes the current `getConfig()` of every instance; for connectors that learned config without their card being open). `getUserKey()` returns the signed-in user's id (set by `app/plugins/02.connectors.client.ts` together with loading that user's connectors) or `'local'`, reactively. `ConnectorDefinition.ownsOutputMapping` hides the generic Outputs section of `ConnectorCard.vue` for types whose settings component maps outputs itself.
+
+## Output sinks (API 1.8)
+
+`Connector.outputSink?(): OutputSinkSpec | null` and `Connector.sinkRevision?: Ref<number>` (both optional; `ConnectorBase` provides `sinkRevision`, a `null` default and `bumpSinkRevision()`) let a connector describe its real-time output for the engine host (ADR 0005 D2). The types live in `packages/extension-api/src/output-sinks.ts`: `OutputSinkSpec` (`artnet`, `ws-frames` / `esp-pixels`, `serial-esp` / `esp-dmx` and `esp-color`) and the status events `sink.error` (`SinkErrorEvent`) / `sink.stats` (`SinkStatsEvent`, union `OutputSinkEvent`), which the host maps onto the connector's `status` and `logs`. Details: [connectors.md](connectors.md#output-sinks-adr-0005-d2). Connectors that extend `ConnectorBase` and call `bumpSinkRevision()` need a host with API ≥ 1.8 (`connector-artnet` 2.2.0 and `connector-esp` 1.2.0 declare `^1.8.0`).
+
+**API 1.9:** optional `SerialConnection.portToken` — the platform's name for an open serial connection, under which the engine host writes to it without JavaScript (desktop: `native-serial:<handle>`, unique per open; absent on the web). `connector-esp` 1.3.0 puts it into its `serial-esp` specs when present and falls back to `<id>#<open count>`, so it still runs on 1.8 hosts (`apiVersion` stays `^1.8.0`).
+
+**API 1.10:** `sinkSockets.open(url, handlers): SinkSocket | null` (`packages/extension-api/src/output-sinks.ts`) — a WebSocket owned by the engine host (web: the engine worker). The connector keeps its control traffic (`send`, `onMessage`, `onOpen`, `onClose`) and calls `setReady(true)` once its handshake is done; the host then sends the frames of every sink whose URL equals the socket's URL (`ArtNetSinkSpec.bridge.url`, `WsFramesSinkSpec.url`) into the same socket, so the peer sees one client and one ordered stream. One socket per URL; a terminated worker reports `onClose(1006)` and the connector reconnects. `null` without a host, on hosts before 1.10 and where the host owns no sockets (the native desktop engine host, P5): open your own WebSocket and return no sink (legacy path). `connector-artnet` 2.3.0 (`worker-relay-transport.ts`) and `connector-esp` 1.4.0 (`node-socket.ts`) use it and declare `^1.10.0`. Hosts without a worker: `HostApi.sinkSockets` is optional.
+
+**API 1.12:** `useHostView(name)` returns a host component for embedding (`null` on a headless host): `sceneCanvas` — the editor canvas (`FixtureEditor`) with its own renderer, look only unless `features` switch on `selection` (`multi` / `single` / `none`), `move`, `rotate`, `swap`, `kindHandles`, `labels` (`zoom` / `always`); `selectedIds` (+ `update:selectedIds`), `pickable` + `pick` (click picks, drag moves), `dimmed` (greyed out), `marks` (one ring shape: `current` yellow, `available` white, `taken` white + check badge), `highlight` (white blink on the canvas by fixture id, independent of DMX addresses), `context` (right-click: fixture or empty canvas, normalized position, client coordinates); `addressGrid` — the raw-mode grid with `universes`, `selectedIds` + `select`. Props/emits: `SceneCanvasProps/Emits`, `AddressGridProps/Emits` (`host-views.ts`). `FixtureView.size` is normalized world space like `position` (before: fixture units). `connector-artnet` 2.5.0 declares `^1.12.0` (RDM *Set up devices*).
+
+**API 1.11:** `Connector.onSinkRunning?(running)` — called by the host (`OutputRouter`) when the engine host starts (`true`) or stops (`false`) running the connector's sink. On `true` a connector MUST release output state of its legacy path that keeps sending by itself (e.g. Art-Net bridge routes, refreshed every second by the bridge), so a device never sees two sources. `ConnectorBase` implements it as the reactive `sinkRunning` ref; overrides call `super.onSinkRunning(running)`. `connector-artnet` 2.4.0 and `connector-esp` 1.5.0 declare `^1.11.0`.
+
+**API 1.13:** serial ports for interfaces whose line signal the host makes itself: `SerialOpenOptions.stopBits?: 1 | 2` (default 1) and optional `SerialConnection.setSignals?(signals: SerialOutputSignals)` with `break`, `requestToSend`, `dataTerminalReady` (named like Web Serial; absent keys stay unchanged; resolves once the port took them, in order with `write`). Hosts before 1.13 omit `setSignals`. `connector-dmx-usb` 1.0.0 uses both for the Open DMX USB (250 000 baud 8N2, break before every packet) and declares `^1.13.0`.
+
+**API 1.14:** serial ports without a chooser: optional `SerialApi.listPorts?(): Promise<SerialPortHandle[]>` — the ports that open without asking the user (desktop: every present port from `serial_list`; web: the ports granted earlier, `navigator.serial.getPorts()`) — and optional `SerialPortHandle.info?: SerialPortInfo` (`id`, `name`, `usbVendorId`, `usbProductId`, `serialNumber`; the web knows only the USB ids, its `id` is a number per granted port and new after a reload). `connector-dmx-usb` 1.1.0 uses them to offer plugged-in interfaces and to reconnect its interface on app start (`^1.14.0`).
+
+## API versions
+
+`API_VERSION` (`packages/extension-api/src/manifest.ts`) is the semver of the API package; extensions declare a compatible range in `apiVersion`. Additive changes (new optional fields, new exports) are a minor bump; removals are also minor while there are no third-party extensions (ADR 0003 Status, API 1.6.0). The sections above are tagged with the version that introduced them.
+
+| Version | Change |
+|---|---|
+| 1.1 | Platform contract, `getPlatform()` (ADR 0003 step 1) |
+| 1.2 | `Connector.alwaysConnected()` |
+| 1.3 | Fixture patching (async `addFixtures`, `setFixtureMode`, patch observation) |
+| 1.4 | Connector set (`connectors`), `getUserKey()`, `ownsOutputMapping`, `saveCustomFixtureDefinition` |
+| 1.5 | `Platform.artnetBridge` (in-process Art-Net bridge, desktop) |
+| 1.6 | `Platform.udp` removed |
+| 1.7 | `Platform.http`, `Platform.resources`; `saveCustomFixtureDefinition` async |
+| 1.8 | Output sinks: `OutputSinkSpec`, `Connector.outputSink()`, `Connector.sinkRevision`, `ConnectorBase.bumpSinkRevision()`, `sink.error` / `sink.stats` events (ADR 0005 D2) |
+| 1.9 | `SerialConnection.portToken` (native serial sink, ADR 0005 P6) |
+| 1.10 | `sinkSockets` (`SinkSocketApi`, `SinkSocket`, `SinkSocketHandlers`; `HostApi.sinkSockets`): WebSockets owned by the engine host, control traffic relayed, sink frames sent into the same socket (ADR 0005 D5, P3) |
+| 1.11 | `Connector.onSinkRunning(running)`, `ConnectorBase.sinkRunning`: the host tells a connector when its sink starts / stops running, so it releases legacy output state (ADR 0005 P7) |
+| 1.12 | Host views: `useHostView('sceneCanvas' \| 'addressGrid')` — the editor's fixture canvas (`FixtureEditor` with a `features` set: selection / move / rotate / swap / kind handles, pick mode) and the raw-mode address grid, embeddable in extension dialogs; `FixtureView.size` normalized like `position` ([rdm-device-setup.md › Host views](rdm-device-setup.md#host-views-api-112)) |
+| 1.13 | Serial: `SerialOpenOptions.stopBits`, `SerialConnection.setSignals` (`SerialOutputSignals`: break, RTS, DTR) for USB DMX interfaces without a controller (`connector-dmx-usb`) |
+| 1.14 | Serial: `SerialApi.listPorts()`, `SerialPortHandle.info` (`SerialPortInfo`): ports that open without a chooser, for found-interface suggestions and auto-connect (`connector-dmx-usb`) |

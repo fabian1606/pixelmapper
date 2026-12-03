@@ -1,6 +1,6 @@
 import { isPlainObject } from '~/utils/sync/merge/values';
 import { diffLists, isEmptyKind } from './compare';
-import { LIVE_PAGE_SPEC, modifierSpec, PRESET_SPEC } from './entities';
+import { EFFECT_SPEC, LIVE_PAGE_SPEC, modifierSpec, PRESET_SPEC } from './entities';
 import { diffScene } from './scene';
 import { diffSettings } from './settings';
 import type { DiffOptions, SnapshotDiff } from './types';
@@ -19,10 +19,12 @@ export function diffSnapshots(prev: unknown, next: unknown, options: DiffOptions
   const a = isPlainObject(prev) ? prev : {};
   const b = isPlainObject(next) ? next : {};
   const { fixtures, groups } = diffScene(a.sceneNodes, b.sceneNodes);
+  const effects = diffLists(a.effects, b.effects, EFFECT_SPEC);
+  // Legacy: snapshots before effects; a migrated project shows its modifiers as removed.
   const modifiers = diffLists(a.modifiers, b.modifiers, modifierSpec(options));
   const presets = diffLists(a.savedPresets, b.savedPresets, PRESET_SPEC);
   const livePages = diffLists(a.livePages, b.livePages, LIVE_PAGE_SPEC);
   const settings = diffSettings(a, b);
-  const empty = [fixtures, groups, modifiers, presets, livePages].every(isEmptyKind) && settings.length === 0;
-  return { fixtures, groups, modifiers, presets, livePages, settings, empty };
+  const empty = [fixtures, groups, effects, modifiers, presets, livePages].every(isEmptyKind) && settings.length === 0;
+  return { fixtures, groups, effects, modifiers, presets, livePages, settings, empty };
 }

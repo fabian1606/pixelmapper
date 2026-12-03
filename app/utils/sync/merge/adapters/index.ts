@@ -1,5 +1,6 @@
 import { registerChannelAdapters } from './channels';
 import { registerCompositeAdapters } from './composite';
+import { registerEffectAdapters } from './effects';
 import { registerEngineAdapters } from './engine';
 import { registerFixtureAdapters } from './fixtures';
 import { registerLivePageAdapters } from './live-pages';
@@ -14,6 +15,7 @@ import { registerSceneAdapters } from './scene';
  */
 export function registerBuiltinRebaseAdapters(): void {
   registerModifierAdapters();
+  registerEffectAdapters();
   registerPresetAdapters();
   registerSceneAdapters();
   registerFixtureAdapters();

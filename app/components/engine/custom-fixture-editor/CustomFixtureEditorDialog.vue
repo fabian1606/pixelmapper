@@ -197,7 +197,8 @@ async function handleAIPdfUpload(file: File) {
               applyOflToForm(json.data);
               currentStepIdx.value = 0;
             } else if (json.error) {
-              extractError.value = json.error;
+              // Show the concrete cause (e.g. provider rate limit), not only the generic message.
+              extractError.value = json.details ? `${json.error} ${json.details}` : json.error;
             }
           } catch (e) {
             // Ignore parse errors on incomplete chunks

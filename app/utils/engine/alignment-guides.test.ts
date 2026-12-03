@@ -16,14 +16,14 @@ import {
 } from './alignment-guides';
 
 /**
- * The core only reads `.id`, `.parent` and `.children` off scene nodes, so
+ * The core only reads `.id`, `.parent`, `.children`, `.links` and `.linkedIn` off scene nodes, so
  * lightweight fakes are enough — no need to construct real Fixture instances.
  */
 function fx(id: string): Fixture {
-  return { id, parent: null } as unknown as Fixture;
+  return { id, parent: null, linkedIn: [] } as unknown as Fixture;
 }
 function grp(id: string, children: Array<Fixture | FixtureGroup>): FixtureGroup {
-  const g = { id, children, parent: null } as unknown as FixtureGroup;
+  const g = { id, children, links: [], parent: null } as unknown as FixtureGroup;
   for (const c of children) (c as { parent: FixtureGroup | null }).parent = g;
   return g;
 }

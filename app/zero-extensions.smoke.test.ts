@@ -33,7 +33,7 @@ describe.skipIf(!ready)('zero extensions', () => {
     const fixture = Fixture.createRGBFixture('ofl-1');
     fixture.fixturePosition = { x: 0.5, y: 0.5 };
     const project = deserializeProject({
-      schemaVersion: SCHEMA_VERSION, sceneNodes: [serializeFixture(fixture)], savedPresets: [], pinnedModifiers: [],
+      schemaVersion: SCHEMA_VERSION, sceneNodes: [serializeFixture(fixture)], savedPresets: [],
       globalBases: {}, modifiers: [], requires: [],
     });
     const fixtures = project.sceneNodes as Fixture[];

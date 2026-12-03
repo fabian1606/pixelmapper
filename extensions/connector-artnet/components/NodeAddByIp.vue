@@ -6,18 +6,14 @@
  * Broadcast addresses are refused: Art-Net 4 sends ArtDmx unicast only.
  */
 import { computed, ref } from 'vue';
+import { isDeviceIp } from '../node-config/ipv4';
 
 const emit = defineEmits<{ add: [ip: string] }>();
 
 const ip = ref('');
 
 /** Dotted-quad IPv4 check; the unspecified and limited broadcast addresses are no device. */
-const valid = computed(() => {
-  const value = ip.value.trim();
-  const parts = value.split('.');
-  return parts.length === 4 && parts.every(p => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-    && value !== '0.0.0.0' && value !== '255.255.255.255';
-});
+const valid = computed(() => isDeviceIp(ip.value));
 
 function submit() {
   if (!valid.value) return;

@@ -38,6 +38,7 @@ export default defineConfig({
       'extensions/**/*.test.ts',
       'scripts/**/*.test.ts',
       'plugins/**/*.test.ts',
+      'artnet4-node-simulator/**/*.test.ts',
     ],
     // `*.e2e.test.ts` need external processes (bridge + simulator): opt-in via
     // their own config, e.g. `bun run test:e2e:artnet` (vitest.e2e.config.ts).

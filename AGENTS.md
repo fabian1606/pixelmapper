@@ -15,6 +15,7 @@ Pixelmapper is a multi-runtime DMX lighting controller with three sub-projects:
 ```bash
 bun install              # Install deps (runs postinstall: nuxt prepare + setup-ofl.sh)
 bun run dev              # Full dev: builds WASM once, then Nuxt + WASM rebuilds on Rust changes
+bun run dev --simulate   # + Art-Net 4 simulator with RDM devices (page http://127.0.0.1:4100, artnet4-node-simulator/)
 bun run build:wasm       # Build rs-engine-canvas + rs-engine-core into rs-engine/{canvas,core}/pkg (aliased, not node_modules)
 bun run ensure:wasm      # Same, only when missing/stale (run by dev, dev:nuxt, build, generate)
 bun run check:optimize-deps  # Fails when Vite discovers a dep only at runtime (add it to optimizeDeps.include)
@@ -44,6 +45,7 @@ pio run --target upload  # Build and upload
 ### Desktop App (Tauri 2, ADR 0003)
 ```bash
 bun run dev:tauri        # Desktop app against the Nuxt dev server (SPA, native platform)
+bun run dev:tauri --simulate  # + Art-Net 4 simulator; the built-in bridge polls only it (PIXELMAPPER_ARTNET_SIMULATOR)
 bun run build:tauri      # Release build: `bun run generate` as SPA + native bundle (.app/.dmg)
 cargo test --manifest-path src-tauri/Cargo.toml  # Rust tests of the native commands
 ```

@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { EngineFailure } from './engine-abi';
 
+// Every test re-imports the engine module graph after `vi.resetModules()`;
+// under a fully parallel run that import alone has exceeded the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
 /** Stubbed engine workers (the real one needs the WASM build). */
 const workers: FakeWorker[] = [];
 
@@ -32,10 +36,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** An `EffectEngine` on the web (worker) host, as the store creates it. */
+async function createEngine() {
+  const { EffectEngine } = await import('./engine');
+  const { WorkerEngineHost } = await import('./worker-engine-host');
+  return new EffectEngine(new WorkerEngineHost());
+}
+
 describe('EffectEngine failures', () => {
   it('reports a worker that fails to load as fatal', async () => {
-    const { EffectEngine } = await import('./engine');
-    const engine = new EffectEngine();
+    const engine = await createEngine();
     const seen: EngineFailure[] = [];
     engine.onFailure = f => seen.push(f);
     workers[0]!.onerror?.({ message: 'Importing binding name \'WasmEngine\' is not found.' } as ErrorEvent);
@@ -45,8 +55,7 @@ describe('EffectEngine failures', () => {
   });
 
   it('keeps the first fatal cause and passes non-fatal ones through', async () => {
-    const { EffectEngine } = await import('./engine');
-    const engine = new EffectEngine();
+    const engine = await createEngine();
     const seen: EngineFailure[] = [];
     engine.onFailure = f => seen.push(f);
     const abi: EngineFailure = { kind: 'abi', message: 'Engine build does not match the app', fatal: true };
@@ -58,8 +67,7 @@ describe('EffectEngine failures', () => {
   });
 
   it('a non-fatal failure does not mark the engine as failed', async () => {
-    const { EffectEngine } = await import('./engine');
-    const engine = new EffectEngine();
+    const engine = await createEngine();
     workers[0]!.emit({ type: 'engine-error', failure: { kind: 'render', message: 'boom', fatal: false } });
     expect(engine.failure.value).toBeNull();
   });

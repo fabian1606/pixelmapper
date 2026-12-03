@@ -6,7 +6,7 @@
  * go to the device; an effectively linked fixture follows), for the
  * fixture linked to the UID if there is one.
  *
- * Usage: `<DeviceDialog v-model:open="open" :uid="uid" @add="addDevice(uid)" />`
+ * Usage: `<DeviceDialog v-model:open="open" :uid="uid" />`
  *
  * Teleported to `<body>` and styled like the app's dialog (extensions may
  * not import the app's UI components; cf. `FirmwareUpdateDialog`). The
@@ -35,8 +35,6 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:open': [open: boolean];
-  /** “Add” was clicked: the parent adds the device to the canvas. */
-  'add': [];
 }>();
 
 const runtime = computed(() => props.runtime ?? getDeviceRuntime());
@@ -105,7 +103,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
           </svg>
         </button>
         <div class="min-h-0 overflow-y-auto pr-1">
-          <RdmDevicePanel :uid="uid" :fixture-id="fixtureId" :runtime="runtime" patch-editable @add="emit('add')" />
+          <RdmDevicePanel :uid="uid" :fixture-id="fixtureId" :runtime="runtime" patch-editable />
         </div>
       </div>
     </div>

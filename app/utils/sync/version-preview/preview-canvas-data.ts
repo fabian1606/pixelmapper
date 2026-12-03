@@ -60,7 +60,7 @@ function toCanvasFixture(f: PlacedFixture, i: number, color: ColorRef): Record<s
   };
   if (f.shape === PREVIEW_SHAPE.single) {
     // Single head: fixture-level color, radii 16 × size.
-    return { ...base, width: f.hw / 16, height: f.hh / 16, rotation: f.rotation, colorChannels: [color], beams: [] };
+    return { ...base, width: f.hw / 16, height: f.hh / 16, transform: rotationTransform(f.rotation), colorChannels: [color], beams: [] };
   }
   if (f.shape === PREVIEW_SHAPE.multi) {
     // Pixel bar: beams at local −0.5…0.5, half extents 18 × size.
@@ -68,7 +68,7 @@ function toCanvasFixture(f: PlacedFixture, i: number, color: ColorRef): Record<s
       ...base,
       width: f.hw / 18,
       height: f.hh / 18,
-      rotation: f.rotation,
+      transform: rotationTransform(f.rotation),
       beams: f.dots.map((d, j) => ({
         id: `b${j}`,
         localX: d.x / (f.hw * 2),
@@ -82,7 +82,7 @@ function toCanvasFixture(f: PlacedFixture, i: number, color: ColorRef): Record<s
     ...base,
     width: f.hw / 18,
     height: f.hh / 18,
-    rotation: 0,
+    transform: rotationTransform(0),
     beams: [],
     body: [{
       type: 'polygon',
@@ -90,6 +90,18 @@ function toCanvasFixture(f: PlacedFixture, i: number, color: ColorRef): Record<s
       style: { fill: [color.r, color.g, color.b, KIND_FILL_ALPHA], stroke: [color.r, color.g, color.b, 255] },
     }],
   };
+}
+
+/**
+ * Canvas matrix `[a, b, c, d]` of a yaw in degrees: the preview is always
+ * the top view, where the fixture matrix is the plain rotation
+ * (`[cos, sin, −sin, cos]`, see `canvas-projection.ts`).
+ */
+export function rotationTransform(deg: number): [number, number, number, number] {
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return [cos, sin, -sin, cos];
 }
 
 /** Corners of the fixture rectangle rotated around its center (world px). */
