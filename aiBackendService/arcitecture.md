@@ -2,7 +2,7 @@
 
 Express + Bun service that turns fixture manuals (PDF) into OFL (Open Fixture
 Library) JSON, using Gemini Flash-Lite for structured extraction and Mistral
-OCR for PDF-to-text. Not an isolated package: it imports Zod schemas/types
+OCR (Gemini fallback) for PDF-to-text. Not an isolated package: it imports Zod schemas/types
 directly from the Nuxt app's `app/utils/ofl/` and `app/utils/engine/` source
 tree, so the OFL vocabulary stays a single source of truth.
 
@@ -44,8 +44,12 @@ routeBasedOnInput → [extractTextFromPdf] → extractGeneralInfo → identifyCh
   → assembleOflDocument
 ```
 
-- `extractTextFromPdf.ts` — Mistral OCR (`src/utils/mistralOcr.ts`), with a
-  dev-mode file cache under `cache/` keyed by filename.
+- `extractTextFromPdf.ts` — PDF → Markdown via `src/utils/pdfToText.ts`
+  (`extractManualText`, also used by `/enrich-fixture-pdf`). Chain of
+  responsibility: Mistral OCR (`src/utils/mistralOcr.ts`, dev-mode file
+  cache under `cache/` keyed by filename) when `MISTRAL_API_KEY` is set;
+  on any failure (rate limit, outage, no key) Gemini reads the PDF natively
+  (`src/utils/geminiPdfOcr.ts`). Only `GOOGLE_API_KEY` is strictly required.
 - `extractGeneralInfo.ts` — fills `CustomFixtureFormSchema` (app's own form
   schema, not raw OFL) via a Gemini tool call.
 - `identifyChannels.ts` — one tool call enumerating every DMX channel's name
@@ -92,3 +96,14 @@ this model.
    directly from a new `server.ts` route instead of extending the graph.
 5. Stream progress via `res.write` SSE frames matching the existing shape.
 6. Update this file.
+
+## Running in development
+
+`bun run dev` and `bun run dev:tauri` (via `dev:tauri-frontend`, Tauri's
+`beforeDevCommand`) start the service with `scripts/start-ai-backend.ts`
+(`bun run ai-backend` alone). The script skips the start when `/health`
+already answers on port 3001 (`AI_BACKEND_PORT`), installs dependencies if
+needed and exits quietly when `aiBackendService/.env` is missing. The app
+reads the URL from `NUXT_PUBLIC_AI_BACKEND_URL` (root `.env`). Release
+desktop builds do not bundle the service; the in-app `fixture-definition`
+agent replaces it later (plan A7.2).

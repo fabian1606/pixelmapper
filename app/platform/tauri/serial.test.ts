@@ -67,9 +67,34 @@ describe('Tauri serial', () => {
 
     const conn = await handle.open({ baudRate: 115200 }, recorder().events);
     const [, args] = invoke.mock.calls.find(c => c[0] === 'serial_open')!;
-    expect(args).toMatchObject({ id: ESP.id, baudRate: 115200 });
+    expect(args).toMatchObject({ id: ESP.id, baudRate: 115200, stopBits: 1 });
     // The native sink's token for this connection (handle 7, ADR 0005 P6).
     expect(conn.portToken).toBe('native-serial:7');
+  });
+
+  it('passes stop bits and sends signals in order with writes', async () => {
+    answer();
+    const handle = await createTauriSerial(pickFirst).requestPort();
+    const conn = await handle.open({ baudRate: 250000, stopBits: 2 }, recorder().events);
+    const [, args] = invoke.mock.calls.find(c => c[0] === 'serial_open')!;
+    expect(args).toMatchObject({ baudRate: 250000, stopBits: 2 });
+
+    // Not awaited one by one: the queue keeps break → data in order.
+    const sent = [conn.setSignals!({ break: true }), conn.setSignals!({ break: false }), conn.write(new Uint8Array([0]))];
+    await Promise.all(sent);
+    const calls = invoke.mock.calls.filter(c => c[0] === 'serial_set_signals' || c[0] === 'serial_write');
+    expect(calls.map(c => c[0])).toEqual(['serial_set_signals', 'serial_set_signals', 'serial_write']);
+    expect(calls[0]![1]).toEqual({ handle: 7, signals: { break: true } });
+  });
+
+  it('lists the present ports as handles that open without the chooser', async () => {
+    answer();
+    const picker = vi.fn(pickFirst);
+    const [listed] = await createTauriSerial(picker).listPorts!();
+    expect(listed!.info).toEqual({ id: ESP.id, name: 'CP2102', usbVendorId: 0x10c4, usbProductId: 0xea60, serialNumber: null });
+    await listed!.open({ baudRate: 115200 }, recorder().events);
+    expect(picker).not.toHaveBeenCalled();
+    expect(invoke.mock.calls.find(c => c[0] === 'serial_open')![1]).toMatchObject({ id: ESP.id });
   });
 
   it('rejects with NotFoundError when the chooser is cancelled', async () => {

@@ -62,6 +62,7 @@ pub fn run() {
             serial::serial_list,
             serial::serial_open,
             serial::serial_write,
+            serial::serial_set_signals,
             serial::serial_close,
             menu::menu_set_recent,
             menu::menu_set_project_open,

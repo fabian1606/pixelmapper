@@ -22,6 +22,7 @@ const FIRST_PARTY_EXTENSIONS: string[] = [
 const CATALOG_EXTENSIONS: string[] = [
   './extensions/neopixel-strip',
   './extensions/connector-esp',
+  './extensions/connector-dmx-usb',
   './extensions/controller-akai-apc-mini-mk2',
 ];
 const CATALOG_AS_LAYERS = process.env.NODE_ENV !== 'production' && process.env.PM_CATALOG_LAYERS !== '0';

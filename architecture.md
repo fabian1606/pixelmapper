@@ -59,7 +59,7 @@ pixelmapper/
 ├── fixture-library/               # Pixelmapper's own fixtures in OFL layout, overlaid on ofl-data (web: server/utils/fixture-store.ts, desktop: ofl-bundle)
 ├── extensions/                    # First-party extensions (Nuxt layers; Bun workspace)
 │   ├── color-picker/ pan-tilt/ connector-artnet/   # distribution set (layered into every build)
-│   ├── neopixel-strip/ connector-esp/ controller-akai-apc-mini-mk2/   # catalog (installable bundles)
+│   ├── neopixel-strip/ connector-esp/ connector-dmx-usb/ controller-akai-apc-mini-mk2/   # catalog (installable bundles)
 │   └── _debug-slots/              # dev-only slot labels (PM_DEBUG_SLOTS=1)
 ├── plugins/                       # Built-in content plugins (AssemblyScript): color-adjust, noise, sequencer, waveform, corner-wave, mirror-runner
 ├── packages/
@@ -306,7 +306,8 @@ For modifier fanning (sine-wave effects that spread phase across fixture heads),
 ## AI Backend Service (aiBackendService)
 
 An Express + LangGraph backend uses LLMs to parse fixture manuals and extract physical dimensions, features and DMX mappings, feeding the result into the Custom Fixture Editor.
-- **Endpoint:** `/extract-fixture` takes manual text (later OCR'd PDF).
+- **Endpoints:** `/extract-fixture-pdf` (PDF upload; Mistral OCR with Gemini PDF fallback, `src/utils/pdfToText.ts`), `/extract-fixture` (manual text), `/enrich-fixture-pdf` ("Verify with AI").
+- **Dev startup:** `bun run dev` / `bun run dev:tauri` start it via `scripts/start-ai-backend.ts` (port 3001, skipped when already running). Release desktop builds do not bundle it.
 - **LangGraph workflow:** a state machine (`ExtractionState`) runs the text through isolated nodes (`extractGeneralInfo.ts`, `extractChannels.ts`, `extractModes.ts`).
 - **Typed output:** simple nodes use `withStructuredOutput`; nested arrays (channels, modes) use tool calling bound to Zod schemas (e.g. `OflChannelSchema`), which splits the context and keeps outputs strictly typed.
 - **SSE streaming:** status messages stream to `CustomFixtureEditorDialog.vue` before the final assembled `OflFixture` is returned.

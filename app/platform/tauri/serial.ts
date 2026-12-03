@@ -11,7 +11,9 @@
  * another per connection because Tauri runs async commands concurrently.
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
-import type { SerialApi, SerialConnection, SerialEvents, SerialOpenOptions, SerialPortHandle } from '@pixelmapper/extension-api';
+import type {
+  SerialApi, SerialConnection, SerialEvents, SerialOpenOptions, SerialOutputSignals, SerialPortHandle, SerialPortInfo,
+} from '@pixelmapper/extension-api';
 
 /**
  * Prefix of a native connection's `portToken` (mirror of `PORT_TOKEN_PREFIX`
@@ -84,7 +86,9 @@ async function openPort(port: NativeSerialPort, options: SerialOpenOptions, even
 
   let handle: number;
   try {
-    handle = await invoke<number>('serial_open', { id: port.id, baudRate: options.baudRate, onEvent: channel });
+    handle = await invoke<number>('serial_open', {
+      id: port.id, baudRate: options.baudRate, stopBits: options.stopBits ?? 1, onEvent: channel,
+    });
   }
   catch (e) {
     throw toSerialError(e);
@@ -94,24 +98,28 @@ async function openPort(port: NativeSerialPort, options: SerialOpenOptions, even
   let queue: Promise<void> = Promise.resolve();
   let closing: Promise<void> | null = null;
 
+  /** Runs one native command after the ones queued before it (writes and signals keep their order). */
+  const enqueue = (command: () => Promise<void>): Promise<void> => {
+    // Commands queued before close() still go out; later ones reject right away.
+    if (closed) return Promise.reject(toSerialError({ kind: 'closed', message: 'Serial port closed' }));
+    const result = queue.then(async () => {
+      if (dropped) throw toSerialError({ kind: 'closed', message: 'Serial port closed' });
+      try {
+        await command();
+      }
+      catch (e) {
+        throw toSerialError(e);
+      }
+    });
+    queue = result.catch(() => {});
+    return result;
+  };
+
   return {
     // Resolved natively by `SerialPorts::writer_by_token` (`serial.rs`, `PORT_TOKEN_PREFIX`).
     portToken: `${NATIVE_PORT_TOKEN_PREFIX}${handle}`,
-    write(data) {
-      // Writes queued before close() still go out; later ones reject right away.
-      if (closed) return Promise.reject(toSerialError({ kind: 'closed', message: 'Serial port closed' }));
-      const result = queue.then(async () => {
-        if (dropped) throw toSerialError({ kind: 'closed', message: 'Serial port closed' });
-        try {
-          await invoke<void>('serial_write', data, { headers: { 'x-handle': String(handle) } });
-        }
-        catch (e) {
-          throw toSerialError(e);
-        }
-      });
-      queue = result.catch(() => {});
-      return result;
-    },
+    write: data => enqueue(() => invoke<void>('serial_write', data, { headers: { 'x-handle': String(handle) } })),
+    setSignals: (signals: SerialOutputSignals) => enqueue(() => invoke<void>('serial_set_signals', { handle, signals })),
     close() {
       // Pending writes go out first (an OTA end marker, a last frame); idempotent.
       closing ??= (async () => {
@@ -122,6 +130,26 @@ async function openPort(port: NativeSerialPort, options: SerialOpenOptions, even
       return closing;
     },
   };
+}
+
+/** The contract's description of a native port. */
+function portInfo(port: NativeSerialPort): SerialPortInfo {
+  return {
+    id: port.id,
+    name: port.name || null,
+    usbVendorId: port.usbVendorId ?? null,
+    usbProductId: port.usbProductId ?? null,
+    serialNumber: port.serialNumber ?? null,
+  };
+}
+
+/**
+ * Wraps a listed port as a handle. Reopening by path works as long as the
+ * device stays plugged in; once it is gone `serial_open` fails with
+ * `notFound` → `NotFoundError`.
+ */
+function toHandle(port: NativeSerialPort): SerialPortHandle {
+  return { info: portInfo(port), open: (options, events) => openPort(port, options, events) };
 }
 
 /** Creates the native `SerialApi`; `pickPort` is the chooser shown by `requestPort()`. */
@@ -140,9 +168,11 @@ export function createTauriSerial(pickPort: SerialPortPicker): SerialApi {
     async requestPort(): Promise<SerialPortHandle> {
       const port = await pickPort(listPorts);
       if (!port) throw noPortSelected();
-      // Reopening by path works as long as the device stays plugged in; once it
-      // is gone `serial_open` fails with `notFound` → `NotFoundError`.
-      return { open: (options, events) => openPort(port, options, events) };
+      return toHandle(port);
+    },
+    // Every present port can be opened natively without a chooser.
+    async listPorts(): Promise<SerialPortHandle[]> {
+      return (await listPorts()).map(toHandle);
     },
   };
 }

@@ -20,6 +20,19 @@ export type PlatformKind = 'web' | 'tauri';
 /** Options for opening a serial port. */
 export interface SerialOpenOptions {
   baudRate: number;
+  /** Stop bits per byte (API 1.13); default 1. DMX512 uses 2. */
+  stopBits?: 1 | 2;
+}
+
+/**
+ * Output signals of a serial port (API 1.13), named like Web Serial's
+ * `SerialOutputSignals`. Absent keys stay unchanged.
+ */
+export interface SerialOutputSignals {
+  /** Holds the TX line in the break condition (DMX512 frame start). */
+  break?: boolean;
+  requestToSend?: boolean;
+  dataTerminalReady?: boolean;
 }
 
 /** Callbacks of an open serial connection. */
@@ -41,8 +54,25 @@ export interface SerialConnection {
   readonly portToken?: string;
   /** Writes bytes; rejects when the port is gone. */
   write(data: Uint8Array): Promise<void>;
+  /**
+   * Sets output signals (API 1.13), in order with `write`: resolves once the
+   * port took them. Optional: hosts before 1.13 omit it.
+   */
+  setSignals?(signals: SerialOutputSignals): Promise<void>;
   /** Closes the port. Idempotent. */
   close(): Promise<void>;
+}
+
+/** What the platform knows about a serial port (API 1.14). `null` = unknown here. */
+export interface SerialPortInfo {
+  /** Identifies the port while it stays plugged in (desktop: OS path; web: a number per granted port, new after a reload). */
+  id: string;
+  /** USB product name (desktop only). */
+  name: string | null;
+  usbVendorId: number | null;
+  usbProductId: number | null;
+  /** USB serial number (desktop only): the same for a device on every start. */
+  serialNumber: string | null;
 }
 
 /**
@@ -51,6 +81,8 @@ export interface SerialConnection {
  * is gone and the port must be requested again.
  */
 export interface SerialPortHandle {
+  /** Description of the port (API 1.14); hosts before 1.14 omit it. */
+  readonly info?: SerialPortInfo;
   open(options: SerialOpenOptions, events: SerialEvents): Promise<SerialConnection>;
 }
 
@@ -58,6 +90,12 @@ export interface SerialPortHandle {
 export interface SerialApi {
   /** Lets the user pick a port. Web: must be called from a user gesture. */
   requestPort(): Promise<SerialPortHandle>;
+  /**
+   * Ports that can be opened without asking the user (API 1.14): every port
+   * present in the desktop app, the ports granted earlier on the web.
+   * Optional: hosts before 1.14 omit it.
+   */
+  listPorts?(): Promise<SerialPortHandle[]>;
 }
 
 // ── MIDI ────────────────────────────────────────────

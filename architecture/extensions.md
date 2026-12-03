@@ -26,7 +26,7 @@ extensions/<id>/                     app/ (core)
 2. The **distribution set** (`color-picker`, `pan-tilt`, `connector-artnet`) are Nuxt layers listed in `FIRST_PARTY_EXTENSIONS` in `nuxt.config.ts` (`extends`). Each layer has `plugins/register.ts` calling `registerExtension(manifest)`. Calls that run before step 1 are queued in `globalThis.__PIXELMAPPER_PENDING__` and drained by `installSharedGlobals`, so plugin order does not matter.
 3. `app/plugins/03.extension-loader.client.ts` loads the user's **installed bundles** (see below); `engineStore.loadProject` awaits `extensionsReady()` before it checks `requires` and deserializes fixtures.
 
-Catalog extensions (`neopixel-strip`, `connector-esp`, `controller-akai-apc-mini-mk2`) are installed on demand in production; in dev they are additionally layered for HMR (`PM_CATALOG_LAYERS=0` turns that off). `PM_NO_EXTENSIONS=1` builds the core with `extends: []` (`bun run check:zero-extensions`, ADR D17).
+Catalog extensions (`neopixel-strip`, `connector-esp`, `connector-dmx-usb`, `controller-akai-apc-mini-mk2`) are installed on demand in production; in dev they are additionally layered for HMR (`PM_CATALOG_LAYERS=0` turns that off). `PM_NO_EXTENSIONS=1` builds the core with `extends: []` (`bun run check:zero-extensions`, ADR D17).
 
 `registerExtension` validates the manifest (`validateManifest` in `registry.ts`): kebab-case unique id, semver `version`, `apiVersion` range compatible with `API_VERSION`, command types `<id>/<name>`, live widget types `<id>/<name>`, unique fixture-kind ids and connector types, no duplicate replacement within the extension. Invalid manifests are logged, not thrown, at boot.
 
@@ -319,6 +319,10 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 
 **API 1.11:** `Connector.onSinkRunning?(running)` — called by the host (`OutputRouter`) when the engine host starts (`true`) or stops (`false`) running the connector's sink. On `true` a connector MUST release output state of its legacy path that keeps sending by itself (e.g. Art-Net bridge routes, refreshed every second by the bridge), so a device never sees two sources. `ConnectorBase` implements it as the reactive `sinkRunning` ref; overrides call `super.onSinkRunning(running)`. `connector-artnet` 2.4.0 and `connector-esp` 1.5.0 declare `^1.11.0`.
 
+**API 1.13:** serial ports for interfaces whose line signal the host makes itself: `SerialOpenOptions.stopBits?: 1 | 2` (default 1) and optional `SerialConnection.setSignals?(signals: SerialOutputSignals)` with `break`, `requestToSend`, `dataTerminalReady` (named like Web Serial; absent keys stay unchanged; resolves once the port took them, in order with `write`). Hosts before 1.13 omit `setSignals`. `connector-dmx-usb` 1.0.0 uses both for the Open DMX USB (250 000 baud 8N2, break before every packet) and declares `^1.13.0`.
+
+**API 1.14:** serial ports without a chooser: optional `SerialApi.listPorts?(): Promise<SerialPortHandle[]>` — the ports that open without asking the user (desktop: every present port from `serial_list`; web: the ports granted earlier, `navigator.serial.getPorts()`) — and optional `SerialPortHandle.info?: SerialPortInfo` (`id`, `name`, `usbVendorId`, `usbProductId`, `serialNumber`; the web knows only the USB ids, its `id` is a number per granted port and new after a reload). `connector-dmx-usb` 1.1.0 uses them to offer plugged-in interfaces and to reconnect its interface on app start (`^1.14.0`).
+
 ## API versions
 
 `API_VERSION` (`packages/extension-api/src/manifest.ts`) is the semver of the API package; extensions declare a compatible range in `apiVersion`. Additive changes (new optional fields, new exports) are a minor bump; removals are also minor while there are no third-party extensions (ADR 0003 Status, API 1.6.0). The sections above are tagged with the version that introduced them.
@@ -337,3 +341,5 @@ The inspector shows a **Mode** select (`FixtureModeSelect.vue`) for fixtures wit
 | 1.10 | `sinkSockets` (`SinkSocketApi`, `SinkSocket`, `SinkSocketHandlers`; `HostApi.sinkSockets`): WebSockets owned by the engine host, control traffic relayed, sink frames sent into the same socket (ADR 0005 D5, P3) |
 | 1.11 | `Connector.onSinkRunning(running)`, `ConnectorBase.sinkRunning`: the host tells a connector when its sink starts / stops running, so it releases legacy output state (ADR 0005 P7) |
 | 1.12 | Host views: `useHostView('sceneCanvas' \| 'addressGrid')` — the editor's fixture canvas (`FixtureEditor` with a `features` set: selection / move / rotate / swap / kind handles, pick mode) and the raw-mode address grid, embeddable in extension dialogs; `FixtureView.size` normalized like `position` ([rdm-device-setup.md › Host views](rdm-device-setup.md#host-views-api-112)) |
+| 1.13 | Serial: `SerialOpenOptions.stopBits`, `SerialConnection.setSignals` (`SerialOutputSignals`: break, RTS, DTR) for USB DMX interfaces without a controller (`connector-dmx-usb`) |
+| 1.14 | Serial: `SerialApi.listPorts()`, `SerialPortHandle.info` (`SerialPortInfo`): ports that open without a chooser, for found-interface suggestions and auto-connect (`connector-dmx-usb`) |

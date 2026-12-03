@@ -3,7 +3,7 @@
  * `bun run dev`: builds the WASM engine (if stale) and the extensions, then
  * runs the dev processes side by side with `concurrently`.
  *
- *   bun run dev              # Nuxt, WASM watchers, pmnet-bridge, plugin watcher
+ *   bun run dev              # Nuxt, WASM watchers, pmnet-bridge, plugin watcher, AI backend
  *   bun run dev --simulate   # + the Art-Net 4 simulator (artnet4-node-simulator/main.ts, page on :4100);
  *                            #   the bridge then polls only the simulator
  */
@@ -25,6 +25,7 @@ export function devProcesses(simulate: boolean): DevProcess[] {
     { name: 'core', color: 'green', command: 'cargo watch --postpone -C rs-engine/core -s \'wasm-pack build --target web --out-dir pkg\'' },
     { name: 'pmnet-bridge', color: 'magenta', command: `bun run scripts/start-pmnet-bridge.ts${simulate ? ' --simulate' : ''}` },
     { name: 'plugins', color: 'blue', command: 'bun run scripts/build-plugins.ts --watch' },
+    { name: 'ai-backend', color: 'red', command: 'bun run scripts/start-ai-backend.ts' },
   ];
   if (simulate) processes.push({ name: 'simulator', color: 'white', command: 'bun run artnet4-node-simulator/main.ts' });
   return processes;

@@ -41,6 +41,19 @@ fn zero_baud_is_invalid() {
 }
 
 #[test]
+fn stop_bits_other_than_one_or_two_are_invalid() {
+    let err = SerialPorts::default().open_with_stop_bits("/dev/null", 250_000, 3, "main", |_| {}).unwrap_err();
+    assert_eq!(err.kind, SerialErrorKind::InvalidInput);
+    assert_eq!(stop_bits_from(2).unwrap(), StopBits::Two);
+}
+
+#[test]
+fn signals_deserialize_from_the_contract_names() {
+    let s: SerialSignals = serde_json::from_value(serde_json::json!({ "break": true, "requestToSend": false })).unwrap();
+    assert_eq!(s, SerialSignals { break_: Some(true), request_to_send: Some(false), data_terminal_ready: None });
+}
+
+#[test]
 fn errors_serialize_as_kind_and_message() {
     let json = serde_json::to_value(SerialError::new(SerialErrorKind::NotFound, "gone")).unwrap();
     assert_eq!(json, serde_json::json!({ "kind": "notFound", "message": "gone" }));
@@ -217,7 +230,7 @@ mod pty {
         let ports = SerialPorts::default();
         let (cb, rx) = collector();
         // Baud 0: ptys reject the macOS speed ioctl a real baud rate triggers.
-        let open = |cb| ports.open_unchecked(&path, 0, "main", cb);
+        let open = |cb| ports.open_unchecked(&path, 0, StopBits::One, "main", cb);
         let handle = open(Box::new(cb) as Box<dyn FnMut(SerialEvent) + Send>).unwrap();
 
         // Exclusive: a second open of the same device fails as busy, not as not-found.
@@ -234,4 +247,43 @@ mod pty {
         let again = open(Box::new(|_| {})).unwrap();
         ports.close(again).unwrap();
     }
+}
+
+// ── Hardware (opt-in) ────────────────────────────────
+
+/// Drives a real Open DMX interface for two seconds with the packet sequence
+/// of `connector-dmx-usb` (250 000 baud 8N2, break, start code + 512 slots).
+/// All slots carry `PM_OPEN_DMX_LEVEL` (default 0 = blackout).
+///
+/// `PM_OPEN_DMX_PORT=/dev/cu.usbserial-… cargo test open_dmx_hardware -- --ignored --nocapture`
+#[test]
+#[ignore = "needs an Open DMX interface (PM_OPEN_DMX_PORT)"]
+fn open_dmx_hardware_accepts_line_settings_break_and_packets() {
+    let path = std::env::var("PM_OPEN_DMX_PORT").expect("set PM_OPEN_DMX_PORT to the interface's port");
+    let level: u8 = std::env::var("PM_OPEN_DMX_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let ports = SerialPorts::default();
+    let (cb, rx) = collector();
+    let handle = ports.open_with_stop_bits(&path, 250_000, 2, "test", cb).unwrap();
+    let writer = ports.writer(handle).unwrap();
+
+    // Detection question of a DMX USB Pro: an Open DMX must stay silent.
+    writer.write_all(&[0x7e, 3, 2, 0, 0, 0, 0xe7]).unwrap();
+    let answer = rx.recv_timeout(Duration::from_millis(400));
+    println!("answer to the Pro question: {answer:?}");
+
+    let mut packet = vec![level; 513];
+    packet[0] = 0;
+    let started = std::time::Instant::now();
+    let mut sent = 0;
+    while started.elapsed() < Duration::from_secs(2) {
+        writer.set_signals(SerialSignals { break_: Some(true), request_to_send: Some(false), data_terminal_ready: None }).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        writer.set_signals(SerialSignals { break_: Some(false), request_to_send: Some(false), data_terminal_ready: None }).unwrap();
+        writer.write_all(&packet).unwrap();
+        sent += 1;
+        std::thread::sleep(Duration::from_millis(26));
+    }
+    println!("{sent} packets in {:?} ({:.1}/s)", started.elapsed(), sent as f64 / started.elapsed().as_secs_f64());
+    ports.close(handle).unwrap();
+    assert!(sent > 40, "only {sent} packets in 2 s");
 }

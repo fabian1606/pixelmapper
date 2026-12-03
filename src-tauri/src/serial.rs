@@ -50,8 +50,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use serde::Serialize;
-use serialport::{SerialPort, SerialPortType};
+use serde::{Deserialize, Serialize};
+use serialport::{SerialPort, SerialPortType, StopBits};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{Manager, RunEvent, State, Webview, WindowEvent};
 
@@ -155,6 +155,27 @@ impl std::fmt::Display for SerialError {
 
 impl std::error::Error for SerialError {}
 
+/// Output signals to set on a port (`SerialOutputSignals` of the platform
+/// contract, API 1.13). `None` leaves a signal unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialSignals {
+    /// Break condition on TX (DMX512 frame start).
+    #[serde(rename = "break")]
+    pub break_: Option<bool>,
+    pub request_to_send: Option<bool>,
+    pub data_terminal_ready: Option<bool>,
+}
+
+/// Converts the contract's stop bit count (1 or 2).
+fn stop_bits_from(count: u8) -> Result<StopBits, SerialError> {
+    match count {
+        1 => Ok(StopBits::One),
+        2 => Ok(StopBits::Two),
+        other => Err(SerialError::new(SerialErrorKind::InvalidInput, format!("stop bits must be 1 or 2, not {other}"))),
+    }
+}
+
 /// What a reader thread reports, in order. Nothing follows a `Closed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SerialEvent {
@@ -212,6 +233,33 @@ impl SerialWriter {
             .map_err(|e| SerialError::new(SerialErrorKind::Io, format!("write to {} failed: {e}", self.port.path)))
     }
 
+    /// Sets output signals (break, RTS, DTR) under the port's writer lock, so
+    /// they keep their order with writes. RTS and DTR go first: a break that
+    /// starts a DMX frame is then the last change before the data.
+    pub fn set_signals(&self, signals: SerialSignals) -> Result<(), SerialError> {
+        let mut guard = self
+            .port
+            .writer
+            .lock()
+            .map_err(|_| SerialError::new(SerialErrorKind::Io, "serial writer lock poisoned"))?;
+        let Some(port) = guard.as_mut() else {
+            return Err(SerialError::new(SerialErrorKind::Closed, format!("serial port {} is closed", self.port.path)));
+        };
+        let failed = |e: serialport::Error| SerialError::new(SerialErrorKind::Io, format!("setting signals on {} failed: {e}", self.port.path));
+        if let Some(on) = signals.request_to_send {
+            port.write_request_to_send(on).map_err(failed)?;
+        }
+        if let Some(on) = signals.data_terminal_ready {
+            port.write_data_terminal_ready(on).map_err(failed)?;
+        }
+        match signals.break_ {
+            Some(true) => port.set_break().map_err(failed)?,
+            Some(false) => port.clear_break().map_err(failed)?,
+            None => {}
+        }
+        Ok(())
+    }
+
     /// `false` once the port was closed or dropped.
     #[allow(dead_code)] // native sink API (ADR 0005 P6), used by tests until then
     pub fn is_open(&self) -> bool {
@@ -250,23 +298,33 @@ impl SerialPorts {
     }
 
     /// Opens `path` at `baud` (8N1, no flow control) and starts its reader thread.
+    #[allow(dead_code)] // native sink API (ADR 0005 P6) and tests; the command uses `open_with_stop_bits`
     pub fn open<F>(&self, path: &str, baud: u32, owner: &str, on_event: F) -> Result<u32, SerialError>
+    where
+        F: FnMut(SerialEvent) + Send + 'static,
+    {
+        self.open_with_stop_bits(path, baud, 1, owner, on_event)
+    }
+
+    /// `open` with 1 or 2 stop bits (8N2 = DMX512 interfaces without a controller).
+    pub fn open_with_stop_bits<F>(&self, path: &str, baud: u32, stop_bits: u8, owner: &str, on_event: F) -> Result<u32, SerialError>
     where
         F: FnMut(SerialEvent) + Send + 'static,
     {
         if baud == 0 {
             return Err(SerialError::new(SerialErrorKind::InvalidInput, "baud rate must be > 0"));
         }
-        self.open_unchecked(path, baud, owner, on_event)
+        self.open_unchecked(path, baud, stop_bits_from(stop_bits)?, owner, on_event)
     }
 
     /// `open` without the baud check: tests open ptys with baud 0, because they
     /// reject the macOS speed ioctl a real baud rate triggers.
-    pub(crate) fn open_unchecked<F>(&self, path: &str, baud: u32, owner: &str, on_event: F) -> Result<u32, SerialError>
+    pub(crate) fn open_unchecked<F>(&self, path: &str, baud: u32, stop_bits: StopBits, owner: &str, on_event: F) -> Result<u32, SerialError>
     where
         F: FnMut(SerialEvent) + Send + 'static,
     {
         let port = serialport::new(path, baud)
+            .stop_bits(stop_bits)
             .timeout(WRITE_TIMEOUT)
             .open()
             .map_err(|e| SerialError::from_open(path, e))?;
@@ -526,15 +584,17 @@ pub async fn serial_list(state: State<'_, SerialPorts>) -> Result<Vec<SerialPort
 
 /// Opens a port and streams it to `on_event`: raw chunks (`ArrayBuffer`), then
 /// at most one `{ kind: 'closed', message }`. Returns the handle.
+/// `stop_bits` is 1 (default) or 2.
 #[tauri::command]
 pub async fn serial_open(
     webview: Webview,
     state: State<'_, SerialPorts>,
     id: String,
     baud_rate: u32,
+    stop_bits: Option<u8>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<u32, SerialError> {
-    state.open(&id, baud_rate, webview.label(), move |event| {
+    state.open_with_stop_bits(&id, baud_rate, stop_bits.unwrap_or(1), webview.label(), move |event| {
         let body = match event {
             SerialEvent::Data(bytes) => InvokeResponseBody::Raw(bytes),
             SerialEvent::Closed { message } => {
@@ -565,6 +625,16 @@ pub async fn serial_write(state: State<'_, SerialPorts>, request: Request<'_>) -
     let writer = state.writer(handle).ok_or_else(|| SerialError::closed(handle))?;
     let data = data.clone();
     tauri::async_runtime::spawn_blocking(move || writer.write_all(&data))
+        .await
+        .map_err(|e| SerialError::new(SerialErrorKind::Io, e.to_string()))?
+}
+
+/// Sets output signals of a port (`SerialConnection.setSignals`, API 1.13).
+#[tauri::command]
+pub async fn serial_set_signals(state: State<'_, SerialPorts>, handle: u32, signals: SerialSignals) -> Result<(), SerialError> {
+    let writer = state.writer(handle).ok_or_else(|| SerialError::closed(handle))?;
+    // Waits for the writer lock (a write in progress); keep it off the async runtime's workers.
+    tauri::async_runtime::spawn_blocking(move || writer.set_signals(signals))
         .await
         .map_err(|e| SerialError::new(SerialErrorKind::Io, e.to_string()))?
 }
