@@ -199,7 +199,8 @@ export class ModelShadow {
     let slots = 0;
     for (let i = p; i < newEnd; i++) if (!this.recs.has(fixtures[i]!)) slots += fixtures[i]!.channels.length;
     this.ensureSlots(this.slots + slots);
-    this.ensureRecords(this.recUsed + slots * 15);
+    // A static chaser's record: 15 head slots + one value (chaser-records.ts).
+    this.ensureRecords(this.recUsed + slots * 16);
     const middle: FixtureRec[] = [];
     for (let i = p; i < newEnd; i++) {
       const f = fixtures[i]!;
