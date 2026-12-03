@@ -1,7 +1,8 @@
-import { deflateSync, inflateSync } from 'fflate';
+import { inflateSync } from 'fflate';
 import type { DocNode } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import { yieldTask } from '~/utils/sync/snapshot-doc/yield-task';
-import { base64ToBytes, bytesToBase64 } from './base64';
+import { base64ToBytes } from './base64';
+import { deflateSegment, deflatesInWorker } from './segment-deflate';
 
 /**
  * The scene of a compact server snapshot (`snapshot-codec.ts`): the
@@ -15,9 +16,11 @@ import { base64ToBytes, bytesToBase64 } from './base64';
  * single-pixel edit: one segment of ≤ 1 MB).
  *
  * Encoding never blocks the main thread for long: the scene is walked
- * lazily (no array of all parts), the walk yields every `SLICE_MS` and
- * after every compressed segment (one `deflateSync` of ≤ 1 MB per task), so
- * the first save of a session — every segment new — runs in slices too.
+ * lazily (no array of all parts) and yields every `SLICE_MS`; new segments
+ * are compressed in a worker (`segment-deflate.ts`, at most
+ * `MAX_IN_FLIGHT` at once), so the first save of a session — every segment
+ * new — costs the main thread only the walk. Without a worker each segment
+ * is compressed inline in its own task (one `deflateSync` of ≤ 1 MB).
  */
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -28,8 +31,8 @@ const MIN_SEGMENT_CHARS = 128 * 1024;
 /** A segment closes after the part that makes it this long, boundary or not. */
 const MAX_SEGMENT_CHARS = 1024 * 1024;
 
-/** Deflate level of segments (fflate default). */
-const LEVEL = 6;
+/** Segments compressing at once (bounds the texts queued for the worker). */
+const MAX_IN_FLIGHT = 4;
 
 /** Compression time per slice before yielding to the event loop (ms). */
 const SLICE_MS = 8;
@@ -106,8 +109,13 @@ let cache = new Map<string, string>();
  * yields every `SLICE_MS`, and after every segment it had to compress.
  */
 export async function encodeSceneSegments(nodes: readonly DocNode[]): Promise<string[]> {
-  const next = new Map<string, string>();
-  const out: string[] = [];
+  /** Segments of this encode by key (compressed or compressing). */
+  const next = new Map<string, string | Promise<string>>();
+  const out: (string | Promise<string>)[] = [];
+  /** Compressions not settled yet, oldest first. */
+  const inFlight: Promise<string>[] = [];
+  // Inline compression (no worker): one segment per task, as before.
+  const maxInFlight = deflatesInWorker() ? MAX_IN_FLIGHT : 1;
   let texts: string[] = [];
   let keys: string[] = [];
   let chars = 0;
@@ -116,9 +124,11 @@ export async function encodeSceneSegments(nodes: readonly DocNode[]): Promise<st
     const key = keys.join('|');
     let encoded = next.get(key) ?? cache.get(key);
     if (encoded === undefined) {
-      encoded = bytesToBase64(deflateSync(new TextEncoder().encode(texts.join('')), { level: LEVEL }));
-      // One compression per task: the next segment starts after a yield.
-      await yieldTask();
+      const compressing = deflateSegment(texts.join(''));
+      encoded = compressing;
+      inFlight.push(compressing);
+      // Bounded: wait for the oldest before queueing more texts.
+      if (inFlight.length >= maxInFlight) await inFlight.shift();
       sliceStart = performance.now();
     }
     next.set(key, encoded);
@@ -134,15 +144,18 @@ export async function encodeSceneSegments(nodes: readonly DocNode[]): Promise<st
     chars += part.text.length;
     if (chars >= MAX_SEGMENT_CHARS || (part.cut && chars >= MIN_SEGMENT_CHARS)) await close();
     // The walk itself (cached segments: no compression) in slices too.
-    if ((++n & 1023) === 0 && performance.now() - sliceStart > SLICE_MS) {
+    if ((++n & 63) === 0 && performance.now() - sliceStart > SLICE_MS) {
       await yieldTask();
       sliceStart = performance.now();
     }
   }
   if (texts.length > 0) await close();
+  const segments = await Promise.all(out);
   // Keep only what this snapshot uses: the cache never outgrows one compact scene.
-  cache = next;
-  return out;
+  const done = new Map<string, string>();
+  for (const [key, value] of next) done.set(key, typeof value === 'string' ? value : await value);
+  cache = done;
+  return segments;
 }
 
 /** Drop the segment cache (tests, project switch). */
