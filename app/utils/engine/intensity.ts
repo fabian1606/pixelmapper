@@ -63,63 +63,98 @@ export function intensitySlots(fixture: Fixture): number[] {
  * to group members by id (`Map` semantics, so `1` and `'1'` differ).
  */
 export function buildIntensityMap(fixtures: readonly Fixture[], groups: Iterable<IntensityGroup>): IntensityMap {
-  // Group keys covering each fixture id, in group order.
-  const covering = new Map<string | number, string[]>();
-  for (const g of groups) {
-    for (const id of g.fixtureIds) {
-      const keys = covering.get(id);
-      if (keys) keys.push(g.key);
-      else covering.set(id, [g.key]);
-    }
-  }
-  // Class index per distinct key list (class 0 = covered by no group).
-  const classes: string[][] = [[]];
-  const classOf = new Map<string, number>();
-  // Upper bound of slots: every channel (typed arrays, no per-fixture lists).
-  let channels = 0;
-  for (const fixture of fixtures) channels += fixture.channels.length;
-  const words = new Uint32Array(2 + channels * 2);
-  let n = 0;
-  for (const fixture of fixtures) {
-    let cls = 0;
-    if (covering.size > 0) {
-      const keys = covering.get(fixture.id);
-      if (keys) {
-        // Unambiguous signature of the key list.
-        const sig = keys.length === 1 ? `1:${keys[0]!}` : JSON.stringify(keys);
-        const known = classOf.get(sig);
-        if (known !== undefined) cls = known;
-        else {
-          cls = classes.length;
-          classes.push(keys);
-          classOf.set(sig, cls);
-        }
+  const builder = new IntensityMapBuilder(fixtures, groups);
+  builder.step(Infinity);
+  return builder.result();
+}
+
+/**
+ * `buildIntensityMap` in steps (`step(deadline)` until it returns true,
+ * then `result()`): the engine store builds the map of the current patch
+ * ahead of the first fader move in idle slices (an O(channels) pass, ~100 ms
+ * at 1M channels in WebKit). Same output as the one-shot build.
+ */
+export class IntensityMapBuilder {
+  /** Group keys covering each fixture id, in group order. */
+  private readonly covering = new Map<string | number, string[]>();
+  /** Class index per distinct key list (class 0 = covered by no group). */
+  private readonly classes: string[][] = [[]];
+  private readonly classOf = new Map<string, number>();
+  /** `u32 classCount; u32 count; { dmxIndex, classIndex }` (upper bound: every channel). */
+  private readonly words: Uint32Array;
+  private n = 0;
+  /** Next fixture to add. */
+  private at = 0;
+
+  constructor(private readonly fixtures: readonly Fixture[], groups: Iterable<IntensityGroup>) {
+    for (const g of groups) {
+      for (const id of g.fixtureIds) {
+        const keys = this.covering.get(id);
+        if (keys) keys.push(g.key);
+        else this.covering.set(id, [g.key]);
       }
     }
-    // `intensitySlots(fixture)` without the intermediate arrays.
-    const chs = fixture.channels;
-    let hasDimmer = false;
-    for (let c = 0; c < chs.length; c++) if (chs[c]!.role === 'DIMMER') { hasDimmer = true; break; }
-    const role = hasDimmer ? 'DIMMER' : 'COLOR';
-    const base = fixture.startAddress - 1;
-    for (let c = 0; c < chs.length; c++) {
-      const ch = chs[c]!;
-      if (ch.role !== role) continue;
-      words[2 + n * 2] = base + ch.addressOffset;
-      words[3 + n * 2] = cls;
-      n++;
+    // Typed arrays, no per-fixture lists.
+    let channels = 0;
+    for (const fixture of fixtures) channels += fixture.channels.length;
+    this.words = new Uint32Array(2 + channels * 2);
+  }
+
+  /** Adds fixtures until `deadline` (`performance.now()` value); true when all are in. */
+  step(deadline: number): boolean {
+    const { fixtures, covering, classes, classOf, words } = this;
+    let n = this.n;
+    for (; this.at < fixtures.length; this.at++) {
+      // The clock every 64 fixtures (a strip is 510 channels).
+      if ((this.at & 63) === 0 && this.at > 0 && performance.now() >= deadline) break;
+      const fixture = fixtures[this.at]!;
+      let cls = 0;
+      if (covering.size > 0) {
+        const keys = covering.get(fixture.id);
+        if (keys) {
+          // Unambiguous signature of the key list.
+          const sig = keys.length === 1 ? `1:${keys[0]!}` : JSON.stringify(keys);
+          const known = classOf.get(sig);
+          if (known !== undefined) cls = known;
+          else {
+            cls = classes.length;
+            classes.push(keys);
+            classOf.set(sig, cls);
+          }
+        }
+      }
+      // `intensitySlots(fixture)` without the intermediate arrays.
+      const chs = fixture.channels;
+      let hasDimmer = false;
+      for (let c = 0; c < chs.length; c++) if (chs[c]!.role === 'DIMMER') { hasDimmer = true; break; }
+      const role = hasDimmer ? 'DIMMER' : 'COLOR';
+      const base = fixture.startAddress - 1;
+      for (let c = 0; c < chs.length; c++) {
+        const ch = chs[c]!;
+        if (ch.role !== role) continue;
+        words[2 + n * 2] = base + ch.addressOffset;
+        words[3 + n * 2] = cls;
+        n++;
+      }
     }
+    this.n = n;
+    return this.at >= fixtures.length;
   }
-  words[0] = classes.length;
-  words[1] = n;
-  // Little-endian wire: the words are written byte by byte on big-endian hosts.
-  const bytes = new Uint8Array(8 + n * 8);
-  if (LITTLE_ENDIAN) bytes.set(new Uint8Array(words.buffer, 0, bytes.length));
-  else {
-    const view = new DataView(bytes.buffer);
-    for (let i = 0; i < 2 + n * 2; i++) view.setUint32(i * 4, words[i]!, true);
+
+  /** The map (after `step` returned true). */
+  result(): IntensityMap {
+    const { words, n, classes } = this;
+    words[0] = classes.length;
+    words[1] = n;
+    // Little-endian wire: the words are written byte by byte on big-endian hosts.
+    const bytes = new Uint8Array(8 + n * 8);
+    if (LITTLE_ENDIAN) bytes.set(new Uint8Array(words.buffer, 0, bytes.length));
+    else {
+      const view = new DataView(bytes.buffer);
+      for (let i = 0; i < 2 + n * 2; i++) view.setUint32(i * 4, words[i]!, true);
+    }
+    return { payload: bytes, classes };
   }
-  return { payload: bytes, classes };
 }
 
 /**

@@ -42,7 +42,7 @@ import { cloneModifiers } from '~/utils/engine/modifiers';
 import { buildHighlightSlots, encodeHighlight } from '~/utils/engine/highlight-overlay';
 import { encodeOverrides } from '~/utils/engine/overrides';
 import { createFlushThrottle, createMicrotaskCoalescer } from '~/utils/engine/dispatch-scheduling';
-import { buildIntensityMap, encodeIntensityFactors, type GroupLevel, type IntensityMap } from '~/utils/engine/intensity';
+import { buildIntensityMap, encodeIntensityFactors, IntensityMapBuilder, type GroupLevel, type IntensityMap } from '~/utils/engine/intensity';
 import { createOutputRouter, type OutputRouter } from '~/utils/engine/output-router';
 import type { Connector } from '@pixelmapper/extension-api';
 import { getManifest, loadWasm, resolve as resolvePlugin, resolveErrors } from '~/utils/plugins/plugin-store';
@@ -93,7 +93,7 @@ import { LiveDoc } from '~/utils/sync/snapshot-doc/live-doc';
 import { serialTouchedFixtures } from '~/utils/sync/snapshot-doc/serial-touched';
 import { KEEPALIVE_MAX_BYTES, snapshotRequestJson } from '~/utils/sync/snapshot-doc/server-body';
 import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
-import { runSliced } from '~/utils/sync/snapshot-doc/yield-task';
+import { runSliced, SLICE_MS, yieldTask } from '~/utils/sync/snapshot-doc/yield-task';
 import type { ProjectStatePort } from '~/utils/sync/project-state-port';
 import { createEngineStatePort } from '~/utils/sync/engine-state-port';
 import { readLocalProject } from '~/utils/sync/open-project';
@@ -1041,6 +1041,55 @@ export const useEngineStore = defineStore('engine', () => {
   let intensityMapPatch = -1;
   let intensityMapGroups: [string, readonly (string | number)[]][] = [];
 
+  /**
+   * The map without group dimmers (what the master fader needs), built ahead
+   * in idle slices while nothing is dimmed, for the patch revision and
+   * fixture list it was built from: the first master tick below full then
+   * sends it instead of building it (an O(channels) pass, ~100 ms at 1M
+   * channels in WebKit). Rebuilt after patch changes, `INTENSITY_PREWARM_MS`
+   * after the last one.
+   */
+  let prewarmedIntensity: { patch: number; list: readonly Fixture[]; map: IntensityMap } | null = null;
+  /** Debounce timer / running build of `prewarmedIntensity`. */
+  let intensityPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+  let intensityPrewarmRunning = false;
+  const INTENSITY_PREWARM_MS = 1500;
+
+  /** True when `prewarmedIntensity` matches the current patch and fixture list. */
+  function prewarmedIntensityCurrent(): boolean {
+    return !!prewarmedIntensity && prewarmedIntensity.patch === patchRevision.value && prewarmedIntensity.list === flatFixtures.value;
+  }
+
+  /** Schedules the idle build of the no-group map unless it is current or under way. */
+  function scheduleIntensityPrewarm(): void {
+    if (prewarmedIntensityCurrent() || intensityPrewarmRunning) return;
+    if (intensityPrewarmTimer != null) clearTimeout(intensityPrewarmTimer);
+    intensityPrewarmTimer = setTimeout(() => {
+      intensityPrewarmTimer = null;
+      void prewarmIntensity();
+    }, INTENSITY_PREWARM_MS);
+  }
+
+  /** Builds the no-group map in slices; dropped when the patch or list changes meanwhile. */
+  async function prewarmIntensity(): Promise<void> {
+    if (prewarmedIntensityCurrent() || intensityPrewarmRunning) return;
+    const patch = patchRevision.value;
+    const list = flatFixtures.value;
+    intensityPrewarmRunning = true;
+    try {
+      const builder = new IntensityMapBuilder(list, []);
+      while (!builder.step(performance.now() + SLICE_MS)) {
+        await yieldTask();
+        if (patchRevision.value !== patch || flatFixtures.value !== list) return;
+      }
+      prewarmedIntensity = { patch, list, map: builder.result() };
+    }
+    finally {
+      intensityPrewarmRunning = false;
+    }
+    // A change during the build: the next dispatch schedules again.
+  }
+
   /** True when the group dimmers cover other fixtures than `intensityMap` was built for. */
   function groupMembershipChanged(levels: ReadonlyMap<string, GroupLevel>): boolean {
     if (levels.size !== intensityMapGroups.length) return true;
@@ -1412,9 +1461,13 @@ export const useEngineStore = defineStore('engine', () => {
         engine.dispatch(TYPE_INTENSITY_BIN, EMPTY_INTENSITY_MAP.payload);
         lastIntensityFactors = null;
       }
+      // The master fader's map of this patch, ahead of its first move.
+      scheduleIntensityPrewarm();
     }
     else if (!intensityMap || intensityMap === EMPTY_INTENSITY_MAP || pr !== intensityMapPatch || groupMembershipChanged(levels)) {
-      intensityMap = trace('packet.intensity-map', () =>
+      // Master only (no group dimmer): the map built in idle slices when current.
+      const prewarmed = levels.size === 0 && prewarmedIntensityCurrent() ? prewarmedIntensity!.map : null;
+      intensityMap = prewarmed ?? trace('packet.intensity-map', () =>
         buildIntensityMap(flatFixtures.value, [...levels].map(([key, g]) => ({ key, fixtureIds: g.fixtureIds }))));
       intensityMapPatch = pr;
       intensityMapGroups = [...levels].map(([key, g]) => [key, g.fixtureIds]);
