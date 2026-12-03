@@ -286,7 +286,40 @@ function measureViewport() {
 function onScroll() {
   const sc = scrollContainerRef.value;
   if (sc) setScrollState(sc.scrollTop, viewportHeight.value);
+  // A running programmatic scroll is still on its way.
+  if (programmaticScroll) armProgrammaticScrollEnd();
 }
+
+// ─── Programmatic scrolls ────────────────────────────────────────────────────
+// `scrollToUniverse` scrolls smoothly, passing other rows on the way. Their
+// "visible" reports are held back until the scroll ends: the universe
+// inspector's dropdown follows these reports, so an intermediate row would
+// replace the universe the user just chose (and re-target the scroll to it).
+
+/** True while a `scrollToUniverse` scroll runs. */
+let programmaticScroll = false;
+let programmaticScrollTimer: ReturnType<typeof setTimeout> | undefined;
+/** A smooth scroll that produced no scroll event for this long has ended (or never started: target already in view). */
+const PROGRAMMATIC_SCROLL_IDLE_MS = 200;
+
+function armProgrammaticScrollEnd() {
+  clearTimeout(programmaticScrollTimer);
+  programmaticScrollTimer = setTimeout(endProgrammaticScroll, PROGRAMMATIC_SCROLL_IDLE_MS);
+}
+
+function beginProgrammaticScroll() {
+  programmaticScroll = true;
+  armProgrammaticScrollEnd();
+}
+
+/** The scroll arrived, or the user took over (wheel / touch / pointer / key): reports flow again. */
+function endProgrammaticScroll() {
+  programmaticScroll = false;
+  clearTimeout(programmaticScrollTimer);
+}
+
+/** Events with which the user takes over a running programmatic scroll. */
+const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 function stripRef(universe: number) {
   let fn = stripRefFns.get(universe);
@@ -349,6 +382,8 @@ onMounted(() => {
   const sc = scrollContainerRef.value;
   if (sc) {
     sc.addEventListener('scroll', onScroll, { passive: true });
+    for (const type of USER_SCROLL_EVENTS) sc.addEventListener(type, endProgrammaticScroll, { passive: true });
+    if ('onscrollend' in sc) sc.addEventListener('scrollend', endProgrammaticScroll, { passive: true });
     viewportObserver?.observe(sc);
   }
   measureViewport();
@@ -357,7 +392,11 @@ onMounted(() => {
 onUnmounted(() => {
   modelChanges.close();
   cancelSettle();
-  scrollContainerRef.value?.removeEventListener('scroll', onScroll);
+  const sc = scrollContainerRef.value;
+  sc?.removeEventListener('scroll', onScroll);
+  for (const type of USER_SCROLL_EVENTS) sc?.removeEventListener(type, endProgrammaticScroll);
+  sc?.removeEventListener('scrollend', endProgrammaticScroll);
+  endProgrammaticScroll();
   stripObserver?.disconnect();
   rowObserver?.disconnect();
   viewportObserver?.disconnect();
@@ -568,7 +607,8 @@ function setupVisibilityTracking() {
         if (universeRowRefs.get(u) !== entry.target) continue;
         if (entry.isIntersecting) {
           visibleUniverses.value.add(u);
-          emit('update:visibleUniverse', u);
+          // Rows passed by a programmatic scroll are not reported (see above).
+          if (!programmaticScroll) emit('update:visibleUniverse', u);
         } else {
           visibleUniverses.value.delete(u);
         }
@@ -580,9 +620,10 @@ function setupVisibilityTracking() {
   for (const el of universeRowRefs.values()) visibilityObserver.observe(el);
 }
 
-/** Scrolls a universe's row into view ('nearest', smooth) — also when it is outside the window. */
+/** Scrolls a universe's row into view ('nearest', smooth) — also when it is outside the window. Rows passed on the way are not reported as visible. */
 function scrollToUniverse(universe: number) {
   const el = universeRowRefs.get(universe);
+  beginProgrammaticScroll();
   if (el) {
     el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;

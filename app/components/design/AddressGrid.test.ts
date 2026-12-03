@@ -157,4 +157,47 @@ describe('AddressGrid', () => {
     expect(executed).toHaveLength(0);
     wrapper.unmount();
   });
+  it('holds visible-universe reports back while a programmatic scroll runs', async () => {
+    vi.useFakeTimers();
+    // Observer stub that lets the test report rows as visible.
+    let report: (entries: unknown[]) => void = () => {};
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(cb: (entries: unknown[]) => void) { report = cb; }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    Element.prototype.scrollIntoView = () => {};
+    flat.value = scene(8, 4);
+    const wrapper = mount(AddressGrid, { props: { active: true } });
+    await flushPromises();
+    await nextTick();
+    const row = (u: number) => ({ target: wrapper.find(`[data-universe="${u}"]`).element, isIntersecting: true });
+    const reported = () => (wrapper.emitted('update:visibleUniverse') ?? []).map(e => e[0]);
+    const sc = wrapper.find('.overflow-y-auto').element;
+
+    report([row(2)]);
+    expect(reported()).toEqual([2]);
+
+    // The dropdown chose universe 7: rows passed on the way are not reported.
+    (wrapper.vm as unknown as { scrollToUniverse(u: number): void }).scrollToUniverse(7);
+    report([row(3)]);
+    vi.advanceTimersByTime(150);
+    sc.dispatchEvent(new Event('scroll'));
+    vi.advanceTimersByTime(150);
+    report([row(5), row(7)]);
+    expect(reported()).toEqual([2]);
+
+    // No scroll event for a while: the scroll arrived, reports flow again.
+    vi.advanceTimersByTime(250);
+    report([row(6)]);
+    expect(reported()).toEqual([2, 6]);
+
+    // The user takes over a running programmatic scroll.
+    (wrapper.vm as unknown as { scrollToUniverse(u: number): void }).scrollToUniverse(1);
+    report([row(4)]);
+    sc.dispatchEvent(new Event('wheel'));
+    report([row(3)]);
+    expect(reported()).toEqual([2, 6, 3]);
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
 });

@@ -106,16 +106,24 @@ watch(totalUniverses, (total) => {
   }
 });
 
+/** Universe the grid reported last (the dropdown follows it without scrolling the grid back). */
+let reportedByGrid: number | null = null;
+
 // When grid scrolls to a different universe, update dropdown
 function onVisibleUniverseChange(universe: number) {
   if (universe !== selectedUniverse.value && universe >= 1 && universe <= totalUniverses.value) {
+    reportedByGrid = universe;
     selectedUniverse.value = universe;
   }
 }
 
-// When dropdown changes, scroll grid to that universe
+// When the dropdown or the selection changes the universe, scroll the grid to
+// it. A universe the grid itself reported is already on screen: scrolling to
+// it would pull a running (user) scroll back to that row.
 watch(selectedUniverse, (u) => {
-  addressGridRef.value?.scrollToUniverse(u);
+  const fromGrid = u === reportedByGrid;
+  reportedByGrid = null;
+  if (!fromGrid) addressGridRef.value?.scrollToUniverse(u);
 });
 
 // When selection changes, switch to the selected fixture's universe and scroll faders
