@@ -400,9 +400,11 @@ mod tests {
 
     #[test]
     fn thin_ring_gets_alpha_squared() {
-        // Squashed to a quarter: average scale (1 + 0.25)/2 → width 1.25 px (no change);
-        // squashed to 0.1 both ways: width 0.2 px → alpha 0.04.
-        assert_eq!(ring_alpha_factor(&[1.0, 0.0, 0.0, 0.25]), 1.0);
-        assert!((ring_alpha_factor(&[0.1, 0.0, 0.0, 0.1]) - 0.04).abs() < 1e-6);
+        // 1 px ring: at full scale 1 px (no change); squashed to a quarter:
+        // average scale (1 + 0.25)/2 → width 0.625 px → alpha 0.390625;
+        // squashed to 0.2 both ways: width 0.2 px → alpha 0.04.
+        assert_eq!(ring_alpha_factor(&[1.0, 0.0, 0.0, 1.0]), 1.0);
+        assert!((ring_alpha_factor(&[1.0, 0.0, 0.0, 0.25]) - 0.390625).abs() < 1e-6);
+        assert!((ring_alpha_factor(&[0.2, 0.0, 0.0, 0.2]) - 0.04).abs() < 1e-6);
     }
 }

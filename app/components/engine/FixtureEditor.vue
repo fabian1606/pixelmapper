@@ -27,6 +27,8 @@ import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import { useEffectMembership } from '~/composables/effects/use-effect-membership';
 import EffectCanvasOverlay from './canvas-tools/EffectCanvasOverlay.vue';
+import SelectionFrameOverlay from './selection-frame/SelectionFrameOverlay.vue';
+import { handleCursor, type FrameHandle } from './selection-frame/selection-frame-geometry';
 import { overlayCapturesPointer } from './canvas-tools/canvas-gating';
 import { overlayClickSelection } from './canvas-tools/fixture-click';
 import { resolveCanvasFeatures, selectionGestures, type CanvasFeatures } from './canvas-features';
@@ -198,7 +200,7 @@ watch([() => effectMembership.outlines.value, fixtureCanvas], ([outlines, canvas
   if (features.value.effectOverlay) canvas?.syncEffectFocus(outlines);
 }, { immediate: true });
 
-const { selectedIds, editingId, focusedHandle, interaction, alignmentGuides, onViewportMouseDown, onMouseMove, onMouseUp, tryDeleteHandleAt, deleteFocusedHandle } =
+const { selectedIds, editingId, focusedHandle, interaction, alignmentGuides, selectionFrame, onFrameHandleStart, onViewportMouseDown, onMouseMove, onMouseUp, tryDeleteHandleAt, deleteFocusedHandle } =
   useSelection(
     () => props.fixtures,
     () => WORLD_WIDTH,
@@ -379,6 +381,17 @@ function rect(): DOMRect {
   return viewportEl.value!.getBoundingClientRect();
 }
 
+// ─── Selection frame (Figma-style box with handles; a handle drag spreads / squeezes positions) ───
+/** Handles are offered when the canvas may move fixtures and nothing else owns the pointer. */
+const frameInteractive = computed(() =>
+  features.value.move && features.value.selection === 'multi' && !effectOwnsPointer.value && !swapDrag.value);
+
+/** A frame handle was pressed: the selection composable runs the drag from here. */
+function onFrameHandleDown(handle: FrameHandle) {
+  onFrameHandleStart(handle);
+  cursor.value = handleCursor(handle);
+}
+
 // ─── Cursor ───────────────────────────────────────────────────────────────────
 const cursor = ref('default');
 
@@ -403,6 +416,7 @@ function updateCursor(e: MouseEvent) {
   const t = interaction.value.type;
   if (swapDrag.value) { cursor.value = 'grabbing'; return; }
   if (t === 'drag') { cursor.value = 'grabbing'; return; }
+  if (t === 'scale') { const iv = interaction.value; if (iv.type === 'scale') cursor.value = handleCursor(iv.handle); return; }
   if (t === 'kind-handle') { cursor.value = 'grabbing'; return; }
   if (t === 'line') { cursor.value = 'crosshair'; return; }
   // Shift held (before/without a drag) previews the line-select tool.
@@ -557,9 +571,9 @@ function handleMouseMove(e: MouseEvent) {
     updateHoveredFixture(e);
     const changed = onMouseMove(e, rect());
     const t = interaction.value.type;
-    if (t === 'drag') dragged = changed;
+    if (t === 'drag' || t === 'scale') dragged = changed;
     // Only the fixtures this move changed are re-encoded.
-    if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync(changed);
+    if (t === 'drag' || t === 'scale' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync(changed);
     updateCursor(e);
   }
 
@@ -571,7 +585,7 @@ function handleMouseMove(e: MouseEvent) {
 
   // Broadcast live drag positions if dragging: the fixtures this move
   // changed are the dragged ones in list order (a scan of every fixture found the same).
-  if (interaction.value.type === 'drag' && dragged) {
+  if ((interaction.value.type === 'drag' || interaction.value.type === 'scale') && dragged) {
     const fixtures: Array<{ id: string | number; x: number; y: number }> = [];
     for (const f of dragged) fixtures.push({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
     if (fixtures.length > 0) liveBus.dispatch('fixture.drag', { fixtures });
@@ -588,7 +602,7 @@ function handleMouseUp(e?: MouseEvent) {
     return;
   }
   const t = interaction.value.type;
-  const wasInteracting = t === 'drag' || t === 'rotate';
+  const wasInteracting = t === 'drag' || t === 'scale' || t === 'rotate';
   onMouseUp();
   if (wasInteracting) fixtureCanvas.value?.sync();
   if (e) updateCursor(e); else cursor.value = 'default';
@@ -695,6 +709,15 @@ function handleMouseUp(e?: MouseEvent) {
         >{{ gap.label }}</text>
       </g>
     </svg>
+
+    <!-- Selection frame: box around the selected fixtures; its handles spread / squeeze their positions -->
+    <SelectionFrameOverlay
+      v-if="features.selection === 'multi'"
+      :frame="effectOwnsPointer ? null : selectionFrame"
+      :world-to-viewport="worldToViewport"
+      :interactive="frameInteractive"
+      @handle-down="onFrameHandleDown"
+    />
 
     <!-- Swap handles: a center dot per selected fixture (multi-selection only).
          While dragging one over a partner, ghost outlines show where both would land. -->

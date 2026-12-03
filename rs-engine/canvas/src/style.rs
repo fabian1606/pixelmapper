@@ -12,8 +12,14 @@ pub const OCCLUDED_ALPHA: f32 = 0.4;
 /// Alpha of a muted (greyed out) fixture, light and label included.
 pub const MUTED_ALPHA: f32 = 0.22;
 
-/// Width of a classic fixture's border ring in screen px (2 / scale world px).
-pub const RING_WIDTH_PX: f32 = 2.0;
+/// Width of a classic fixture's border ring in screen px (1 / scale world px;
+/// was 2: on dense rigs the rings covered the head colours). Must match the
+/// ring width in the instanced vertex shader (`shaders.rs`).
+pub const RING_WIDTH_PX: f32 = 1.0;
+
+/// Alpha of the local selection yellow on outlines: present, but the head
+/// colours under and between the outlines stay readable.
+pub const SELECTION_ALPHA: u8 = 200;
 
 /// Screen-px margin around a fixture's world bounds that covers everything
 /// drawn in screen units: rings, pick marks and badges, handles and their
@@ -34,11 +40,11 @@ pub fn dim_if(c: Color, occluded: bool) -> Color {
 /// selection yellow, selected non-members almost black with a hint of yellow.
 pub fn border_color(selected: bool, remote_color: Option<[u8; 3]>, role: EffectRole) -> Color {
     if role == EffectRole::Member {
-        Color::rgba(251, 191, 36, 255) // --primary yellow (like the local selection)
+        Color::rgba(251, 191, 36, SELECTION_ALPHA) // --primary yellow (like the local selection)
     } else if role == EffectRole::Dimmed {
         Color::rgba(64, 52, 20, 255) // dimmed selection: nearly black, a touch of yellow
     } else if selected {
-        Color::rgba(251, 191, 36, 255) // --primary yellow (local selection)
+        Color::rgba(251, 191, 36, SELECTION_ALPHA) // --primary yellow (local selection)
     } else if let Some([r, g, b]) = remote_color {
         Color::rgba(r, g, b, 200) // remote collaborator color
     } else {

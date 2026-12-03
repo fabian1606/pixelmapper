@@ -347,6 +347,12 @@ Claude Code / Desktop ──stdio MCP──► pixelmapper-mcp (packages/mcp-bri
 - **Acceptance:** [evals/effects/](evals/effects/README.md) holds one scenario per target effect (prompt, expected controls, `observe` expectations), run manually from Claude Code / Claude Desktop (the automated eval runner, plan A6, is deferred). `app/utils/agents/effects-acceptance.test.ts` runs the tool loop headlessly in Vitest; `app/utils/agents/mcp-e2e.test.ts` drives a real MCP client over stdio against the CLI and the app host.
 - **Generated catalog:** `bun run docs:ai` writes the operation catalog (id, kind, namespace, one-line summary) into `docs/ai/index.json`.
 
+## Selection frame (2D editor)
+
+From two selected fixtures the editor draws a thin yellow box around their footprints (`selection-frame/SelectionFrameOverlay.vue`, geometry in `selection-frame/selection-frame-geometry.ts`) with eight handles, Figma-style. A handle drag spreads or squeezes the fixtures' *positions* towards the opposite edge or corner; sizes and rotations stay (interaction `scale` in `useSelection`, one `MoveFixtureCommand` on release like a move). Alt scales around the centre, Shift on a corner keeps the proportions; the centres never mirror (dragging past the opposite side stacks them on its line). Works in every view face (the canvas delta per fixture goes through `dragWorldDelta` / `applyDragDelta`, heights stay above the floor). The frame is rebuilt from the covered fixtures when the selection, face or layout changes; during a move or handle drag it follows the gesture without rescanning the selection. Hidden while the effect overlay owns the pointer.
+
+Fixture outlines are 1 px (`RING_WIDTH_PX`, mirrored in the instanced shader) and the selection yellow is drawn at alpha 200 (`SELECTION_ALPHA`), so dense rigs keep their head colours readable.
+
 ## Direct DMX Control (Universe Inspector)
 
 The Universe Panel (`UniversePanel.vue`) provides direct, low-level access to the DMX buffer.

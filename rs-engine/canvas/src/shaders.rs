@@ -182,7 +182,8 @@ void main() {
                 ext = lim - 1.0;
             }
         } else {
-            float w = 2.0 * avgScale(mat2(a_axes.xy, a_axes.zw));
+            // Ring width in screen px = style::RING_WIDTH_PX (1.0).
+            float w = 1.0 * avgScale(mat2(a_axes.xy, a_axes.zw));
             v_hw = max(w, 1.0) * 0.5;
             if (kind == 1) {
                 M *= a_shape.y + 2.0 / s;

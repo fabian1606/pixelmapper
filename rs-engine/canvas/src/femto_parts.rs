@@ -109,7 +109,7 @@ pub fn draw_svg_part(
     }
     // Selection ring on top
     if f.selected {
-        let lw = 2.0 / scale;
+        let lw = crate::style::RING_WIDTH_PX / scale;
         let mut ring_path = Path::new();
         if f.beams.len() > 1 {
             ring_path.rounded_rect(-half_w, -half_h, half_w * 2.0, half_h * 2.0, 4.0 / scale);
@@ -235,7 +235,7 @@ pub fn draw_kind_overlay(canvas: &mut Canvas<OpenGl>, fixture: &FixtureCanvasDat
     canvas.set_global_alpha(base_alpha(fixture));
     if outline && (fixture.selected || fixture.remote_selection_color.is_some() || fixture.effect_role != EffectRole::None) {
         let mut stroke = Paint::color(border_color(fixture.selected, fixture.remote_selection_color, fixture.effect_role));
-        stroke.set_line_width((2.0 / scale).max(0.5));
+        stroke.set_line_width((crate::style::RING_WIDTH_PX / scale).max(0.5));
         stroke.set_line_cap(femtovg::LineCap::Round);
         stroke.set_line_join(femtovg::LineJoin::Round);
         if fixture.body.is_empty() {

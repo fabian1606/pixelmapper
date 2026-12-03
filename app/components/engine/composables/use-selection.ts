@@ -1,4 +1,4 @@
-import { ref, toRaw } from 'vue';
+import { computed, ref, toRaw } from 'vue';
 import type { SelectionGestures } from '../canvas-features';
 import type { Json } from '@pixelmapper/extension-api';
 import type { Fixture } from '~/utils/engine/core/fixture';
@@ -20,6 +20,20 @@ import {
   type FaceRotationTarget,
 } from './view-face-edit';
 import { createStackClickCycler } from '../canvas-tools/fixture-click';
+import {
+  emptyBox,
+  frameScale,
+  growBox,
+  isBoxValid,
+  rotatedHalfExtents,
+  scaledFrame,
+  scalePoint,
+  translatedFrame,
+  type FrameHandle,
+  type FrameScale,
+  type SelectionFrame,
+} from '../selection-frame/selection-frame-geometry';
+import { fixtureFootprint } from '~/utils/engine/swap-positions';
 import { cloneJson, getKind, kindContext, rebuildKindFixture, worldToKind } from '~/utils/kinds/kind-host';
 import { hasEditHandles } from '~/utils/kinds/kind-canvas';
 import { resolveSnapSpacing, type ZoomTier } from '~/utils/engine/snap-policy';
@@ -71,6 +85,20 @@ export type Interaction =
       face: ViewFace;
     }
   | { type: 'rotate'; startWorld: Point; targets: FaceRotationTarget[]; centerWorld: Point; face: ViewFace }
+  | {
+      /** Drag a handle of the selection frame: spreads / squeezes the positions (sizes stay). */
+      type: 'scale';
+      handle: FrameHandle;
+      /** Frame at drag start. */
+      frame: SelectionFrame;
+      /** Current scale of the centres (identity until the first move). */
+      scale: FrameScale;
+      /** Pre-drag canvas position (projected, world-pixels) of every selected fixture. */
+      startPositions: Map<string | number, Point>;
+      /** Pre-drag 3D origin (normalized) of every selected fixture. */
+      startOrigins: Map<string | number, Vec3>;
+      face: ViewFace;
+    }
   | {
       /** Drag a fixture-kind handle; the kind's `onHandleMove` maps it to a config. */
       type: 'kind-handle';
@@ -378,12 +406,32 @@ export function useSelection(
     // Canvas positions are projections of the current face; side faces also
     // record the height so undo restores it.
     const face = currentFace();
+    const { startPositions, startOrigins, minStartZ } = beginPositionGesture(effectiveSelectedIds, face);
+    // Built on the first pointer move of the drag (a click alone never needs it).
+    alignSession = null;
+    pendingAlign = { selectedIds: effectiveSelectedIds, startPositions };
+    // The frame follows the drag by the translation of one moved fixture.
+    dragStartFrame = idleFrame.value;
+    const probe = startPositions.entries().next().value;
+    dragProbe = probe ? { id: probe[0], start: { ...probe[1] } } : null;
+    interaction.value = {
+      type: 'drag', startWorld: world, startPositions, startOrigins,
+      minStartZ: Number.isFinite(minStartZ) ? minStartZ : 0, face,
+    };
+  }
+
+  /**
+   * Start state of a gesture that moves the positions of the fixtures covered
+   * by `ids` (move drag, frame scale): canvas points, 3D origins and the undo
+   * snapshot (`beforeSnapshot`; height only in side faces).
+   */
+  function beginPositionGesture(ids: Set<string | number>, face: ViewFace) {
     const withZ = faceMovesHeight(face);
     const startPositions = new Map<string | number, Point>();
     const startOrigins = new Map<string | number, Vec3>();
     let minStartZ = Infinity;
     beforeSnapshot = [];
-    for (const f of coveredFixtures(effectiveSelectedIds)) {
+    for (const f of coveredFixtures(ids)) {
       const z = Number.isFinite(f.positionZ) ? f.positionZ : 0;
       startPositions.set(f.id, canvasPoint(f));
       startOrigins.set(f.id, { x: f.fixturePosition.x, y: f.fixturePosition.y, z });
@@ -392,12 +440,69 @@ export function useSelection(
         ? { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z }
         : { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
     }
-    // Built on the first pointer move of the drag (a click alone never needs it).
-    alignSession = null;
-    pendingAlign = { selectedIds: effectiveSelectedIds, startPositions };
+    return { startPositions, startOrigins, minStartZ };
+  }
+
+  // ── Selection frame ───────────────────────────────────────────────────────
+
+  /**
+   * Frame of the covered fixtures in the current face, from their canvas
+   * points and footprints (null below two fixtures: a single fixture has no
+   * positions to spread). Rebuilt when the selection, the face or the layout
+   * changes; during a move or frame drag it follows the gesture
+   * (`selectionFrame`) instead of rescanning the selection per pointer move.
+   */
+  const idleFrame = computed<SelectionFrame | null>(() => {
+    const ids = selectedIds.value;
+    void engineStore.layoutRevision;
+    if (ids.size === 0) return null;
+    const face = currentFace();
+    const fixtures = coveredFixtures(ids);
+    if (fixtures.length < 2) return null;
+    const outer = emptyBox();
+    const centres = emptyBox();
+    for (const f of fixtures) {
+      const p = canvasPoint(f);
+      const fp = fixtureFootprint(f, face);
+      const { hw, hh } = rotatedHalfExtents(fp.halfW, fp.halfH, fp.rotation);
+      growBox(outer, p.x, p.y, hw, hh);
+      growBox(centres, p.x, p.y);
+    }
+    return isBoxValid(outer) ? { outer, centres } : null;
+  });
+
+  /** Bumped per move-drag pointer move (positions are not reactive). */
+  const dragTick = ref(0);
+  /** Frame at the start of the running move drag (it is only translated while the drag runs). */
+  let dragStartFrame: SelectionFrame | null = null;
+  /** One fixture of the running move drag and its start point (the drag's translation). */
+  let dragProbe: { id: string | number; start: Point } | null = null;
+
+  /** The selection frame as drawn: follows a running move or frame drag. */
+  const selectionFrame = computed<SelectionFrame | null>(() => {
+    const iv = interaction.value;
+    if (iv.type === 'scale') return scaledFrame(iv.frame, iv.scale);
+    if (iv.type === 'drag' && dragStartFrame && dragProbe) {
+      void engineStore.layoutRevision;
+      void dragTick.value;
+      const f = fixtureLookup.byId(dragProbe.id);
+      if (!f) return dragStartFrame;
+      const p = canvasPoint(f);
+      return translatedFrame(dragStartFrame, p.x - dragProbe.start.x, p.y - dragProbe.start.y);
+    }
+    if (iv.type !== 'idle') return null;
+    return idleFrame.value;
+  });
+
+  /** Starts dragging a frame handle (positions spread from / squeeze to the opposite side). */
+  function onFrameHandleStart(handle: FrameHandle) {
+    const frame = idleFrame.value;
+    if (!frame || !gestures().move) return;
+    const face = currentFace();
+    const { startPositions, startOrigins } = beginPositionGesture(selectedIds.value, face);
     interaction.value = {
-      type: 'drag', startWorld: world, startPositions, startOrigins,
-      minStartZ: Number.isFinite(minStartZ) ? minStartZ : 0, face,
+      type: 'scale', handle, frame, face, startPositions, startOrigins,
+      scale: { anchor: { x: 0, y: 0 }, sx: 1, sy: 1 },
     };
   }
 
@@ -565,6 +670,24 @@ export function useSelection(
       // like the 3D gizmo's handleDragMove does via the same call. Positions
       // only: the sync compares no values of the moved fixtures.
       engineStore.triggerCanvasSync(moved, true);
+      dragTick.value++;
+      return moved;
+    } else if (iv.type === 'scale') {
+      // Frame handle: every centre maps through one scale; each fixture moves
+      // by its own canvas delta (its own height keeps it above the floor).
+      const scale = frameScale(iv.frame, iv.handle, world, { fromCentre: event.altKey, uniform: event.shiftKey });
+      const w = getWidth(); const h = getHeight();
+      const moved: Fixture[] = [];
+      for (const f of dragMembers(iv.startOrigins)) {
+        const start = iv.startPositions.get(f.id)!;
+        const origin = iv.startOrigins.get(f.id)!;
+        const to = scalePoint(start, scale);
+        const d = dragWorldDelta(iv.face, to.x - start.x, to.y - start.y, w, h, origin.z);
+        applyDragDelta(f, iv.face, origin, d);
+        moved.push(f);
+      }
+      interaction.value = { ...iv, scale };
+      engineStore.triggerCanvasSync(moved, true);
       return moved;
     } else if (iv.type === 'rotate') {
       const startAngle = Math.atan2(iv.startWorld.y - iv.centerWorld.y, iv.startWorld.x - iv.centerWorld.x);
@@ -664,8 +787,8 @@ export function useSelection(
         selectedIds.value = hit;
       }
       shiftDownFixtureId = null;
-    } else if (iv.type === 'drag') {
-      // Moves → MoveFixtureCommand.
+    } else if (iv.type === 'drag' || iv.type === 'scale') {
+      // Moves and frame drags → MoveFixtureCommand.
       if (beforeSnapshot.length > 0 && onDragComplete) {
         // Height is part of the snapshot only for side-face drags.
         // One id index per gesture end (was a fixture scan per snapshot).
@@ -716,6 +839,8 @@ export function useSelection(
     alignmentGuides.value = null;
     // The gesture's member caches end with it.
     dragMemberCache = null;
+    dragStartFrame = null;
+    dragProbe = null;
     rotateMemberCache = null;
   }
 
@@ -766,6 +891,8 @@ export function useSelection(
     focusedHandle,
     interaction,
     alignmentGuides,
+    selectionFrame,
+    onFrameHandleStart,
     onViewportMouseDown,
     onDragStart,
     onRotateStart,
