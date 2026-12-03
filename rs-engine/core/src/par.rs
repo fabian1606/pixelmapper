@@ -22,10 +22,18 @@ pub const fn available() -> bool {
     cfg!(not(target_arch = "wasm32"))
 }
 
-/// Number of worker threads chunks are spread over (1 on wasm32).
+/// Number of worker threads chunks are spread over (1 on wasm32): the
+/// size of the pool the calling thread belongs to, or of the pool a frame
+/// started on this thread would use (`render`: the real-time pool while it
+/// is active, else the global one).
 pub fn threads() -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if rayon::current_thread_index().is_none() {
+            if let Some(pool) = active_realtime_pool() {
+                return pool.current_num_threads().max(1);
+            }
+        }
         rayon::current_num_threads().max(1)
     }
     #[cfg(target_arch = "wasm32")]
@@ -113,6 +121,9 @@ pub enum PoolRole {
     Render,
     /// One-off builds off the frame path (`background`).
     Background,
+    /// Frames rendered while the real-time pool is active
+    /// (`configure_realtime`, `render`).
+    RealTime,
 }
 
 /// Thread setup hook: runs on every pool thread when it starts.
@@ -155,6 +166,80 @@ pub fn configure(config: PoolConfig) -> Result<(), String> {
         let _ = config;
         Ok(())
     }
+}
+
+// ── Real-time render pool ────────────────────────
+//
+// A host may add a second, smaller render pool whose threads it schedules
+// with a real-time policy (`configure_realtime`). Frames go through
+// `render`: while that pool is active (`set_realtime`) the whole frame runs
+// on it (`install`: its serial parts on one of its workers, its chunked
+// loops on its threads), otherwise on the calling thread with the global
+// pool. The host switches per show (a show that does not fit the tick runs
+// on the larger global pool at normal scheduling). Output is identical
+// either way (see *Determinism* above).
+
+#[cfg(not(target_arch = "wasm32"))]
+static REALTIME: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
+static REALTIME_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The real-time pool while it is active.
+#[cfg(not(target_arch = "wasm32"))]
+fn active_realtime_pool() -> Option<&'static rayon::ThreadPool> {
+    REALTIME.get().filter(|_| REALTIME_ACTIVE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Builds the real-time render pool (`threads` workers, `setup` on each
+/// with `PoolRole::RealTime`), active from now on. `Err` when it exists or
+/// cannot be built. No-op on wasm32.
+pub fn configure_realtime(threads: usize, setup: Option<ThreadSetup>) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut builder = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).thread_name(|i| format!("pm-render-rt-{i}"));
+        if let Some(setup) = setup {
+            builder = builder.start_handler(move |_| setup(PoolRole::RealTime));
+        }
+        let pool = builder.build().map_err(|e| e.to_string())?;
+        REALTIME.set(pool).map_err(|_| "real-time pool already built".to_string())?;
+        set_realtime(true);
+        Ok(())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (threads, setup);
+        Ok(())
+    }
+}
+
+/// True when a real-time pool exists.
+pub fn has_realtime_pool() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        REALTIME.get().is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+/// Makes `render` use the real-time pool (`true`) or the global pool.
+pub fn set_realtime(active: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    REALTIME_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_arch = "wasm32")]
+    let _ = active;
+}
+
+/// Runs one frame `f`: on the real-time pool while it is active, else
+/// inline (global pool for its loops; always inline on wasm32).
+pub fn render<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pool) = active_realtime_pool() {
+        return pool.install(f);
+    }
+    f()
 }
 
 /// Runs `f` on the background pool (its chunked loops use that pool's

@@ -26,11 +26,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rs_engine_core::engine::par;
 use rs_engine_core::runtime_wasmtime::WasmtimeRuntime;
 
 use super::activity::{configure_engine_pools, raise_thread_priority, OutputActivity};
 use super::clock::{SystemClock, WallClock};
-use super::command::EngineCommand;
+use super::command::{EngineCommand, EFFECTS_PACKET_TYPE};
 use super::core::{BackgroundJob, EngineCore, Frame};
 use super::events::{EngineEvent, FailureKind};
 use super::pool_governor::{PoolChange, PoolGovernor};
@@ -253,7 +254,7 @@ struct EngineThread<R: Renderer> {
     stages: Arc<Mutex<TickStages>>,
     /// Stage times of the tick in progress.
     sample: TickSample,
-    /// Demotes the real-time render pool while frames overrun.
+    /// Picks the real-time or the normal render pool per show.
     governor: PoolGovernor,
     subscribed: bool,
     /// Rendering paused after repeated panics, until the next engine command.
@@ -269,6 +270,32 @@ struct EngineThread<R: Renderer> {
     /// Engine commands that arrived while the job runs, applied in order
     /// after its result (host commands never wait).
     waiting: VecDeque<EngineCommand>,
+}
+
+/// The renderer, lent to a real-time pool worker for one frame.
+///
+/// `EngineCore` is not `Send` only because its engine holds the plugin
+/// runtime as `Box<dyn ModifierRuntime>` (the trait has no `Send` bound);
+/// the runtime behind it is `WasmtimeRuntime` (`Arc<Mutex<…>>`, already
+/// driven from pool workers by the parallel plugin render) and nothing in
+/// the engine is tied to its thread (no `Rc`, no thread-locals).
+struct SendRef<'a, R>(&'a mut R);
+
+// SAFETY: `par::render` runs the closure to completion while the engine
+// thread blocks in `install`, so the renderer is used by exactly one thread
+// at a time and the borrow ends before the engine thread touches it again;
+// the renderer has no thread affinity (see above).
+unsafe impl<R> Send for SendRef<'_, R> {}
+
+/// True for a command that replaces the show (full layout, channels,
+/// effects or modifiers sync; not deltas or faders): the pool governor
+/// evaluates the new show afresh.
+fn is_show_change(cmd: &EngineCommand) -> bool {
+    match cmd {
+        EngineCommand::Dispatch { packet_type, .. } => matches!(*packet_type, 0x14 | 0x15) || *packet_type == EFFECTS_PACKET_TYPE,
+        EngineCommand::SyncModifiers { .. } => true,
+        _ => false,
+    }
 }
 
 /// Text of a panic payload.
@@ -294,7 +321,7 @@ impl<R: Renderer> EngineThread<R> {
             timing,
             stages,
             sample: TickSample::default(),
-            governor: PoolGovernor::new(Instant::now()),
+            governor: PoolGovernor::new(),
             subscribed: false,
             halted: false,
             consecutive_panics: 0,
@@ -416,6 +443,9 @@ impl<R: Renderer> EngineThread<R> {
             EngineCommand::SyncModifiers { .. } => CMD_MODIFIERS,
             _ => CMD_OTHER,
         };
+        if is_show_change(&cmd) {
+            self.governor.show_changed();
+        }
         let started = Instant::now();
         let Self { renderer, events, .. } = self;
         let applied = catch_unwind(AssertUnwindSafe(|| match renderer.stage(cmd) {
@@ -483,8 +513,8 @@ impl<R: Renderer> EngineThread<R> {
     fn govern_pool(&mut self) {
         let render = Duration::from_secs_f64(f64::from(self.sample.0[2].max(0.0)) / 1e6);
         match self.governor.tick(render, Instant::now()) {
-            Some(PoolChange::Demoted) => eprintln!("[engine] frames do not fit the tick: render pool back to normal scheduling"),
-            Some(PoolChange::Promoted) => eprintln!("[engine] render pool on real-time scheduling again (retry)"),
+            Some(PoolChange::Demoted) => eprintln!("[engine] frames do not fit the tick: rendering on the normal pool"),
+            Some(PoolChange::Promoted) => eprintln!("[engine] frames fit the tick: rendering on the real-time pool"),
             None => {}
         }
     }
@@ -498,7 +528,12 @@ impl<R: Renderer> EngineThread<R> {
         let Self { renderer, sinks, gate, outbox, subscribed, sample, .. } = self;
         let rendered = catch_unwind(AssertUnwindSafe(|| {
             let t = Instant::now();
-            let frame = renderer.tick(now_ms);
+            // On the real-time pool while the governor chose it (`par::render`).
+            let job = SendRef(renderer);
+            let frame = par::render(move || {
+                let job = job;
+                job.0.tick(now_ms)
+            });
             sample.0[2] = us_since(t);
             // Sinks and the preview read the engine's buffer in place.
             let t = Instant::now();
