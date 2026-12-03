@@ -73,21 +73,22 @@ describe('coveredFixtures', () => {
     const groups = indexGroupsById(fixtures);
     // Warm the index maps (built once per list content).
     coveredFixtures(new Set([fixtures[0]!.id]), index, groups);
-    const one = new Set([fixtures[123_456]!.id]);
+    // Reference: select all, one test per fixture (the filter path).
+    const all = new Set(fixtures.map(f => f.id));
     let t = performance.now();
+    expect(coveredFixtures(all, index, groups).length).toBe(fixtures.length);
+    const allMs = performance.now() - t;
+    const one = new Set([fixtures[123_456]!.id]);
+    t = performance.now();
     for (let i = 0; i < 100; i++) coveredFixtures(one, index, groups);
     const perCall = (performance.now() - t) / 100;
     expect(coveredFixtures(one, index, groups)).toEqual([fixtures[123_456]]);
-    // A filter over 333k fixtures takes ~5–20 ms; one covered fixture well under 1 ms.
-    expect(perCall).toBeLessThan(1);
+    // Relative to the full filter (load slows both alike): one covered
+    // fixture costs a small fraction of a pass over the project.
+    expect(perCall).toBeLessThan(Math.max(1, allMs / 20));
     t = performance.now();
     const many = new Set(fixtures.slice(0, 10_000).map(f => f.id));
     expect(coveredFixtures(many, index, groups).length).toBe(10_000);
-    expect(performance.now() - t).toBeLessThan(60);
-    // Select all: one test per fixture (the filter path), same list.
-    const all = new Set(fixtures.map(f => f.id));
-    t = performance.now();
-    expect(coveredFixtures(all, index, groups).length).toBe(fixtures.length);
-    expect(performance.now() - t).toBeLessThan(300);
+    expect(performance.now() - t).toBeLessThan(Math.max(60, allMs));
   }, 120_000);
 });

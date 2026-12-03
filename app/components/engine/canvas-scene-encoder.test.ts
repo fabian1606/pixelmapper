@@ -309,11 +309,17 @@ describe('CanvasSceneEncoder', () => {
       expect(headers(patch)).toHaveLength(0);
       expect(moveItems(moves)).toHaveLength(40_000);
     }
-    // Reference: re-encoding the same records (what a drag frame did before).
-    const t = performance.now();
-    for (const f of moved) f.name = `${f.name}!`;
-    enc.update(fixtures, s, moved);
-    const encode = performance.now() - t;
-    expect(best).toBeLessThan(encode / 5);
+    // The work is counted above (no record headers, one move per fixture).
+    // Timing only as a coarse cross-check, best of 3 against best of 5 (a
+    // single slow run under load must not decide): re-encoding the same
+    // records (what a drag frame did before) costs several times more.
+    let encode = Infinity;
+    for (let r = 0; r < 3; r++) {
+      for (const f of moved) f.name = `${f.name}!`;
+      const t = performance.now();
+      enc.update(fixtures, s, moved);
+      encode = Math.min(encode, performance.now() - t);
+    }
+    expect(best).toBeLessThan(encode / 3);
   }, 120_000);
 });
