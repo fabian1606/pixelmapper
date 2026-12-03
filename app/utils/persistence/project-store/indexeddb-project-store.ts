@@ -1,4 +1,5 @@
 import { DocChunker, docOfManifest, fragmentsOfChunks, type DocChunk, type DocManifest } from '~/utils/sync/snapshot-doc/doc-chunks';
+import type { FixtureFragment } from '~/utils/sync/snapshot-doc/fixture-fragment';
 import type { LocalProjectMeta, NewOutboxEntry, OutboxEntry, ProjectStore, StoredSnapshot, StoredSyncMeta } from './types';
 import {
   ALL_STORES,
@@ -44,6 +45,24 @@ interface ChunkRecord extends DocChunk {
   projectId: string;
 }
 
+/** A chunk read for a snapshot, with its parsed fragments. */
+interface ReadChunk {
+  chunk: ChunkRecord;
+  fragments: FixtureFragment[];
+}
+
+/**
+ * Chunks being read by the overlapping snapshot reads of one project
+ * (`readLocalProject` reads working and base at once; they usually share
+ * every chunk): each chunk is fetched and parsed once and both docs get the
+ * same fragment objects, so a later write recognises them (`DocChunker`).
+ */
+interface SharedReads {
+  /** Snapshot reads of the project in progress. */
+  active: number;
+  chunks: Map<string, Promise<ReadChunk | null>>;
+}
+
 /** Record shape of the counter object store. */
 interface CounterRecord {
   name: string;
@@ -72,6 +91,8 @@ export class IndexedDbProjectStore implements ProjectStore {
   private readonly opener: ReturnType<typeof createDbOpener>;
   /** Chunk encoders per project (keep the last chunks, so a write rebuilds only changed ones). */
   private readonly chunkers = new Map<string, DocChunker>();
+  /** Chunks of the snapshot reads in progress, per project. */
+  private readonly sharedReads = new Map<string, SharedReads>();
 
   constructor(options: IndexedDbProjectStoreOptions = {}) {
     const factory = options.factory;
@@ -171,7 +192,9 @@ export class IndexedDbProjectStore implements ProjectStore {
     snapshot: StoredSnapshot,
     extra?: (tx: IDBTransaction) => Promise<void>,
   ): Promise<void> {
-    const { manifest, chunks } = this.chunker(id).encode(snapshot.doc);
+    // Sliced: a doc of new chunks (first save after a server open) joins
+    // hundreds of MB of fragment text at 1M channels.
+    const { manifest, chunks } = await this.chunker(id).encodeSliced(snapshot.doc);
     const other = storeName === BASE_STORE ? WORKING_STORE : BASE_STORE;
     const db = await this.opener.open();
     const stores = extra ? [storeName, other, CHUNK_STORE, META_STORE] : [storeName, other, CHUNK_STORE];
@@ -196,28 +219,52 @@ export class IndexedDbProjectStore implements ProjectStore {
     });
   }
 
-  /** Reads one snapshot (manifest + its chunks) from `storeName`. */
+  /**
+   * Reads one snapshot (manifest + its chunks) from `storeName`. Chunks an
+   * overlapping read of the same project already fetches are taken from it
+   * (`SharedReads`: chunk keys are content hashes, so equal keys are equal
+   * content).
+   */
   private async getSnapshot(storeName: string, id: string): Promise<StoredSnapshot | null> {
-    const db = await this.opener.open();
-    const read = await runTransaction(db, [storeName, CHUNK_STORE], 'readonly', async (tx) => {
-      const record = await requestToPromise(tx.objectStore(storeName).get(id) as IDBRequest<SnapshotRecord | undefined>);
-      if (!record?.manifest) return null;
-      const chunkStore = tx.objectStore(CHUNK_STORE);
-      const chunks = await Promise.all(record.manifest.chunks.map(key =>
-        requestToPromise(chunkStore.get([id, key]) as IDBRequest<ChunkRecord | undefined>)));
-      return { record, chunks };
-    });
-    if (!read) return null;
-    const { record, chunks } = read;
-    if (chunks.some(c => !c)) throw new Error(`[project-store] snapshot of ${id} refers to missing chunks`);
-    const list = chunks as ChunkRecord[];
-    const fragments = fragmentsOfChunks(list);
-    // The next write of this project reuses these chunks (same fragment objects).
-    this.chunker(id).remember(fragments, list);
-    return {
-      doc: docOfManifest(record.manifest, fragments),
-      ...(record.pmSync ? { pmSync: record.pmSync } : {}),
-    };
+    let shared = this.sharedReads.get(id);
+    if (!shared) this.sharedReads.set(id, (shared = { active: 0, chunks: new Map() }));
+    shared.active++;
+    try {
+      const db = await this.opener.open();
+      const read = await runTransaction(db, [storeName, CHUNK_STORE], 'readonly', async (tx) => {
+        const record = await requestToPromise(tx.objectStore(storeName).get(id) as IDBRequest<SnapshotRecord | undefined>);
+        if (!record?.manifest) return null;
+        const chunkStore = tx.objectStore(CHUNK_STORE);
+        // Fetches are issued in this transaction; chunks another read is
+        // fetching are awaited after it.
+        const chunks = record.manifest.chunks.map((key) => {
+          let pending = shared.chunks.get(key);
+          if (!pending) {
+            pending = requestToPromise(chunkStore.get([id, key]) as IDBRequest<ChunkRecord | undefined>)
+              .then(chunk => (chunk ? { chunk, fragments: fragmentsOfChunks([chunk]) } : null));
+            shared.chunks.set(key, pending);
+          }
+          return pending;
+        });
+        return { record, chunks };
+      });
+      if (!read) return null;
+      const { record } = read;
+      const chunks = await Promise.all(read.chunks);
+      if (chunks.some(c => !c)) throw new Error(`[project-store] snapshot of ${id} refers to missing chunks`);
+      const list = (chunks as ReadChunk[]).map(c => c.chunk);
+      const fragments = (chunks as ReadChunk[]).flatMap(c => c.fragments);
+      // The next write of this project reuses these chunks (same fragment objects).
+      this.chunker(id).remember(fragments, list);
+      return {
+        doc: docOfManifest(record.manifest, fragments),
+        ...(record.pmSync ? { pmSync: record.pmSync } : {}),
+      };
+    }
+    finally {
+      // The last overlapping read drops the shared chunks (later reads fetch again).
+      if (--shared.active === 0 && this.sharedReads.get(id) === shared) this.sharedReads.delete(id);
+    }
   }
 
   // ── Outbox ─────────────────────────────────────────────────────────────────

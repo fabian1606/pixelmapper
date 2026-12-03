@@ -1,4 +1,5 @@
 import { hash128 } from './fragment-hash';
+import { SLICE_MS, yieldTask } from './yield-task';
 import { makeFragment, type FixtureFragment } from './fixture-fragment';
 import type { DocNode, SnapshotDoc, SnapshotHead } from './snapshot-doc';
 
@@ -80,11 +81,17 @@ export class DocChunker {
   private memo = new Map<FixtureFragment, MemoChunk>();
   /** Scene of the last encode and its tree / chunks (docs are immutable: same nodes = same result). */
   private last: { nodes: readonly DocNode[]; tree: SkeletonNode[]; chunks: DocChunk[] } | null = null;
+  /** Chunks built from fragment texts so far (tests, diagnostics). */
+  readonly stats = { built: 0 };
 
-  /** Remember the chunks of a doc read from storage (their fragments are shared with it). */
+  /**
+   * Remember the chunks of a doc read from storage (their fragments are
+   * shared with it). Adds to what is remembered: the base and the working
+   * snapshot are read at open and either may become the live doc.
+   */
   remember(fragments: readonly FixtureFragment[], chunks: readonly DocChunk[]): void {
     let at = 0;
-    const next = new Map<FixtureFragment, MemoChunk>();
+    const next = this.memo;
     chunks.forEach((chunk, k) => {
       const n = chunk.ids.length;
       const list = fragments.slice(at, at + n);
@@ -92,12 +99,44 @@ export class DocChunker {
       // Every chunk but the last one ended at a boundary of its own.
       if (list.length > 0) next.set(list[0]!, { fragments: list, chunk: lazyChunk(chunk, list), natural: k < chunks.length - 1 });
     });
-    this.memo = next;
     this.last = null;
   }
 
   /** Manifest and chunks of `doc` (chunks in order; reused ones are the same objects). */
   encode(doc: SnapshotDoc): { manifest: DocManifest; chunks: DocChunk[] } {
+    const steps = this.encodeSteps(doc);
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+    }
+  }
+
+  /**
+   * `encode` in slices: yields to the event loop whenever building new
+   * chunks (joining fragment texts) took longer than `sliceMs`. A doc whose
+   * chunks are all new (the first save of a project opened from the server:
+   * 1M channels = hundreds of MB of text) never blocks in one piece.
+   */
+  async encodeSliced(doc: SnapshotDoc, sliceMs = SLICE_MS): Promise<{ manifest: DocManifest; chunks: DocChunk[] }> {
+    const steps = this.encodeSteps(doc);
+    let start = performance.now();
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+      if (performance.now() - start > sliceMs) {
+        await yieldTask();
+        start = performance.now();
+      }
+    }
+  }
+
+  /**
+   * The encode, as steps: yields after every chunk it had to build. Runs
+   * against the memo as it is when each step resumes; overlapping runs stay
+   * correct (the memo only decides what is reused), the last one to finish
+   * leaves its memo.
+   */
+  private *encodeSteps(doc: SnapshotDoc): Generator<void, { manifest: DocManifest; chunks: DocChunk[] }> {
     const last = this.last;
     if (last && last.nodes === doc.nodes) {
       return { manifest: { head: doc.head, tree: last.tree, chunks: last.chunks.map(c => c.key) }, chunks: last.chunks };
@@ -133,6 +172,7 @@ export class DocChunker {
       if (!natural && i !== fragments.length - 1) continue;
       const list = fragments.slice(start, i + 1);
       const reused = this.reuse(list);
+      if (!reused) this.stats.built++;
       const chunk = reused ?? buildChunk(list);
       const memo = reused ?? lazyChunk(chunk, list);
       chunks.push(chunk);
@@ -140,6 +180,7 @@ export class DocChunker {
       next.set(list[0]!, { fragments: list, chunk: memo, natural });
       start = i + 1;
       chars = 0;
+      if (!reused) yield;
     }
     this.memo = next;
     // Remembered chunks never hold their text (see `lazyChunk`).
