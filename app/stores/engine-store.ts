@@ -9,7 +9,7 @@ import { useHistory, setPersistenceHooks, lastSeenSequenceNumber, clearHistory, 
 import { useConnectionsStore } from '~/stores/connections-store';
 import {
   TYPE_INTENSITY_BIN, TYPE_INTENSITY_FACTORS, TYPE_OVERRIDES_BIN, TYPE_HIGHLIGHT_BIN,
-  buildModifiersBin, buildEffectsBin,
+  buildModifiersBin, buildEffectsBin, ModifiersPacketMemo,
 } from '~/utils/connectors/binary-encoder';
 import { EngineSync, touchedFixturesOf } from '~/stores/engine-sync/engine-sync';
 import { FixtureIndex } from '~/stores/engine-sync/fixture-index';
@@ -746,10 +746,19 @@ export const useEngineStore = defineStore('engine', () => {
     return p ? modifiers.value.map(m => (m.id === p.id ? p : m)) : modifiers.value;
   }
 
+  /**
+   * Id maps and resolved distributions of the modifiers packet, reused while
+   * the layout and patch revisions stay (a slider preview re-encodes without
+   * re-ranking every fixture).
+   */
+  const modifiersMemo = new ModifiersPacketMemo();
+  /** `modifiersMemo` for the current fixtures and revisions. */
+  const modifiersMemoNow = () => modifiersMemo.at(flatFixtures.value, `${layoutRevision.value}:${patchRevision.value}`);
+
   /** Rebuilds the modifiers packet (dispatched in a microtask of this task). */
   function rebuildModifiersPacket(): void {
     ({ packet: modifiersPacket, plugins: modifierPlugins } = trace('packet.modifiers', () =>
-      buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest)));
+      buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest, modifiersMemoNow())));
     effectsRevision.value++;
   }
 
@@ -1110,7 +1119,7 @@ export const useEngineStore = defineStore('engine', () => {
     // An empty list's packet does not depend on the fixtures.
     const empty = modifiers.value.length === 0 && !modifierPreview;
     if (!empty || !modifiersBuiltFor || !modifiersBuiltFor.empty) {
-      const built = trace('packet.modifiers', () => buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest));
+      const built = trace('packet.modifiers', () => buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest, modifiersMemoNow()));
       modifiersBuiltFor = { layout: layoutRevision.value, empty };
       if (!sameBytes(built.packet, modifiersPacket) || built.plugins.join() !== modifierPlugins.join()) {
         ({ packet: modifiersPacket, plugins: modifierPlugins } = built);

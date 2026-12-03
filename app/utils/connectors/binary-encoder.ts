@@ -460,19 +460,67 @@ export interface ModifiersPacket {
   plugins: string[];
 }
 
+/** What an instance's distribution contributes to the packet: rank entries and curve ticks. */
+interface DistributionWire {
+  /** (layout index, rank) of the targeted fixtures (empty without ranks). */
+  entries: readonly (readonly [number, number])[];
+  ticks: number;
+}
+
+/**
+ * Memo of `buildModifiersBin` for one fixture list at one layout revision
+ * (the engine store keeps one): the id → layout index maps and each
+ * instance's resolved distribution, keyed by everything it depends on
+ * (distribution, target fixtures, view face). A strength slider or a param
+ * change re-encodes the packet without re-ranking every fixture (1M
+ * channels: ~50 ms per preview before). `at` drops everything when the list
+ * or the revision changed.
+ */
+export class ModifiersPacketMemo {
+  private list: readonly Fixture[] | null = null;
+  private revision: unknown = null;
+  idToIndex = new Map<string | number, number>();
+  /** Layout index by stringified id (rank tables are keyed by string). */
+  indexByKey = new Map<string, number>();
+  readonly distributions = new Map<string, DistributionWire>();
+
+  /** This memo for `fixtures` at `revision` (cleared when either changed). */
+  at(fixtures: readonly Fixture[], revision: unknown): this {
+    if (fixtures !== this.list || revision !== this.revision) {
+      this.list = fixtures;
+      this.revision = revision;
+      this.idToIndex = new Map();
+      fixtures.forEach((f, i) => this.idToIndex.set(f.id, i));
+      this.indexByKey = new Map(fixtures.map((f, i) => [String(f.id), i]));
+      this.distributions.clear();
+    }
+    return this;
+  }
+}
+
+/** Rank entries and ticks of `m`'s distribution over `fixtures`. */
+function distributionWire(m: ModifierInstance, fixtures: readonly Fixture[], indexByKey: ReadonlyMap<string, number>): DistributionWire {
+  const resolved = resolveDistribution(m, fixtures);
+  const entries = (usesRanks(m.distribution) ? Object.entries(resolved.ranks) : [])
+    .map(([id, rank]) => [indexByKey.get(id), rank] as const)
+    .filter((e): e is readonly [number, number] => e[0] !== undefined);
+  return { entries, ticks: resolved.ticks };
+}
+
 /**
  * Encodes modifier instances. Instances whose plugin manifest is unknown are
- * skipped (they are included again once the plugin is known).
+ * skipped (they are included again once the plugin is known). `memo`
+ * (prepared by the caller with `at(fixtures, layoutRevision)`) reuses the
+ * id maps and resolved distributions of earlier builds.
  */
 export function buildModifiersBin(
   modifiers: readonly ModifierInstance[],
   fixtures: readonly Fixture[],
   getManifest: (hash: string) => ContentPluginManifest | undefined,
+  memo?: ModifiersPacketMemo,
 ): ModifiersPacket {
-  const idToIndex = new Map<string | number, number>();
-  fixtures.forEach((f, i) => idToIndex.set(f.id, i));
-  /** Layout index by stringified id (rank tables are keyed by string). */
-  const indexByKey = new Map(fixtures.map((f, i) => [String(f.id), i]));
+  const maps = memo ?? new ModifiersPacketMemo().at(fixtures, null);
+  const { idToIndex, indexByKey } = maps;
   const maskBytes = Math.ceil(fixtures.length / 8);
 
   const plugins: string[] = [];
@@ -498,7 +546,9 @@ export function buildModifiersBin(
 
     // Distribution block; ranks are resolved here (on the instance's face) and sent as a table.
     const d = m.distribution;
-    const resolved = resolveDistribution(m, fixtures);
+    const distKey = JSON.stringify([d, m.targetFixtureIds ?? null, m.view ?? null]);
+    let resolved = maps.distributions.get(distKey);
+    if (!resolved) maps.distributions.set(distKey, (resolved = distributionWire(m, fixtures, indexByKey)));
     w.u8(d.scope === 'within' ? 1 : 0);
     w.u8(DIST_MODE_ID[d.mode] ?? 0);
     w.f32(d.origin.x);
@@ -510,9 +560,7 @@ export function buildModifiersBin(
     w.u8(Math.max(1, Math.min(255, Math.round(d.grouping.n))));
     w.u32(d.grouping.seed >>> 0);
     w.u8(d.withinOffset === 'order' ? 1 : 0);
-    const entries = (usesRanks(d) ? Object.entries(resolved.ranks) : [])
-      .map(([id, rank]) => [indexByKey.get(id), rank] as const)
-      .filter((e): e is readonly [number, number] => e[0] !== undefined);
+    const entries = resolved.entries;
     w.u32(entries.length);
     for (const [index, rank] of entries) {
       w.u32(index);

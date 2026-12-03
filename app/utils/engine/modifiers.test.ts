@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { reactive } from 'vue';
 import { BUILTIN_ALIASES, builtinHash, cloneModifier, createModifier, modifierName } from './modifiers';
-import { buildModifiersBin, TYPE_MODIFIERS_BIN } from '~/utils/connectors/binary-encoder';
+import { buildModifiersBin, ModifiersPacketMemo, TYPE_MODIFIERS_BIN } from '~/utils/connectors/binary-encoder';
 import { getManifest } from '~/utils/plugins/plugin-store';
 import { Fixture } from '~/utils/engine/core/fixture';
 
@@ -101,6 +101,33 @@ describe('buildModifiersBin', () => {
     const { packet, plugins } = buildModifiersBin([m], [], getManifest);
     expect(plugins).toEqual([]);
     expect(packet[6]).toBe(0);
+  });
+});
+
+describe('buildModifiersBin memo', () => {
+  it('re-encodes a strength change without resolving the distribution again; a new revision re-ranks', () => {
+    const fixtures = rowOf(6);
+    const m = createModifier(builtinHash(BUILTIN_ALIASES.waveform), {
+      targetChannels: ['DIMMER'],
+      distribution: { mode: 'order', order: { ranks: {}, line: { a: { x: 0, y: 0.5 }, b: { x: 1, y: 0.5 } }, snap: 0.5 } },
+    });
+    const memo = new ModifiersPacketMemo();
+    const first = buildModifiersBin([m], fixtures, getManifest, memo.at(fixtures, 1));
+    expect([...first.packet]).toEqual([...buildModifiersBin([m], fixtures, getManifest).packet]);
+    const resolved = memo.distributions.get([...memo.distributions.keys()][0]!);
+    // 15 slider previews: same packet as without memo, the resolved distribution is reused.
+    for (let i = 1; i <= 15; i++) {
+      const preview = { ...m, strength: 1 - i / 30 };
+      const built = buildModifiersBin([preview], fixtures, getManifest, memo.at(fixtures, 1));
+      expect([...built.packet]).toEqual([...buildModifiersBin([preview], fixtures, getManifest).packet]);
+    }
+    expect(memo.distributions.size).toBe(1);
+    expect(memo.distributions.get([...memo.distributions.keys()][0]!)).toBe(resolved);
+    // A moved fixture comes with a new layout revision: ranks follow.
+    fixtures[0]!.fixturePosition = { x: 0.99, y: 0.5 };
+    const moved = buildModifiersBin([m], fixtures, getManifest, memo.at(fixtures, 2));
+    expect([...moved.packet]).toEqual([...buildModifiersBin([m], fixtures, getManifest).packet]);
+    expect([...moved.packet]).not.toEqual([...first.packet]);
   });
 });
 
