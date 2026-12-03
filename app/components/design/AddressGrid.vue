@@ -180,7 +180,10 @@ const stripObserver = typeof ResizeObserver !== 'undefined'
 const rowObserver = typeof ResizeObserver !== 'undefined'
   ? new ResizeObserver((entries) => {
     for (const e of entries) {
-      const h = (e.target as HTMLElement).getBoundingClientRect().height;
+      // The observed border box (rows have no transform, so it equals the
+      // bounding rect's height) — reading the rect would force a layout when
+      // an earlier observer callback already changed the DOM.
+      const h = e.borderBoxSize?.[0]?.blockSize ?? (e.target as HTMLElement).getBoundingClientRect().height;
       // Hidden (v-show) → 0: keep the last real measurement.
       if (h > 0 && h !== measuredRowHeight.value) measuredRowHeight.value = h;
     }
@@ -193,8 +196,20 @@ const viewportObserver = typeof ResizeObserver !== 'undefined'
 /** Visible-universe tracking (created on mount; root = scroll container). */
 let visibilityObserver: IntersectionObserver | null = null;
 
+/** A strip width was measured (until then the cell effect measures one strip itself). */
+let stripWidthKnown = false;
+
+/**
+ * Strip width → cells per row. A width of 0 (strip not in the document yet,
+ * or the grid hidden by `v-show`) is no measurement: it would wrap every
+ * strip to one cell per row (512 rows high) and rebuild all mounted cells
+ * twice per newly mounted row, so the last real value is kept.
+ */
 function measureStrip(el: HTMLElement) {
-  const n = Math.max(1, Math.floor(el.offsetWidth / CELL_W));
+  const width = el.offsetWidth;
+  if (width <= 0) return;
+  stripWidthKnown = true;
+  const n = Math.max(1, Math.floor(width / CELL_W));
   if (cellsPerRow.value !== n) cellsPerRow.value = n;
 }
 
@@ -238,8 +253,11 @@ function setStripRef(universe: number, el: HTMLElement | null) {
   // A new strip element gets its own cell renderer (filled by the cell effect).
   strips.set(universe, new AddressGridStrip(el));
   stripsVersion.value++;
+  // The observer reports the initial width once the strip is laid out. A
+  // strip mounted with its row is not in the document yet (no width), and
+  // reading its size would only force a style / layout pass.
   stripObserver?.observe(el);
-  measureStrip(el);
+  if (el.isConnected) measureStrip(el);
 }
 
 function rowRef(universe: number) {
@@ -316,6 +334,8 @@ watchEffect(() => {
 
 /** Cells map of the last cell-effect run (a new map = rows/fixtures/layout changed). */
 let lastRenderedCells: Map<number, CellData[]> | null = null;
+/** `stripsVersion` of the last fallback width measurement (see the cell effect). */
+let fallbackMeasureVersion = -1;
 
 // Cell effect: the one reactive dependency set of all strips. Brings every
 // mounted strip to its cells and the live state (selection, drag); the
@@ -323,7 +343,14 @@ let lastRenderedCells: Map<number, CellData[]> | null = null;
 // moved, rows entering the window) the labels of all rendered rows are
 // re-cached and get the current values at once, as before.
 watchEffect(() => {
-  void stripsVersion.value;
+  const version = stripsVersion.value;
+  // No width measured yet (no observer report, strips mounted outside the
+  // document): measure the first strip once per batch of new strips.
+  if (!stripWidthKnown && version !== fallbackMeasureVersion) {
+    fallbackMeasureVersion = version;
+    const first = strips.values().next().value;
+    if (first) measureStrip(first.el);
+  }
   const cellsByUniverse = renderedCells.value;
   const fixture = dragFixture.value;
   const dragging = didDrag.value;

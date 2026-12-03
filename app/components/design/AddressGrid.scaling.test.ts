@@ -56,6 +56,33 @@ vi.mock('~/components/engine/commands/update-dmx-command', () => ({ UpdateDmxCom
 vi.mock('~/utils/extensions/fixture-change-guard', () => ({ requestFixtureChanges: async () => true }));
 
 const { default: AddressGrid } = await import('./AddressGrid.vue');
+const { AddressGridStrip } = await import('./address-grid-strip');
+
+/**
+ * ResizeObserver that reports like a browser after layout: every observed
+ * element once after `observe` (its initial size), then on `deliver()`.
+ * Rows are 576 px high (30 cells per row × 32 px).
+ */
+class LayoutObserver {
+  static all: LayoutObserver[] = [];
+  private pending = new Set<Element>();
+  constructor(private cb: (entries: unknown[]) => void) { LayoutObserver.all.push(this); }
+  observe(el: Element) { this.pending.add(el); }
+  unobserve(el: Element) { this.pending.delete(el); }
+  disconnect() { this.pending.clear(); }
+  /** Reports the pending (newly observed) elements, as after a frame's layout. */
+  static deliver() {
+    for (const o of LayoutObserver.all) {
+      const entries = [...o.pending].filter(el => el.isConnected).map(target => ({
+        target,
+        contentRect: { width: 960, height: 576 },
+        borderBoxSize: [{ inlineSize: 960, blockSize: 576 }],
+      }));
+      o.pending.clear();
+      if (entries.length) o.cb(entries);
+    }
+  }
+}
 
 /** Observer stubs (happy-dom has no layout). */
 class StubObserver { observe() {} unobserve() {} disconnect() {} }
@@ -125,5 +152,54 @@ describe('AddressGrid scaling', () => {
     // Formerly a full re-render of every cell of every row per change (~3,200 vnodes per row each).
     expect(counter.vnodes).toBe(0);
     wrapper.unmount();
+  }, 60_000);
+
+  it('scrolling mounts the new rows once: no cell rebuilds of mounted rows, no layout reads', async () => {
+    // Browser-like sizes: an element outside the document has no width (a
+    // strip mounted with its row is attached to the row before the row is
+    // inserted), the scroll viewport is 576 px high.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.isConnected ? 960 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(576);
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    LayoutObserver.all = [];
+    vi.stubGlobal('ResizeObserver', LayoutObserver);
+    const rebuilds = vi.spyOn(AddressGridStrip.prototype as unknown as { rebuildStatic: () => void }, 'rebuildStatic');
+    const created = vi.spyOn(AddressGridStrip.prototype as unknown as { createEntry: () => void }, 'createEntry');
+
+    flat.value = scene(500);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const wrapper = mount(AddressGrid, { props: { active: true }, attachTo: host });
+    await flushPromises();
+    LayoutObserver.deliver();
+    await flushPromises();
+    const sc = wrapper.element.querySelector('.overflow-y-auto') as HTMLElement;
+    const startRows = wrapper.findAll('[data-universe]').length;
+    expect(startRows).toBeGreaterThan(0);
+    rebuilds.mockClear();
+    created.mockClear();
+    rects.mockClear();
+
+    // 10 jumps through the list: every jump mounts a fresh window of rows.
+    for (let i = 1; i <= 10; i++) {
+      sc.scrollTop = Math.round(i * 49 * 576);
+      sc.dispatchEvent(new Event('scroll'));
+      await flushPromises();
+      LayoutObserver.deliver();
+      await flushPromises();
+      const first = Number(wrapper.find('[data-universe]').attributes('data-universe'));
+      expect(first).toBeGreaterThan(i * 45);
+    }
+    // Each jump builds the cells of its new rows once (formerly: a strip
+    // mounted outside the document measured width 0 → one cell per row, so
+    // every mounted row was rebuilt for 1 cell per row and back again).
+    expect(rebuilds).not.toHaveBeenCalled();
+    expect(created.mock.calls.length).toBeLessThanOrEqual(10 * (startRows + 1) * 512);
+    // Row heights come from the observer entries, not from forced layout reads.
+    expect(rects).not.toHaveBeenCalled();
+    wrapper.unmount();
+    host.remove();
   }, 60_000);
 });
