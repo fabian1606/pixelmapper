@@ -57,19 +57,52 @@ export interface MotionGesture {
    * its size handle stay on the visible canvas (not under the panel).
    */
   maxRadius?: number;
+  /** World the gesture's points are clamped into (default the 0–1 room, see `worldBoundsAround`). */
+  bounds?: WorldBounds;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+/** Rectangle of the horizontal plane that points may be placed in (normalized world). */
+export interface WorldBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/** The room: 0–1 on both axes. */
+export const UNIT_WORLD: WorldBounds = { minX: 0, maxX: 1, minY: 0, maxY: 1 };
+
+/** Margin around the fixtures (normalized world), so an arrow can start or end a bit beyond the outermost fixture. */
+export const WORLD_FIXTURE_MARGIN = 0.25;
+
 /**
- * Clamps a point into the world of a view face: 0–1 on both axes in top /
- * bottom; in the side faces 0–1 horizontally and from the floor (v = 0)
- * upward without limit (height is unbounded, up = negative v).
+ * The room grown to contain `points` (the effect's fixtures) plus
+ * `WORLD_FIXTURE_MARGIN`: fixtures placed outside the 0–1 room (e.g. added
+ * batches lined up to the right of the existing ones) stay reachable.
  */
-export function clampToWorld(p: Vec2, face: ViewFace = 'top'): Vec2 {
-  const x = Math.min(1, Math.max(0, p.x));
+export function worldBoundsAround(points: readonly Vec2[], margin = WORLD_FIXTURE_MARGIN): WorldBounds {
+  const b = { ...UNIT_WORLD };
+  for (const p of points) {
+    if (p.x - margin < b.minX) b.minX = p.x - margin;
+    if (p.x + margin > b.maxX) b.maxX = p.x + margin;
+    if (p.y - margin < b.minY) b.minY = p.y - margin;
+    if (p.y + margin > b.maxY) b.maxY = p.y + margin;
+  }
+  return b;
+}
+
+/**
+ * Clamps a point into the world of a view face: `bounds` (default the 0–1
+ * room) on both axes in top / bottom; in the side faces `bounds`
+ * horizontally and from the floor (v = 0) upward without limit (height is
+ * unbounded, up = negative v).
+ */
+export function clampToWorld(p: Vec2, face: ViewFace = 'top', bounds: WorldBounds = UNIT_WORLD): Vec2 {
+  const x = Math.min(bounds.maxX, Math.max(bounds.minX, p.x));
   if (!isHorizontalFace(face)) return { x, y: Math.min(0, p.y) };
-  return { x, y: Math.min(1, Math.max(0, p.y)) };
+  return { x, y: Math.min(bounds.maxY, Math.max(bounds.minY, p.y)) };
 }
 
 /**
@@ -119,11 +152,11 @@ export function segmentFromGesture(gesture: MotionGesture, fixturePoints: readon
 
 /** Shape of the gesture's segment (positions in the gesture's face), or null. */
 function segmentShape(gesture: MotionGesture, fixturePoints: readonly Vec2[]): MotionSegment | null {
-  const start = clampToWorld(gesture.start, gesture.face);
+  const start = clampToWorld(gesture.start, gesture.face, gesture.bounds);
   switch (gesture.tool) {
     case 'arrow':
       if (gesture.dragPx < MIN_ARROW_PX) return null;
-      return createMotionSegment('travel', { origin: start, target: clampToWorld(gesture.end, gesture.face) });
+      return createMotionSegment('travel', { origin: start, target: clampToWorld(gesture.end, gesture.face, gesture.bounds) });
     case 'point':
       return createMotionSegment('expand', { origin: start, radius: expandRadiusFor(start, fixturePoints, gesture.maxRadius) });
     case 'rotate':
@@ -133,7 +166,7 @@ function segmentShape(gesture: MotionGesture, fixturePoints: readonly Vec2[]): M
       });
     case 'pattern': {
       if (gesture.dragPx < MIN_ARROW_PX) return null;
-      const end = clampToWorld(gesture.end, gesture.face);
+      const end = clampToWorld(gesture.end, gesture.face, gesture.bounds);
       return setPatternLine(createMotionSegment('pattern', { origin: start, target: end }), start, end);
     }
   }

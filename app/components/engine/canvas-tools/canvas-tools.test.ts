@@ -232,3 +232,27 @@ describe('clampToWorld per view face', () => {
     expect(seg?.target).toEqual({ x: 0.5, y: 0 });
   });
 });
+
+describe('world bounds around fixtures outside the room', () => {
+  it('keeps the room as the minimum and grows it around the fixtures with a margin', async () => {
+    const { worldBoundsAround, UNIT_WORLD, WORLD_FIXTURE_MARGIN } = await import('./motion-gestures');
+    expect(worldBoundsAround([])).toEqual(UNIT_WORLD);
+    expect(worldBoundsAround([{ x: 0.5, y: 0.5 }])).toEqual(UNIT_WORLD);
+    const b = worldBoundsAround([{ x: 1.45, y: 0.5 }, { x: 2.05, y: 2.48 }]);
+    expect(b).toEqual({ minX: 0, maxX: 2.05 + WORLD_FIXTURE_MARGIN, minY: 0, maxY: 2.48 + WORLD_FIXTURE_MARGIN });
+  });
+
+  it('lets arrows and handles reach fixtures outside the 0–1 room (was clamped to x, y ≤ 1)', async () => {
+    const { worldBoundsAround, segmentFromGesture } = await import('./motion-gestures');
+    const { handleDragPatch } = await import('./glyph-geometry');
+    const bounds = worldBoundsAround([{ x: 1.5, y: 0.5 }, { x: 2, y: 2.5 }]);
+    const seg = segmentFromGesture({ tool: 'arrow', face: 'top', start: { x: 1.5, y: 0.6 }, end: { x: 1.9, y: 2.3 }, dragPx: 200, bounds })!;
+    expect(seg.origin).toEqual({ x: 1.5, y: 0.6 });
+    expect(seg.target).toEqual({ x: 1.9, y: 2.3 });
+    expect(handleDragPatch(seg, 'target', { x: 1.7, y: 2.4 }, 'top', bounds)).toEqual({ target: { x: 1.7, y: 2.4 } });
+    // Beyond the margin the point still stops at the bounds.
+    expect(handleDragPatch(seg, 'origin', { x: 9, y: -3 }, 'top', bounds)).toEqual({ origin: { x: bounds.maxX, y: 0 } });
+    // Without bounds the old room clamp holds.
+    expect(handleDragPatch(seg, 'target', { x: 1.7, y: 2.4 })).toEqual({ target: { x: 1, y: 1 } });
+  });
+});
