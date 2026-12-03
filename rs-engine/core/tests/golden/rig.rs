@@ -68,6 +68,7 @@ pub fn fixed(value: f32) -> ChaserConfig {
         step_lengths: vec![],
         playback: Playback::Loop,
         cycle: 0.0,
+        section: 0.0,
     }
 }
 
@@ -296,7 +297,7 @@ pub fn ramp_lut() -> [f32; STRENGTH_LUT_SIZE] {
 
 /// An effect on every fixture and intensity type.
 pub fn effect(key: u32, motion: LayerTiming, texture_timing: LayerTiming, segments: Vec<Segment>, textures: Vec<Texture>) -> EffectDef {
-    EffectDef { key, channel_types: vec![], fixture_mask: None, motion, texture: texture_timing, segments, textures }
+    EffectDef { key, channel_types: vec![], fixture_mask: None, motion, texture: texture_timing, chaser_cycle: None, segments, textures }
 }
 
 /// Fixture mask of `n` fixtures with `on` set.

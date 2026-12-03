@@ -89,10 +89,10 @@ function effect(fixtureIds: string[], extra: Partial<Effect> = {}): Effect {
   };
 }
 
-// ── Channels packet 0x15 v3 ───────────────────────────────────────────────────
+// ── Channels packet 0x15 v4 ───────────────────────────────────────────────────
 
-describe('buildChannelsBin v3', () => {
-  it('appends playback, cycle and step lengths to every chaser', () => {
+describe('buildChannelsBin v4', () => {
+  it('appends playback, cycle, step lengths and the own section to every chaser', () => {
     const c = chaser([10, 20, 30], { playback: 'pingpong', cycle: 8, stepLengths: [1, 2, 1] });
     const r = new Reader(payload(buildChannelsBin([fixture('a', 1, 0, [['DIMMER', c]])]), TYPE_CHAN_BIN));
     expect(r.u32()).toBe(1); // entries
@@ -106,13 +106,26 @@ describe('buildChannelsBin v3', () => {
     expect(r.f32()).toBe(8);
     expect(r.u8()).toBe(3);
     expect([r.f32(), r.f32(), r.f32()]).toEqual([1, 2, 1]);
+    expect(r.f32()).toBe(4); // own section: 1 + 2 + 1 beats
     expect(r.done).toBe(true);
+  });
+
+  it('sends the own section as the f64 sum of the step lengths (0 when static)', () => {
+    const section = (c: ChannelChaserConfig) => {
+      const bytes = payload(buildChannelsBin([fixture('a', 1, 0, [['DIMMER', c]])]), TYPE_CHAN_BIN);
+      return new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 4).getFloat32(0, true);
+    };
+    // 3 × 0.1 beats: f32 of the f64 sum, not the sum of three f32 lengths.
+    expect(section(chaser([1, 2, 3], { stepDuration: beats(0.1) }))).toBe(Math.fround(0.1 + 0.1 + 0.1));
+    expect(section(chaser([1, 2, 3], { stepLengths: [0.5, -1] }))).toBe(Math.fround(0.5 + 0 + 1));
+    expect(section(chaser([1, 2, 3], { isPlaying: false }))).toBe(0);
+    expect(section(chaser([1]))).toBe(0);
   });
 
   it('defaults to loop, no cycle and no own lengths', () => {
     const r = new Reader(payload(buildChannelsBin([fixture('a', 1, 0, [['DIMMER', chaser([5])]])]), TYPE_CHAN_BIN));
     r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.speed(); r.speed(); r.f32();
-    expect([r.u8(), r.f32(), r.u8()]).toEqual([0, 0, 0]);
+    expect([r.u8(), r.f32(), r.u8(), r.f32()]).toEqual([0, 0, 0, 0]);
     expect(r.done).toBe(true);
   });
 
@@ -150,11 +163,11 @@ describe('buildEffectsBin', () => {
     const bytes = payload(buildEffectsBin([fx], fixtures), TYPE_EFFECTS_BIN);
     const types = categoryChannelTypeIds('intensity');
     expect(types).toEqual([CHANNEL_TYPE_ID.DIMMER]);
-    // 5 header + 49 per effect + types + 2 mask bytes + 71 per segment + 190 per texture.
-    expect(bytes.length).toBe(5 + 49 + types.length + 2 + 71 + 190);
+    // 5 header + 58 per effect + types + 2 mask bytes + 71 per segment + 190 per texture.
+    expect(bytes.length).toBe(5 + 58 + types.length + 2 + 71 + 190);
 
     const r = new Reader(bytes);
-    expect([r.u8(), r.u32()]).toEqual([7, 1]);
+    expect([r.u8(), r.u32()]).toEqual([8, 1]);
     expect(r.u32()).toBe(fixtureIdHash('fx-1'));
     expect(r.u8()).toBe(1);
     expect(r.u8()).toBe(13);
@@ -166,6 +179,8 @@ describe('buildEffectsBin', () => {
     // Texture timing: time 2000 ms, once-hold, cycle 2000 (only time layer).
     expect(r.speed()).toEqual([0, 2000, 1, 0]);
     expect([r.u8(), r.f32()]).toEqual([2, 2000]);
+    // No chaser cycles without a cycle source.
+    expect([r.u8(), r.f32(), r.f32()]).toEqual([0, 0, 0]);
     // Segment.
     expect(r.u16()).toBe(1);
     expect([r.f32(), r.f32(), r.u8()]).toEqual([0, 1, 0]); // view top
@@ -192,6 +207,27 @@ describe('buildEffectsBin', () => {
     expect(params[5]).toBe(4); // rate
     expect(params[0]).toBe(0.5); // frequency default
     expect(r.done).toBe(true);
+  });
+
+  it('sends the chaser cycles of the cycle source per unit (v8)', () => {
+    // Steps 3 × 4 beats = 12 > motion 8 beats; texture 2000 ms.
+    const steps = chaser([0, 128, 255], { stepDuration: beats(4) });
+    const fixtures = [fixture('a', 1, 0, [['DIMMER', steps]])];
+    const fx = effect(['a'], {
+      motion: { timing: { speed: beats(8), playback: 'loop' }, items: [segment()] },
+      texture: { timing: { speed: { mode: 'time', timeMs: 2000, beatValue: 1, beatOffset: 0 }, playback: 'loop' }, items: [texture()] },
+    });
+    const cycles = (source: (e: Effect) => Effect | null) => {
+      const r = new Reader(payload(buildEffectsBin([fx], fixtures, [], undefined, source), TYPE_EFFECTS_BIN));
+      r.u8(); r.u32(); r.u32(); r.u8(); r.u8(); r.u32(); r.u8();
+      r.speed(); r.u8(); r.f32(); r.speed(); r.u8(); r.f32();
+      return [r.u8(), r.f32(), r.f32()];
+    };
+    expect(cycles(e => e)).toEqual([1, 12, 2000]);
+    // A drag preview takes the committed effect's cycles (motion 16 beats there).
+    const committed = { ...fx, motion: { ...fx.motion, timing: { speed: beats(16), playback: 'loop' as const } } };
+    expect(cycles(() => committed)).toEqual([1, 16, 2000]);
+    expect(cycles(() => null)).toEqual([0, 0, 0]);
   });
 
   it('includes playing steps of the same unit in the cycle', () => {

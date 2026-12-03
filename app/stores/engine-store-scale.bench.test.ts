@@ -237,6 +237,15 @@ describe.skipIf(!ENABLED)('engine store at scale (benchmark)', () => {
       await measure('redo add (nothing dimmed)', () => history.redo(), 3);
       await measure('generic flush (unknown change)', () => { triggerRef(store.sceneNodes as never); store.flushEngineOutput(); }, 3);
 
+      // Motion + texture effect on every fixture (the e2e "add effect" action), undo / redo.
+      const effect = {
+        id: 'bench-effect', category: 'color', layer: 'motion', fixtureIds: fixtures.map(f => f.id),
+        motion: { timing: { speed: { mode: 'beat', timeMs: 4000, beatValue: 8, beatOffset: 0 }, playback: 'loop' }, items: [{ id: 'm1', start: 0, end: 1, row: 0, kind: 'travel', origin: { x: 0, y: 0.5 }, front: 'band', envelope: { attack: 0.25, hold: 0.25, release: 0.5, gap: 0, repeat: 1 }, easing: 'linear', strength: 1, target: { x: 1, y: 0.5 } }] },
+        texture: { timing: { speed: { mode: 'beat', timeMs: 4000, beatValue: 8, beatOffset: 0 }, playback: 'loop' }, items: [{ id: 't1', start: 0, end: 1, row: 0, kind: 'noise', anchor: 'progress', strengthCurve: [], params: { frequency: 0.5, variation: 1, coherence: 0, sync: 0, hardness: 0.2, rate: 8 } }] },
+      } as unknown as import('~/utils/effects/types').Effect;
+      await measure('add motion+texture effect (all fixtures)', () => store.commitEffectChanges([{ effectId: effect.id, before: null, after: effect }], 'bench add effect'));
+      await measure('undo / redo effect', k => (k % 2 === 0 ? history.undo() : history.redo()), 4);
+
       const report = `\n### ${shape}, ${CHANNELS} channels, ${fixtures.length} fixtures\n\n| op | main thread ms | packets | engine | traced stages (ms) |\n|---|---|---|---|---|\n${rows.join('\n')}\n`;
       console.log(report);
       if (process.env.PM_SCALE_OUT) appendFileSync(process.env.PM_SCALE_OUT, report);

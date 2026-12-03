@@ -80,7 +80,7 @@ export function syncCategoryFromSource(
       tc.chaserConfig.stepDuration = { ...sc.chaserConfig.stepDuration };
       tc.chaserConfig.fadeDuration = { ...sc.chaserConfig.fadeDuration };
       // Chaser v2 (plan D5/D6): own step lengths and playback follow the
-      // source; `cycle` is recomputed by the engine store (applyEffectCycles).
+      // source; the effect cycle is derived by the engine (effects packet v8).
       if (sc.chaserConfig.stepLengths) tc.chaserConfig.stepLengths = [...sc.chaserConfig.stepLengths];
       else delete tc.chaserConfig.stepLengths;
       if (sc.chaserConfig.playback) tc.chaserConfig.playback = sc.chaserConfig.playback;

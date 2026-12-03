@@ -109,7 +109,7 @@ fn render_writes_final_output() {
     layout.extend_from_slice(&[0, 255]);
     layout.extend_from_slice(&0u32.to_le_bytes());
     assert_eq!(e.dispatch_bin(0x14, &layout), 1);
-    // Channels v3: one entry with one dmx index (u32 each).
+    // Channels v4: one entry with one dmx index (u32 each).
     let mut chan = 1u32.to_le_bytes().to_vec();
     chan.extend_from_slice(&1u32.to_le_bytes());
     chan.extend_from_slice(&0u32.to_le_bytes());
@@ -122,6 +122,7 @@ fn render_writes_final_output() {
     chan.push(0);
     chan.extend_from_slice(&0f32.to_le_bytes());
     chan.push(0);
+    chan.extend_from_slice(&0f32.to_le_bytes()); // v4: own section
     assert_eq!(e.dispatch_bin(0x15, &chan), 1);
 
     e.render(0.0, 16.0);

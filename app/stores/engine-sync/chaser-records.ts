@@ -10,8 +10,9 @@
  *   0 stepsCount, 1 activeEditStep, 2 isPlaying, 3 stepDuration mode,
  *   4–6 stepDuration timeMs / beatValue / beatOffset, 7 fadeDuration mode,
  *   8–10 fadeDuration timeMs / beatValue / beatOffset, 11 playback,
- *   12 cycle (max(0, cycle ?? 0)), 13 length count n,
- *   14 … 14+n−1 step lengths, then stepsCount step values (`?? 0`).
+ *   12 cycle (max(0, cycle ?? 0)), 13 own section (`chaserSectionLength`),
+ *   14 length count n, 15 … 15+n−1 step lengths, then stepsCount step
+ *   values (`?? 0`).
  *
  * The slots before the step values are the chaser's *timing* (everything
  * the effect cycles and the engine's timing table depend on); a change
@@ -19,6 +20,7 @@
  */
 import type { ChannelChaserConfig, SpeedConfig } from '~/utils/engine/types';
 import { sliceLength } from '~/utils/connectors/chaser-groups';
+import { chaserSectionLength } from '~/utils/effects/timing';
 
 // ── Constants ───────────────────────────────────
 
@@ -27,7 +29,9 @@ const SPEED_MODE_ID: Record<string, number> = { time: 0, beat: 1 };
 /** Playback ids of the packet. */
 const PLAYBACK_ID: Record<string, number> = { 'loop': 0, 'pingpong': 1, 'once-hold': 2 };
 /** Slots before the step lengths. */
-const HEAD = 14;
+const HEAD = 15;
+/** Slot of the length count. */
+const LENGTHS = 14;
 /** Slot of the active edit step (not part of the timing). */
 const ACTIVE = 1;
 
@@ -94,7 +98,8 @@ export function writeRecord(a: Float32Array, at: number, c: ChannelChaserConfig)
   writeSpeed(a, at + 7, c.fadeDuration);
   a[at + 11] = PLAYBACK_ID[c.playback ?? 'loop'] ?? 0;
   a[at + 12] = Math.max(0, c.cycle ?? 0);
-  a[at + 13] = n;
+  a[at + 13] = chaserSectionLength(c);
+  a[at + LENGTHS] = n;
   const lengths = c.stepLengths;
   for (let i = 0; i < n; i++) a[at + HEAD + i] = lengths![i]!;
   const values = c.stepValues;
@@ -131,7 +136,8 @@ export function matchesRecord(a: Float32Array, at: number, len: number, c: Chann
     || a[at + 9] !== Math.fround(fd.beatValue)
     || a[at + 10] !== Math.fround(fd.beatOffset)
     || a[at + 11] !== (pb === undefined || pb === 'loop' ? 0 : pb === 'pingpong' ? 1 : pb === 'once-hold' ? 2 : 0)
-    || a[at + 12] !== (cycle === undefined ? 0 : Math.fround(Math.max(0, cycle)))) return false;
+    || a[at + 12] !== (cycle === undefined ? 0 : Math.fround(Math.max(0, cycle)))
+    || a[at + 13] !== Math.fround(chaserSectionLength(c))) return false;
   let o = at + HEAD;
   for (let i = 0; i < n; i++, o++) if (a[o] !== Math.fround(lengths![i]!)) return false;
   const values = c.stepValues;
@@ -154,10 +160,11 @@ export function diffRecord(a: Float32Array, at: number, c: ChannelChaserConfig):
     || !sameSpeed(a, at + 3, c.stepDuration)
     || !sameSpeed(a, at + 7, c.fadeDuration)
     || a[at + 11] !== (PLAYBACK_ID[c.playback ?? 'loop'] ?? 0)
-    || !same(a[at + 12]!, f32(Math.max(0, c.cycle ?? 0)))) {
+    || !same(a[at + 12]!, f32(Math.max(0, c.cycle ?? 0)))
+    || !same(a[at + 13]!, f32(chaserSectionLength(c)))) {
     out |= RECORD_TIMING;
   }
-  const n = a[at + 13]!;
+  const n = a[at + LENGTHS]!;
   const lengths = c.stepLengths;
   for (let i = 0; i < n && !(out & RECORD_TIMING); i++) {
     if (!same(a[at + HEAD + i]!, f32(lengths![i]))) out |= RECORD_TIMING;

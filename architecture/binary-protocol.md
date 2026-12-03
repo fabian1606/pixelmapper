@@ -31,9 +31,9 @@ The ESP serial/WebSocket protocol (`extensions/connector-esp/protocol.ts`, `[0xA
 | `TYPE_BPM` | `0x10` | Global BPM (f32 LE) — firmware only; the app sets the tempo with the host's `setBpm` |
 | `TYPE_TIMESYNC` | `0x13` | Clock alignment (f32 LE, elapsed ms) — firmware only, no longer sent by the app |
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v4 since ABI 11) |
-| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v3 since ABI 11) |
+| `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v4 since ABI 13) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v4 since ABI 11) |
-| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v7 since ABI 11) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v8 since ABI 13) |
 | `TYPE_INTENSITY_BIN` | `0x18` | Intensity map: every intensity slot with its dimmer class (ABI 12; a factor list ABI 4–11) |
 | `TYPE_OVERRIDES_BIN` | `0x19` | Fader overrides on the final output (ABI 10, ADR 0005 D1) |
 | `TYPE_HIGHLIGHT_BIN` | `0x1A` | Highlight blink slots on the final output (ABI 10, ADR 0005 D1) |
@@ -101,7 +101,7 @@ Per fixture 12 bytes, per channel 32 bytes. Example: 20 fixtures × 4 channels =
 
 v3 (ABI 1.3) added `meters_per_unit` and `world_z`. The engine derives the *room* (bounding box of all channel x/y) from the layout and passes it to plugins as `Frame.worldAspect`/`worldDepth`/`metersPerUnit` and per-sample `Sample.z`/`u`/`v` (see `architecture/adr/0001-*.md`, ABI 1.3).
 
-### TYPE_CHAN_BIN (0x15, v3)
+### TYPE_CHAN_BIN (0x15, v4)
 ```
 [entry_count: u32 LE]
 for each entry:
@@ -119,12 +119,13 @@ for each entry:
 [fade_duration: SpeedConfig]
 [step_values: f32 LE] × steps_count
 [playback: u8]             // v2: 0 loop, 1 pingpong, 2 once-hold
-[cycle: f32 LE]            // v2: common restart length of the effect, step_duration's unit (0 = none)
+[cycle: f32 LE]            // v2: fixed common restart, step_duration's unit (0 = none; the app sends 0, see below)
 [length_count: u8]         // v2: own step lengths (0 = all steps last step_duration)
 [step_length: f32 LE] × length_count   // step_duration's unit; missing entries = step_duration
+[section: f32 LE]          // v4: own steps section (host's f64 sum of the step lengths; 0 = static)
 ```
 
-v2 (ABI 2, effect-editor plan §3.1) appends the last four fields; v3 (ABI 11) widens the counts and indices to u32. There is no version byte, the ABI handshake guarantees both sides agree. The steps section is the sum of the step lengths; timing in [engine.md](engine.md#effect-timing-abi-2).
+v2 (ABI 2, effect-editor plan §3.1) appends playback, cycle and the lengths; v3 (ABI 11) widens the counts and indices to u32; v4 (ABI 13) appends `section`. Effect cycles are not written into the chasers any more: the effects packet (0x17 v8) carries one cycle pair per effect and the engine derives every member channel's effective cycle (`rs-engine/core/src/chaser_cycles.rs`): `max(effect cycle of the step unit over all effects of the channel, section)`, 0 = the config's own `cycle`. `section` is sent so that this max equals the host's former f64 computation bit for bit. Adding an effect to a million channels therefore costs one small 0x17 instead of rewriting and re-sending every member's chaser. There is no version byte, the ABI handshake guarantees both sides agree. The steps section is the sum of the step lengths; timing in [engine.md](engine.md#effect-timing-abi-2).
 
 **SpeedConfig encoding:**
 ```
@@ -234,10 +235,10 @@ Instances whose plugin manifest is unknown to the client are skipped until the p
 
 Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the pattern `group` unit and the "fixtures in each group" repeat).
 
-Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture. Version 7 (ABI 11) widens the effect count, mask length, rank count and rank entries to u32 (`ALL_HEADS` = 0xFFFFFFFF); the engine accepts only version 7.
+Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture. Version 7 (ABI 11) widens the effect count, mask length, rank count and rank entries to u32 (`ALL_HEADS` = 0xFFFFFFFF). Version 8 (ABI 13) adds the chaser cycles after the timings (`buildEffectsBin(…, chaserCyclesOf)`: the committed effect's `effectCycle` per unit; a drag preview restarts the steps with the committed version); the engine accepts only version 8.
 
 ```
-[version: u8]              // 7
+[version: u8]              // 8
 [count: u32 LE]
 for each effect:
   [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
@@ -247,6 +248,9 @@ for each effect:
   [mask: u8] × mask_bytes                // bit i → fixture with group_index i
   [motion timing]                        // timing = SpeedConfig, [playback: u8], [cycle: f32 LE]
   [texture timing]                       //   cycle: common restart in the layer's unit (0 = none)
+  [has_chaser_cycle: u8]                 // v8: 0 = leave the chasers' cycles alone (golden scenarios)
+  [chaser_cycle_beats: f32 LE]           // v8: common restart of the steps on the effect's channels (beat steps)
+  [chaser_cycle_ms: f32 LE]              // v8: … (time steps); members = mask × channel types
   [segment_count: u16 LE]
   for each segment:
     [start: f32][end: f32]               // window on the motion progress (0–1)

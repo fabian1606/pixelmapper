@@ -18,7 +18,6 @@ import { coveredFixtures, indexGroupsById } from '~/stores/engine-sync/selection
 import { FixtureListIndex } from '~/utils/engine/fixture-list-index';
 import type { Effect } from '~/utils/effects/types';
 import { cloneEffect, cloneEffects } from '~/utils/effects/defaults';
-import { applyEffectCycles } from '~/utils/effects/effect-cycles';
 import { applyEffectGradients } from '~/utils/effects/gradient-bake';
 import { sidebarPatternGroups } from '~/utils/effects/pattern';
 import type { EffectChange } from '~/utils/effects/effect-identity';
@@ -399,19 +398,15 @@ export const useEngineStore = defineStore('engine', () => {
   /** Editor drag preview (one effect swapped in the packet only; no history, not saved). */
   let effectPreview: Effect | null = null;
 
-  /** Replaces the effect list (no history) and refreshes the engine packets. */
+  /**
+   * Replaces the effect list (no history) and refreshes the engine packets.
+   * The chasers' common cycle travels in the effects packet (the engine
+   * derives it per member channel); only baked step gradients rewrite
+   * chaser values here.
+   */
   function setEffects(next: Effect[]): void {
-    const previous = effects.value;
     effects.value = next;
-    // Layer lengths may have changed: the chasers' common cycle follows.
     const touched = new Set<Fixture>();
-    // Only fixtures of the previous or the new effects can change their
-    // cycle (the flushes keep everyone else free of stale cycles).
-    // Fixtures changed since the last flush may carry a stray cycle: they
-    // are cleaned now too, as the former run over every fixture did.
-    const unsettled = sync.unsettledFixtures();
-    const members = new Set([...sync.membersOf(previous, false), ...sync.membersOf(next, false), ...(unsettled ?? [])]);
-    applyEffectCycles(effects.value, unsettled ? inFlatOrder(members) : flatFixtures.value, touched);
     bakeEffectGradients(touched);
     if (touched.size > 0) markChannelsDirty(touched);
     rebuildEffectsPacket();
@@ -764,9 +759,16 @@ export const useEngineStore = defineStore('engine', () => {
     return p ? effects.value.map(e => (e.id === p.id ? p : e)) : effects.value;
   }
 
-  /** Rebuilds the effects packet (dispatched in a microtask of this task). */
+  /**
+   * Rebuilds the effects packet (dispatched in a microtask of this task).
+   * Chaser cycles come from the committed effects (a drag preview restarts
+   * the steps only once committed, as before).
+   */
   function rebuildEffectsPacket(): void {
     const list = engineEffects();
+    const committed = effects.value;
+    const preview = effectPreview;
+    const cycleSource = (e: Effect): Effect | null => (preview && e === preview ? committed.find(c => c.id === e.id) ?? null : e);
     // Pattern groups (sidebar order) only feed pattern segments.
     const groups = list.some(e => e.motion.items.some(m => m.kind === 'pattern')) ? sidebarPatternGroups(sceneNodes.value) : [];
     const index = currentIndex();
@@ -776,7 +778,7 @@ export const useEngineStore = defineStore('engine', () => {
         const i = index.lastIndexOfId(id);
         return i === undefined ? undefined : index.at(i);
       },
-    }));
+    }, cycleSource));
     effectLayersRevision.value++;
   }
 

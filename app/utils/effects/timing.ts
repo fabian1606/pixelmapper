@@ -186,6 +186,21 @@ export function chaserSection(chaser: ChannelChaserConfig): LayerSection | null 
 }
 
 /**
+ * Length of a chaser's own steps section (`chaserSection(c)?.length ?? 0`,
+ * without allocations): what the channels packet sends as `section` (v4)
+ * for the engine's effect cycles.
+ */
+export function chaserSectionLength(chaser: Pick<ChannelChaserConfig, 'isPlaying' | 'stepsCount' | 'stepDuration' | 'stepLengths'>): number {
+  if (!chaser.isPlaying || chaser.stepsCount <= 1) return 0;
+  const fallback = speedLength(chaser.stepDuration);
+  const lengths = chaser.stepLengths;
+  // Same order and operations as `stepStarts(chaserStepLengths(c)).total`.
+  let total = 0;
+  for (let i = 0; i < chaser.stepsCount; i++) total += Math.max(0, lengths?.[i] ?? fallback);
+  return total > 0 ? total : 0;
+}
+
+/**
  * Sections taking part in an effect's common cycle: the steps (when they
  * play) and the motion/texture layers that have elements. Empty layers do
  * not count, so they never cut the others.

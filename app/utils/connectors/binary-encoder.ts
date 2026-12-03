@@ -8,7 +8,7 @@ import { STAGE_SIZE_METERS } from '~/utils/engine/constants';
 import type { Vec3 } from '~/utils/geometry/fixture-world-3d';
 import { resolveDistribution, usesRanks } from '~/utils/engine/distribution/resolve';
 import { CHANNEL_CATEGORIES } from '~/utils/engine/channel-categories';
-import { effectCycle, speedUnit } from '~/utils/effects/timing';
+import { chaserSectionLength, effectCycle, speedUnit } from '~/utils/effects/timing';
 import { patternRanks } from '~/utils/effects/pattern';
 import type { PatternFixture, PatternGroup } from '~/utils/effects/pattern';
 import { patternFixtures } from '~/utils/effects/pattern-fixtures';
@@ -369,11 +369,14 @@ export function buildLayoutDeltaBin(fixtures: readonly Fixture[], groupIndices: 
   return w.toPacket(TYPE_LAYOUT_DELTA);
 }
 
-// ── Channels packet (TYPE_CHAN_BIN 0x15, v3) ──────────────────────────────────
+// ── Channels packet (TYPE_CHAN_BIN 0x15, v4) ──────────────────────────────────
 // Groups channels with identical chaser configs to reduce size. v2 (ABI 2)
 // appends `u8 playback; f32 cycle; u8 lengthCount; f32[] stepLengths` to
 // every chaser (effect-editor plan §3.1); v3 (ABI 11) has u32 counts and
-// DMX indices.
+// DMX indices; v4 (ABI 13) appends `f32 section` (the own steps section,
+// `chaserSectionLength`: the engine's effect cycles keep a longer one).
+// `cycle` is a fixed common cycle of the engine API (golden scenarios); the
+// app leaves it unset — effect cycles travel in the effects packet.
 
 /**
  * Encodes the chasers of every channel, grouped by equal config
@@ -418,6 +421,8 @@ export function buildChannelsBin(
     const nLengths = lengths ? sliceLength(lengths.length, Math.min(255, chaser.stepsCount)) : 0;
     w.u8(nLengths);
     for (let i = 0; i < nLengths; i++) w.f32(lengths![i]!);
+    // v4: own steps section (f64 sum here, f32 on the wire).
+    w.f32(chaserSectionLength(chaser));
   }
 
   return w.toPacket(type);
@@ -541,13 +546,16 @@ export function buildModifiersBin(
   return { packet: w.toPacket(TYPE_MODIFIERS_BIN), plugins };
 }
 
-// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 7) ─────────────────────────
+// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 8) ─────────────────────────
 // Motion and texture layers of the effect editor (plan §3.2). Payload (see
 // rs-engine/core/src/bin_protocol.rs `parse_effects_bin`):
-//   u8 version(7); u32 count; per effect:
+//   u8 version(8); u32 count; per effect:
 //   u32 key (FNV-1a of the id); u8 nTypes; u8[] channel types (category);
 //   u32 maskBytes; u8[] mask (bit i = fixture at layout index i);
 //   timing motion; timing texture   (timing = speed; u8 playback; f32 cycle)
+//   u8 hasChaserCycle; f32 chaserCycleBeats; f32 chaserCycleMs   (v8: the
+//     common restart of the steps on the effect's channels per unit; the
+//     engine derives every member chaser's cycle from it, chaser_cycles.rs)
 //   u16 nSegments; per segment:
 //     f32 start, end; u8 view (VIEW_FACE_ID, missing = top; origin, target and
 //     ranks are in that face's canvas coordinates); u8 blend (ELEMENT_BLEND_ID);
@@ -560,12 +568,14 @@ export function buildModifiersBin(
 //     f32 start, end; u8 view (VIEW_FACE_ID, missing = top; area and front
 //     anchor in that face); u8 blend; u16 row; u8 kind; u8 anchor; f32 areaX, areaY, areaW, areaH;
 //     f32[32] strength LUT; f32[8] params
-// Size: 49 bytes per effect + types + mask, 71 per segment (+ 12 per rank),
+// Size: 58 bytes per effect + types + mask, 71 per segment (+ 12 per rank),
 // 190 per texture. v7 (ABI 11) widened the effect count, mask length, rank
-// count and rank entries to u32 (any number of effects, fixtures and heads).
+// count and rank entries to u32 (any number of effects, fixtures and heads);
+// v8 (ABI 13) added the chaser cycles (formerly written into every member
+// channel's chaser config by the host).
 
 /** Version byte of the effects packet. */
-export const EFFECTS_BIN_VERSION = 7;
+export const EFFECTS_BIN_VERSION = 8;
 /** Entries of a texture's strength LUT (sampled at i / 31). */
 export const STRENGTH_LUT_SIZE = 32;
 /** Param slots per texture. */
@@ -704,7 +714,13 @@ export function effectFixtureLookup(fixtures: readonly Fixture[]): EffectFixture
   };
 }
 
-export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: readonly PatternGroup[] = [], lookup?: EffectFixtureLookup): Uint8Array {
+/**
+ * `chaserCyclesOf` names, per effect, the effect whose common cycle restarts
+ * the steps of its channels (the committed version of an effect shown as a
+ * drag preview); omitted or null = the effect sends no chaser cycles (the
+ * engine leaves the chasers' own cycles alone; golden scenarios).
+ */
+export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: readonly PatternGroup[] = [], lookup?: EffectFixtureLookup, chaserCyclesOf?: (effect: Effect) => Effect | null | undefined): Uint8Array {
   const ids = lookup ?? effectFixtureLookup(fixtures);
   const indexById = { get: (id: string | number) => ids.indexOf(id) };
   const fixtureById = ids;
@@ -747,6 +763,13 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
     };
     timing(effect.motion.timing);
     timing(effect.texture.timing);
+
+    // v8: chaser cycles per unit (beats, ms), from the cycle source's own steps and layers.
+    const source = chaserCyclesOf?.(effect) ?? null;
+    w.u8(source ? 1 : 0);
+    const sourceSteps = source === effect ? steps : source ? effectChaser(source, fixtureById, new Set<string>(CHANNEL_CATEGORIES.find(c => c.id === source.category)?.types ?? [])) : null;
+    w.f32(source ? effectCycle(source, sourceSteps, 'beat') : 0);
+    w.f32(source ? effectCycle(source, sourceSteps, 'time') : 0);
 
     // Motion segments.
     w.u16(effect.motion.items.length);

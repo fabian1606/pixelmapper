@@ -102,15 +102,16 @@ fn pattern_per_bar(strength: f32) -> Seg {
     Seg { view: 0, kind: 3, origin: (0.0, 0.0), target: (0.0, 0.0), env: [0.0, 1.0, 0.0, 5.0], strength, rank_count: BARS as u16, ranks }
 }
 
-/// Effects packet v7 with one effect on all fixtures and types: `segs`
+/// Effects packet v8 with one effect on all fixtures and types: `segs`
 /// (each with its own view face byte), beat 4 layers, no textures.
 fn effect_v5(segs: &[Seg]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(7).u32(1);
+    w.u8(8).u32(1);
     w.u32(0xbeef).u8(0).u32(0); // key, all types, all fixtures
     for _ in 0..2 {
         w.u8(1).f32(500.0).f32(4.0).f32(0.0).u8(0).f32(0.0); // beat 4, loop, no cycle
     }
+    w.u8(0).f32(0.0).f32(0.0); // v8: no chaser cycles
     w.u16(segs.len() as u16);
     for s in segs {
         w.f32(0.0).f32(1.0).u8(s.view).u8(0).u16(0).u8(s.kind).u8(0); // start, end, view, blend add, row 0, kind, band

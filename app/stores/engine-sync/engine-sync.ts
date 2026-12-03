@@ -21,9 +21,12 @@
  *    the last full packet plus the deltas after it).
  *
  * The same pipeline as the former rebuild runs on the changed fixtures:
- * global bases are baked into unprogrammed channels, the effects' common
- * cycles and step gradients are re-applied to effect members when their
- * timing, placement or values changed.
+ * global bases are baked into unprogrammed channels, step gradients are
+ * re-applied to effect members when their placement or values changed. The
+ * effects' common cycles are not written into the chasers: the effects
+ * packet carries them and the engine derives each member's cycle
+ * (rs-engine `chaser_cycles.rs`); a member's timing change only flags the
+ * effects packet for a rebuild (`effectMembers`).
  */
 import { toRaw } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
@@ -38,7 +41,6 @@ import {
   TYPE_LAYOUT_BIN,
   TYPE_LAYOUT_DELTA,
 } from '~/utils/connectors/binary-encoder';
-import { applyEffectCycles } from '~/utils/effects/effect-cycles';
 import { applyEffectGradients } from '~/utils/effects/gradient-bake';
 import { trace } from '~/utils/perf';
 import { RECORD_TIMING } from './chaser-records';
@@ -58,7 +60,7 @@ export interface EnginePacket {
 export interface SyncDeps {
   /** Flat fixture list (layout order). */
   fixtures(): readonly Fixture[];
-  /** Committed effects (their common cycles go into the chasers). */
+  /** Committed effects (a member's timing feeds their common cycles: the effects packet follows). */
   cycleEffects(): readonly Effect[];
   /** Effects the engine renders (drag preview included; their step gradients are baked). */
   gradientEffects(): readonly Effect[];
@@ -68,8 +70,7 @@ export interface SyncDeps {
   withId(key: string): readonly Fixture[];
   /**
    * Fixtures whose model the sync itself rewrote (global bases baked into
-   * unprogrammed channels, effect cycles, step gradients): the save path
-   * re-serializes them.
+   * unprogrammed channels, step gradients): the save path re-serializes them.
    */
   onModelWrite?(fixtures: readonly Fixture[]): void;
 }
@@ -91,12 +92,6 @@ export interface SyncResult {
 /** Packet types whose deltas a full packet supersedes. */
 const DELTA_BASE: Record<number, number> = { [TYPE_CHAN_DELTA]: TYPE_CHAN_BIN, [TYPE_LAYOUT_DELTA]: TYPE_LAYOUT_BIN };
 
-/** True when a chaser of `f` carries a common cycle. */
-function hasCycle(f: Fixture): boolean {
-  for (const ch of f.channels) if (ch.chaserConfig.cycle !== undefined) return true;
-  return false;
-}
-
 // ── Sync ────────────────────────────────────────
 
 /** See the file header. */
@@ -109,8 +104,9 @@ export class EngineSync {
   private chaserAll = true;
   /**
    * Chaser changes found by channel syncs since the last full sync (record
-   * bits by fixture): the full sync still re-applies effect cycles /
-   * gradients to them, as the former full rebuild on every flush did.
+   * bits by fixture): the full sync still re-applies gradients to them and
+   * flags timing changes of effect members, as the former full rebuild on
+   * every flush did.
    */
   private carried = new Map<Fixture, number>();
   /** Packets not yet dispatched, in order. */
@@ -126,7 +122,6 @@ export class EngineSync {
   private structureSinceFull = false;
   // Effect members (flat order), cached per list version and effect list.
   private membersKey: [number, readonly Effect[], readonly Effect[]] | null = null;
-  private cycleMembers: Fixture[] = [];
   private cycleMemberSet = new Set<Fixture>();
   private gradientMembers: Fixture[] = [];
   private gradientMemberSet = new Set<Fixture>();
@@ -205,8 +200,8 @@ export class EngineSync {
 
   /**
    * Sends the chasers of the hinted fixtures (values only, like the former
-   * `markChannelsDirty`: no effect cycles / gradients). A changed fixture
-   * list escalates to `syncAll`.
+   * `markChannelsDirty`: no gradients). A changed fixture list escalates to
+   * `syncAll`.
    */
   syncChannels(): SyncResult {
     const fixtures = this.deps.fixtures();
@@ -273,12 +268,10 @@ export class EngineSync {
     if (structural.size > 0) result.patchChanged = true;
     this.updateMembers(fixtures);
 
-    // Chasers: bases, diff, then effect cycles / gradients where they may change.
+    // Chasers: bases, diff, then gradients where they may change.
     const changed = new Set<Fixture>(structural);
     let timingMember = false;
     let valueMember = false;
-    /** Non-members whose timing changed: a cycle written to them may be stale. */
-    const timingOthers: Fixture[] = [];
     trace('sync.chasers', () => {
       const bases = this.deps.globalBases();
       for (const f of chaserCandidates) {
@@ -287,24 +280,13 @@ export class EngineSync {
         const bits = own | (carried.size > 0 ? carried.get(f) ?? 0 : 0);
         if (bits === 0) continue;
         if (own !== 0) changed.add(f);
-        if (bits & RECORD_TIMING) {
-          if (this.cycleMemberSet.has(f)) timingMember = true;
-          else timingOthers.push(f);
-        }
+        if ((bits & RECORD_TIMING) && this.cycleMemberSet.has(f)) timingMember = true;
         if (this.gradientMemberSet.has(f)) valueMember = true;
       }
       for (const f of added) if (!all) this.shadow.diffChasers(f, bases);
     });
     const touched = new Set<Fixture>();
     trace('sync.effects', () => {
-      // Common cycles: rerun on the members when their set or a member's
-      // timing changed, or when a non-member may carry a cycle (its timing
-      // changed, it is new, or its id / patch changed).
-      const stale = [...timingOthers, ...structural].filter(f => !this.cycleMemberSet.has(f) && hasCycle(f));
-      const membersChanged = list.structure || timingMember || structural.size > 0;
-      if ((membersChanged && this.cycleMembers.length > 0) || stale.length > 0) {
-        applyEffectCycles(this.deps.cycleEffects(), this.union(this.cycleMembers, stale, fixtures), touched);
-      }
       // Step gradients follow placement and overwrite edited baked steps.
       const gradientMoved = moved.some(f => this.gradientMemberSet.has(f));
       if (this.gradientMembers.length > 0 && (list.structure || structural.size > 0 || gradientMoved || valueMember)) {
@@ -316,7 +298,7 @@ export class EngineSync {
         if (this.shadow.get(f) && this.shadow.diffChasers(f, this.deps.globalBases()) !== 0) changed.add(f);
       }
     });
-    // Model writes of this sync's effect stages (cycles, gradients; bases: `onBake`).
+    // Model writes of this sync's gradient stage (bases: `onBake`).
     if (this.deps.onModelWrite && touched.size > 0) this.deps.onModelWrite([...touched]);
     for (const f of changed) {
       if (!overlap && this.shadow.sharesSlot(f)) overlap = true;
@@ -417,7 +399,6 @@ export class EngineSync {
     if (key && key[0] === this.shadow.listVersion && key[1] === cycle && key[2] === gradient) return;
     this.membersKey = [this.shadow.listVersion, cycle, gradient];
     this.cycleMemberSet = this.membersOf(cycle, false);
-    this.cycleMembers = this.ordered(this.cycleMemberSet, fixtures);
     this.gradientMemberSet = this.membersOf(gradient, true);
     this.gradientMembers = this.ordered(this.gradientMemberSet, fixtures);
   }
@@ -436,23 +417,6 @@ export class EngineSync {
     return out;
   }
 
-  /**
-   * Fixtures whose chasers may carry a cycle the next flush has not
-   * re-derived yet (changes hinted or found by a channel sync since the
-   * last full sync); null = unknown (every fixture).
-   */
-  unsettledFixtures(): Fixture[] | null {
-    if (this.chaserAll || this.layoutAll) return null;
-    return [...new Set([...this.chaserPending, ...this.layoutPending, ...this.carried.keys()])];
-  }
-
-  /** `set` in flat list order of the current fixture list. */
-  inListOrder(set: Iterable<Fixture>): Fixture[] {
-    const fixtures = this.deps.fixtures();
-    if (fixtures !== this.shadow.list) this.listChanged();
-    return this.ordered(set, this.deps.fixtures());
-  }
-
   /** `set` in flat list order (by shadow index; unknown fixtures dropped). */
   private ordered(set: Iterable<Fixture>, fixtures: readonly Fixture[]): Fixture[] {
     const out: Fixture[] = [];
@@ -468,12 +432,6 @@ export class EngineSync {
     const out: Fixture[] = [];
     for (const f of set) if (this.shadow.get(f)) out.push(f);
     return out;
-  }
-
-  /** Members ∪ extra in flat order. */
-  private union(members: readonly Fixture[], extra: readonly Fixture[], fixtures: readonly Fixture[]): Fixture[] {
-    if (extra.length === 0) return members as Fixture[];
-    return this.ordered(new Set([...members, ...extra]), fixtures);
   }
 
 

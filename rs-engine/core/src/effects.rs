@@ -78,6 +78,10 @@ pub struct EffectDef {
     pub fixture_mask: Option<Vec<bool>>,
     pub motion: LayerTiming,
     pub texture: LayerTiming,
+    /// Common restart of the steps on the effect's channels, `[beats, ms]`
+    /// (packet 0x17 v8; `None` = the effect leaves the chasers' cycles alone).
+    /// See chaser_cycles.rs.
+    pub chaser_cycle: Option<[f32; 2]>,
     pub segments: Vec<Segment>,
     pub textures: Vec<Texture>,
 }

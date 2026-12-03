@@ -1,8 +1,12 @@
 /**
- * Writes the common restart length of each effect into the chasers of its
- * channels (`ChannelChaserConfig.cycle`, plan §2.3), so the engine restarts
- * the steps together with motion and texture of the same unit without
- * knowing the effect.
+ * Test reference of the former host-side effect cycles: wrote the common
+ * restart length of each effect into the chasers of its channels
+ * (`ChannelChaserConfig.cycle`, plan §2.3). The app no longer does this —
+ * the effects packet (0x17 v8) carries one cycle pair per effect and the
+ * engine derives every member's cycle (rs-engine `chaser_cycles.rs`). Tests
+ * build "old pipeline" packets with it to prove the engine's output is
+ * bit-identical (`engine-sync-equivalence.test.ts`,
+ * `effect-chaser-cycles.test.ts`).
  *
  * The representative steps chaser of an effect is the chaser of its first
  * category channel, the same one `buildEffectsBin` uses for the motion and
@@ -35,7 +39,7 @@ function categoryTypes(category: Effect['category']): ReadonlySet<string> {
  * engine store passes the effect members plus the edited fixtures).
  * `changedFixtures` collects the fixtures whose chasers changed.
  */
-export function applyEffectCycles(effects: readonly Effect[], fixtures: readonly Fixture[], changedFixtures?: Set<Fixture>): boolean {
+export function applyEffectCyclesReference(effects: readonly Effect[], fixtures: readonly Fixture[], changedFixtures?: Set<Fixture>): boolean {
   const byId = new Map(fixtures.map(f => [f.id, f] as const));
   /** Sections of every effect each chaser belongs to. */
   const sections = new Map<ChannelChaserConfig, LayerSection[]>();

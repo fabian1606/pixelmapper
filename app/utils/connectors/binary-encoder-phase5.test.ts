@@ -78,8 +78,8 @@ function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Textur
 /** Reader positioned at the first segment of a one-effect packet (1 type, 1 mask byte). */
 function atSegments(packet: Uint8Array): Reader {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(7); // packet version
-  r.skip(4 + 4 + 1 + 1 + 4 + 1 + 2 * (13 + 1 + 4)); // count, key, types, mask, timings
+  expect(r.u8()).toBe(8); // packet version
+  r.skip(4 + 4 + 1 + 1 + 4 + 1 + 2 * (13 + 1 + 4) + 9); // count, key, types, mask, timings, chaser cycles
   return r;
 }
 

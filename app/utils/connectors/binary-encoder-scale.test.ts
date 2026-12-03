@@ -169,7 +169,7 @@ function referenceGroups(fixtures: Fixture[]): { key: string; dmx: number[] }[] 
   return [...groups].map(([key, dmx]) => ({ key, dmx }));
 }
 
-/** Decodes the entry list (dmx indices) of a channels packet v3. */
+/** Decodes the entry list (dmx indices) of a channels packet v4. */
 function decodeChannelGroups(packet: Uint8Array): number[][] {
   const v = payload(packet, TYPE_CHAN_BIN);
   let o = 0;
@@ -182,12 +182,13 @@ function decodeChannelGroups(packet: Uint8Array): number[][] {
     const steps = v.getUint8(o); o += 3 + 26 + steps * 4;
     o += 5;
     o += 1 + v.getUint8(o) * 4;
+    o += 4; // v4: own section
   }
   expect(o).toBe(v.byteLength);
   return groups;
 }
 
-describe('channels packet v3', () => {
+describe('channels packet v4', () => {
   it('groups exactly like the former string key (edge cases included)', () => {
     const r = rng(3);
     const pick = <T>(list: T[]) => list[Math.floor(r() * list.length)]!;

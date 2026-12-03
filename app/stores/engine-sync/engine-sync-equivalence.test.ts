@@ -14,7 +14,7 @@ import {
 import { buildIntensityMap, encodeIntensityFactors } from '~/utils/engine/intensity';
 import { encodeOverrides } from '~/utils/engine/overrides';
 import { buildHighlightSlots, encodeHighlight } from '~/utils/engine/highlight-overlay';
-import { applyEffectCycles } from '~/utils/effects/effect-cycles';
+import { applyEffectCyclesReference } from '~/utils/effects/effect-cycles-reference';
 import { applyEffectGradients } from '~/utils/effects/gradient-bake';
 import { sidebarPatternGroups } from '~/utils/effects/pattern';
 import { at, bar, beats, chaser, FULL, movingHead, par } from '~/utils/engine/golden/rig';
@@ -33,8 +33,14 @@ import { seededRandom } from '~/utils/engine/perf-test-helpers';
  * highlight, undo / redo, worker respawn) a fresh engine ("B") is fed full
  * packets built from the store's model with the real builders, and both
  * must render identical frames. The model must also be a fixed point of the
- * full pipeline the store used to run on every flush (effect cycles, step
- * gradients, global bases): incremental syncs may skip none of it.
+ * full pipeline the store used to run on every flush (step gradients,
+ * global bases): incremental syncs may skip none of it.
+ *
+ * Effect cycles: B gets the former host pipeline (common cycles written
+ * into every member chaser by `applyEffectCyclesReference`, effects packet
+ * without chaser cycles), A the current one (cycle pairs in the effects
+ * packet, derived per channel by the engine): identical frames prove the
+ * engine derivation bit-identical to the former host writes.
  */
 
 // ── Engine core ──────────────────────────────────────────────────────────────
@@ -299,8 +305,6 @@ describe.skipIf(!coreReady)('incremental engine sync = full rebuild (randomized)
           c.isPlaying = rand() < 0.7;
           c.stepDuration = { mode: rand() < 0.5 ? 'beat' : 'time', timeMs: 200 + Math.floor(rand() * 800), beatValue: 0.25 + rand(), beatOffset: 0 };
           if (rand() < 0.3) c.stepLengths = [1, 2];
-          // A stray common cycle (restored snapshots carry one): the flush re-derives it.
-          if (rand() < 0.3) c.cycle = 1 + Math.floor(rand() * 4);
           store.markChannelsDirty([f]);
           if (rand() < 0.5) store.flushEngineOutput([f]);
           else onlyMarked = markedThisStep = true;
@@ -365,7 +369,6 @@ describe.skipIf(!coreReady)('incremental engine sync = full rebuild (randomized)
         const fixtures = flat();
         // The model is a fixed point of the former full pipeline (after a flush).
         if (!onlyMarked) {
-          expect(applyEffectCycles(store.effects, fixtures), `${label}: effect cycles stale`).toBe(false);
           const staleIds = new Set<string | number>();
           applyEffectGradients(store.effects, fixtures, staleIds);
           expect([...staleIds], `${label}: gradients stale`).toEqual([]);
@@ -382,7 +385,12 @@ describe.skipIf(!coreReady)('incremental engine sync = full rebuild (randomized)
           expect(b.dispatch(type, data), `${label}: B rejected 0x${type.toString(16)}`).toBeGreaterThanOrEqual(0);
         };
         send(TYPE_LAYOUT_BIN, buildLayoutBin(fixtures).subarray(5));
-        send(TYPE_CHAN_BIN, buildChannelsBin(fixtures).subarray(5));
+        // The model never carries cycles now; B's chasers get the former host writes for this packet only.
+        expect(fixtures.some(f => f.channels.some(ch => ch.chaserConfig.cycle !== undefined)), `${label}: cycle in the model`).toBe(false);
+        applyEffectCyclesReference(store.effects, fixtures);
+        const channelsPacket = buildChannelsBin(fixtures);
+        for (const f of fixtures) for (const ch of f.channels) delete ch.chaserConfig.cycle;
+        send(TYPE_CHAN_BIN, channelsPacket.subarray(5));
         send(TYPE_MODIFIERS_BIN, buildModifiersBin([], fixtures, getManifest).packet.subarray(5));
         send(TYPE_EFFECTS_BIN, buildEffectsBin(store.effects, fixtures, sidebarPatternGroups(store.sceneNodes)).subarray(5));
         const groups = store.groupLevels;

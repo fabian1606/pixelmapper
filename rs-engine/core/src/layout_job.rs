@@ -281,6 +281,9 @@ impl EffectEngine {
         self.fixture_hashes = p.fixture_hashes;
         self.fixture_ranges = p.fixture_ranges;
         self.chasers.set_slots(p.slots.0, p.slots.1);
+        // Effect members are per target: the carried slots get the cycles
+        // of the new targets.
+        self.apply_chaser_cycles();
         if self.dmx_buffer.len() != p.size {
             self.dmx_buffer.resize(p.size, 0);
             self.base_buffer.resize(p.size, 0.0);

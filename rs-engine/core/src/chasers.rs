@@ -5,6 +5,9 @@
 //     the step values: playing, step count, active step, durations, step
 //     lengths, playback, cycle, and the number of step values) once,
 //     deduplicated by their exact bits,
+//   - the cycle of a timing is its effective one: the config's own (wire)
+//     cycle, or the common cycle of the effects the target belongs to
+//     (`retime`, chaser_cycles.rs); both are part of the timing's identity,
 //   - values: the step values of every config in one flat arena,
 //   - per target: timing id + arena offset (`NONE` = no config).
 // A frame evaluates each timing once (`evaluate`: step position, fade
@@ -31,6 +34,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+use super::chaser_cycles::CycleRules;
 use crate::timing::{layer_clock, length_in_unit, speed_length, step_position};
 use crate::types::{ChaserConfig, Playback, SpeedConfig, SpeedMode};
 
@@ -81,7 +85,13 @@ struct Timing {
     playback: Playback,
     step_duration: SpeedConfig,
     fade_duration: SpeedConfig,
+    /// Effective common cycle (what `evaluate` uses).
     cycle: f32,
+    /// The config's own cycle as sent (`ChaserConfig::cycle`); the effective
+    /// one falls back to it when the target leaves every effect.
+    wire_cycle: f32,
+    /// The steps' own section as sent (`ChaserConfig::section`, effect cycles).
+    section: f32,
     /// `timing::step_lengths` of the config: `steps_count` entries in the
     /// lengths arena from this offset.
     lengths_at: u32,
@@ -108,18 +118,14 @@ fn mix(h: u64, v: u64) -> u64 {
     (h.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95)
 }
 
-/// Hash of a config's timing (exact bits; resolved step lengths).
-fn timing_hash(c: &ChaserConfig) -> u64 {
-    timing_hash_with_len(c, c.step_values.len())
-}
-
-/// `timing_hash` with the step value count given separately.
-fn timing_hash_with_len(c: &ChaserConfig, values_len: usize) -> u64 {
+/// Hash of a config's timing with `values_len` step values and the
+/// effective `cycle` (exact bits; resolved step lengths).
+fn timing_hash(c: &ChaserConfig, values_len: usize, cycle: f32) -> u64 {
     let mut h = 0u64;
     for v in [values_len, c.steps_count, c.active_edit_step, c.is_playing as usize, c.playback as usize] {
         h = mix(h, v as u64);
     }
-    for v in speed_bits(&c.step_duration).into_iter().chain(speed_bits(&c.fade_duration)).chain([c.cycle.to_bits()]) {
+    for v in speed_bits(&c.step_duration).into_iter().chain(speed_bits(&c.fade_duration)).chain([c.cycle.to_bits(), cycle.to_bits(), c.section.to_bits()]) {
         h = mix(h, v as u64);
     }
     let default = speed_length(&c.step_duration);
@@ -135,15 +141,18 @@ fn timing_hash_with_len(c: &ChaserConfig, values_len: usize) -> u64 {
 }
 
 impl Timing {
-    /// True when `c` has exactly this timing (`lengths` = the arena).
-    fn matches(&self, c: &ChaserConfig, lengths: &[f32]) -> bool {
+    /// True when `c` with `values_len` values and the effective `cycle` has
+    /// exactly this timing (`lengths` = the arena).
+    fn matches(&self, c: &ChaserConfig, values_len: usize, cycle: f32, lengths: &[f32]) -> bool {
         let same_speed = |a: &SpeedConfig, b: &SpeedConfig| speed_bits(a) == speed_bits(b);
-        if self.values_len != c.step_values.len()
+        if self.values_len != values_len
             || self.steps_count != c.steps_count
             || self.active_edit_step != c.active_edit_step
             || self.is_playing != c.is_playing
             || self.playback != c.playback
-            || self.cycle.to_bits() != c.cycle.to_bits()
+            || self.wire_cycle.to_bits() != c.cycle.to_bits()
+            || self.cycle.to_bits() != cycle.to_bits()
+            || self.section.to_bits() != c.section.to_bits()
             || !same_speed(&self.step_duration, &c.step_duration)
             || !same_speed(&self.fade_duration, &c.fade_duration)
         {
@@ -245,18 +254,19 @@ impl Chasers {
         self.check(true);
     }
 
-    /// Id of `c`'s timing, added when new.
-    fn timing_id(&mut self, c: &ChaserConfig) -> u32 {
+    /// Id of the timing of `c` with `values_len` step values and the
+    /// effective `cycle`, added when new.
+    fn timing_id(&mut self, c: &ChaserConfig, values_len: usize, cycle: f32) -> u32 {
         if let Some(t) = self.timings.get(self.last as usize) {
-            if t.matches(c, &self.lengths) {
+            if t.matches(c, values_len, cycle, &self.lengths) {
                 return self.last;
             }
         }
-        let h = timing_hash(c);
+        let h = timing_hash(c, values_len, cycle);
         let head = self.by_hash.get(&h).copied().unwrap_or(NONE);
         let mut id = head;
         while id != NONE {
-            if self.timings[id as usize].matches(c, &self.lengths) {
+            if self.timings[id as usize].matches(c, values_len, cycle, &self.lengths) {
                 self.last = id;
                 return id;
             }
@@ -268,14 +278,16 @@ impl Chasers {
         let default = speed_length(&c.step_duration);
         self.lengths.extend((0..c.steps_count).map(|i| step_length(c, default, i)));
         self.timings.push(Timing {
-            values_len: c.step_values.len(),
+            values_len,
             steps_count: c.steps_count,
             active_edit_step: c.active_edit_step,
             is_playing: c.is_playing,
             playback: c.playback,
             step_duration: c.step_duration,
             fade_duration: c.fade_duration,
-            cycle: c.cycle,
+            cycle,
+            wire_cycle: c.cycle,
+            section: c.section,
             lengths_at,
         });
         self.same_hash.push(head);
@@ -287,7 +299,8 @@ impl Chasers {
     /// Adds a config to the tables (timing deduplicated, values appended)
     /// and returns its slot.
     pub fn add(&mut self, c: &ChaserConfig) -> (u32, u32) {
-        let timing = self.timing_id(c);
+        // Effective cycle = the config's own until `retime` applies effects.
+        let timing = self.timing_id(c, c.step_values.len(), c.cycle);
         let offset = self.values.len() as u32;
         self.values.extend_from_slice(&c.step_values);
         (timing, offset)
@@ -297,6 +310,75 @@ impl Chasers {
     pub fn assign(&mut self, i: usize, slot: (u32, u32)) {
         self.target_timing[i] = slot.0;
         self.target_values[i] = slot.1;
+    }
+
+    // ── Effect cycles ───────────────────────────
+
+    /// Sets the effective cycle of the targets in `targets` from `rules`
+    /// (chaser_cycles.rs): a target with a rule gets the derived cycle, any
+    /// other its config's own cycle. Targets keep their step values; only
+    /// the timing id changes (equal results share one lookup). Returns true
+    /// when a target's timing changed.
+    pub fn retime(&mut self, rules: &CycleRules, targets: impl Iterator<Item = usize>) -> bool {
+        // (old timing, rule) → new timing; consecutive targets usually repeat.
+        let mut memo: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut last = (NONE, NONE, NONE);
+        let mut changed = false;
+        for i in targets {
+            let Some(&t) = self.target_timing.get(i) else { continue };
+            if t == NONE {
+                continue;
+            }
+            let rule = rules.rule_of(i);
+            let id = if (t, rule) == (last.0, last.1) {
+                last.2
+            } else {
+                let id = match memo.get(&(t, rule)) {
+                    Some(&id) => id,
+                    None => {
+                        let id = self.retimed(t, rules.cycles(rule));
+                        memo.insert((t, rule), id);
+                        id
+                    }
+                };
+                last = (t, rule, id);
+                id
+            };
+            if id != t {
+                self.target_timing[i] = id;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Id of timing `t` with the effective cycle for `rule` (`None` = the
+    /// config's own cycle), added when new.
+    fn retimed(&mut self, t: u32, rule: Option<[f32; 2]>) -> u32 {
+        let old = self.timings[t as usize];
+        let at = old.lengths_at as usize;
+        let lengths = &self.lengths[at..at + old.steps_count];
+        let cycle = match rule {
+            Some(r) => derived_cycle(&old, r),
+            None => old.wire_cycle,
+        };
+        if cycle.to_bits() == old.cycle.to_bits() {
+            return t;
+        }
+        // The timing as a config (resolved lengths resolve to themselves).
+        let c = ChaserConfig {
+            step_values: Vec::new(),
+            steps_count: old.steps_count,
+            active_edit_step: old.active_edit_step,
+            is_playing: old.is_playing,
+            step_duration: old.step_duration,
+            fade_duration: old.fade_duration,
+            step_lengths: lengths.to_vec(),
+            playback: old.playback,
+            cycle: old.wire_cycle,
+            section: old.section,
+        };
+        self.timing_id(&c, old.values_len, cycle)
     }
 
     /// Drops garbage once the arena or the timing table is more than twice
@@ -486,6 +568,21 @@ impl Chasers {
     }
 }
 
+/// Effective cycle of a timing inside effects whose common cycles are
+/// `rule` (`[beat, time]`, the longest section of each unit over all its
+/// effects): the cycle of the steps' unit, or the steps' own section when it
+/// is longer (`section`, the host's f64 sum sent as f32; 0 for static
+/// steps); 0 = none. Mirrors the host's former per-channel write
+/// (`Math.max(cycleFor(sections, unit), ownLength)`, sent as f32).
+fn derived_cycle(t: &Timing, rule: [f32; 2]) -> f32 {
+    let unit = match t.step_duration.mode {
+        SpeedMode::Beat => rule[0],
+        SpeedMode::Time => rule[1],
+    };
+    let cycle = unit.max(t.section);
+    if cycle > 0.0 { cycle } else { 0.0 }
+}
+
 /// `timing_hash` of a stored timing (same words in the same order).
 fn stored_hash(t: &Timing, lengths: &[f32]) -> u64 {
     let c = ChaserConfig {
@@ -497,10 +594,11 @@ fn stored_hash(t: &Timing, lengths: &[f32]) -> u64 {
         fade_duration: t.fade_duration,
         step_lengths: lengths[t.lengths_at as usize..t.lengths_at as usize + t.steps_count].to_vec(),
         playback: t.playback,
-        cycle: t.cycle,
+        cycle: t.wire_cycle,
+        section: t.section,
     };
-    // `values_len` is the only field the config above lacks.
-    timing_hash_with_len(&c, t.values_len)
+    // Value count and effective cycle are not fields of the config above.
+    timing_hash(&c, t.values_len, t.cycle)
 }
 
 #[cfg(test)]
@@ -523,6 +621,7 @@ mod tests {
             step_lengths: (0..k % 3).map(|s| (s as f32 + 1.0) * 0.5).collect(),
             playback: Playback::from_id((k % 3) as u8),
             cycle: if k % 8 == 0 { 3.0 } else { 0.0 },
+            section: if k % 6 == 0 { 2.5 } else { 0.0 },
         }
     }
 

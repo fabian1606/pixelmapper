@@ -46,7 +46,7 @@ fn channels(count: u32, dmx: impl Fn(u32) -> u32) -> Vec<u8> {
         w.u32(members.len() as u32);
         for &i in &members { w.u32(dmx(i)); }
         w.u8(1).u8(0).u8(0).beat(1.0).beat(0.0).f32(v as f32);
-        w.u8(0).f32(0.0).u8(0);
+        w.u8(0).f32(0.0).u8(0).f32(0.0);
     }
     w.0
 }
@@ -136,13 +136,14 @@ fn modifier_ranks_and_masks_above_u16() {
 
 // ── Effects ──────────────────────────────────────
 
-/// Effects v7: one pattern effect, ranks (fixture, head, rank), mask bytes.
+/// Effects v8: one pattern effect, ranks (fixture, head, rank), mask bytes.
 fn effects(ranks: &[(u32, u32, u32)], rank_count: u32, mask_bytes: u32) -> Vec<u8> {
     let mut w = W::default();
     w.u8(EFFECTS_BIN_VERSION).u32(1);
     w.u32(0xbeef).u8(0).u32(mask_bytes);
     for _ in 0..mask_bytes { w.u8(0xff); }
     for _ in 0..2 { w.beat(4.0).u8(0).f32(0.0); }
+    w.u8(0).f32(0.0).f32(0.0); // v8: no chaser cycles
     w.u16(1);
     w.f32(0.0).f32(1.0).u8(0).u8(0).u16(0).u8(3).u8(0);
     for _ in 0..6 { w.f32(0.0); }

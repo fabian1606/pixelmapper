@@ -40,7 +40,8 @@ pub mod intensity;
 /// 10: final output in the engine (ADR 0005 D1): overrides packet 0x19, highlight packet 0x1A, `WasmEngine::set_wall_clock`.
 /// 11: no project size limit: u32 counts and indices in layout 0x14 v4, channels 0x15 v3, modifiers 0x16 v4, effects 0x17 v7.
 /// 12: edit deltas: channels delta 0x1B, layout delta 0x1C, intensity map 0x18 (replaces the factor list) + factors 0x1D.
-pub const ENGINE_ABI_VERSION: u32 = 12;
+/// 13: effects packet 0x17 v8 (chaser cycles per effect; the engine derives the member chasers' common cycle).
+pub const ENGINE_ABI_VERSION: u32 = 13;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]

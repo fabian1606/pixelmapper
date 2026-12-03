@@ -32,7 +32,7 @@ pub const MODIFIERS_BIN_VERSION: u8 = 4;
 /// Version byte of the effects packet (0x17; v5: view face byte per motion
 /// segment and per texture; v6: blend byte and timeline row per element;
 /// v7: u32 count, mask length, rank count and rank entries).
-pub const EFFECTS_BIN_VERSION: u8 = 7;
+pub const EFFECTS_BIN_VERSION: u8 = 8;
 /// Pattern rank entry head of packet 0x17: the rank applies to every head.
 pub const ALL_HEADS: u32 = 0xFFFF_FFFF;
 /// Wire value of a layout fine-byte field without a fine byte (u32).
@@ -157,7 +157,9 @@ impl<'a> Cursor<'a> {
         for _ in 0..length_count {
             step_lengths.push(self.f32()?);
         }
-        Some(ChaserConfig { step_values, steps_count, active_edit_step, is_playing, step_duration, fade_duration, step_lengths, playback, cycle })
+        // v4 (ABI 13): own steps section (effect cycles).
+        let section = self.f32()?.max(0.0);
+        Some(ChaserConfig { step_values, steps_count, active_edit_step, is_playing, step_duration, fade_duration, step_lengths, playback, cycle, section })
     }
 }
 
@@ -235,8 +237,9 @@ pub fn parse_layout(data: &[u8]) -> Option<(f32, Vec<LayoutEntry>)> {
 /// `u32 count; { u32 n; u32[] dmx; chaser }` with `chaser = u8 steps;
 /// u8 activeEditStep; u8 isPlaying; speed stepDuration; speed fadeDuration;
 /// f32[steps] values; u8 playback; f32 cycle; u8 lengthCount;
-/// f32[lengthCount] stepLengths` (v2 appended the last four fields; v3
-/// widened the counts and DMX indices to u32, ABI 11).
+/// f32[lengthCount] stepLengths; f32 section` (v2 appended playback to the
+/// lengths; v3 widened the counts and DMX indices to u32, ABI 11; v4 appended
+/// the own steps section, ABI 13).
 pub fn parse_channels_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn parse(c: &mut Cursor) -> Option<Vec<ChannelEntry>> {
         let count = c.count(4)?;
@@ -458,6 +461,7 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 /// Parses effects (motion + texture layers of the effect editor):
 /// `u8 version(7); u32 count; { u32 key; u8 nTypes; u8[] types;
 /// u32 maskBytes; u8[] mask; timing motion; timing texture;
+/// u8 hasChaserCycle; f32 chaserCycleBeats; f32 chaserCycleMs;
 /// u16 nSegments; segment[]; u16 nTextures; texture[] }` with
 /// `timing = speed; u8 playback; f32 cycle`,
 /// `segment = f32 start, end; u8 view; u8 blend; u16 row; u8 kind; u8 front; f32 originX, originY,
@@ -470,8 +474,9 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 /// f32[8] params`. `view` is the element's view face (`ViewFace::from_id`,
 /// unknown = top): a segment's origin / target / ranks and a texture's area
 /// are in that face's canvas coordinates. `blend` = `ElementBlend::from_id`,
-/// `row` = timeline row (0 = top); elements composite bottom → top. Only
-/// version 7 is accepted. See
+/// `row` = timeline row (0 = top); elements composite bottom → top. The
+/// chaser cycles (v8, chaser_cycles.rs) restart the steps of the effect's
+/// channels; flag 0 = none. Only version 8 is accepted. See
 /// architecture/binary-protocol.md.
 pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn segment(c: &mut Cursor) -> Option<Segment> {
@@ -560,6 +565,10 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
             let fixture_mask = c.fixture_mask()?;
             let motion = c.layer_timing()?;
             let texture_timing = c.layer_timing()?;
+            // v8: chaser cycles (u8 flag; f32 beats; f32 ms).
+            let has_chaser_cycle = c.u8()? != 0;
+            let cycle_pair = [c.f32()?.max(0.0), c.f32()?.max(0.0)];
+            let chaser_cycle = has_chaser_cycle.then_some(cycle_pair);
             let n_segments = c.u16()? as usize;
             let mut segments = Vec::with_capacity(n_segments);
             for _ in 0..n_segments {
@@ -576,7 +585,7 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
             // elements of one row keep their order; seeds stay per index).
             segments.sort_by(|a, b| b.row.cmp(&a.row));
             textures.sort_by(|a, b| b.row.cmp(&a.row));
-            out.push(EffectDef { key, channel_types, fixture_mask, motion, texture: texture_timing, segments, textures });
+            out.push(EffectDef { key, channel_types, fixture_mask, motion, texture: texture_timing, chaser_cycle, segments, textures });
         }
         Some(out)
     }

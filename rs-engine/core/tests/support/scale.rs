@@ -118,6 +118,7 @@ pub fn static_chaser(value: u8) -> ChaserConfig {
         step_lengths: vec![],
         playback: Playback::Loop,
         cycle: 0.0,
+        section: 0.0,
     }
 }
 
@@ -133,6 +134,7 @@ pub fn playing_chaser(steps: [u8; STEPS]) -> ChaserConfig {
         step_lengths: vec![],
         playback: Playback::Loop,
         cycle: 0.0,
+        section: 0.0,
     }
 }
 
@@ -285,7 +287,7 @@ pub fn texture(kind: TextureKind, key: u32) -> Texture {
 /// An effect on every fixture with `segments` and `textures` (4-beat loops).
 pub fn effect(key: u32, segments: Vec<Segment>, textures: Vec<Texture>) -> EffectDef {
     let timing = LayerTiming { speed: beat_speed(4.0), playback: Playback::Loop, cycle: 0.0 };
-    EffectDef { key, channel_types: vec![], fixture_mask: None, motion: timing, texture: timing, segments, textures }
+    EffectDef { key, channel_types: vec![], fixture_mask: None, motion: timing, texture: timing, chaser_cycle: None, segments, textures }
 }
 
 /// Case "1 effect with a segment".

@@ -29,6 +29,8 @@ use std::collections::HashMap;
 // Render internals (declared here so lib.rs stays untouched; files in src/).
 #[path = "chasers.rs"]
 pub mod chasers;
+#[path = "chaser_cycles.rs"]
+pub mod chaser_cycles;
 #[path = "layout.rs"]
 pub mod layout;
 #[path = "modifiers.rs"]
@@ -41,6 +43,7 @@ pub use layout_job::{LayoutJob, PreparedLayout};
 
 use crate::beat_clock::BeatClock;
 use chasers::Chasers;
+use chaser_cycles::CycleRules;
 use crate::speed_layer::SpeedLayer;
 use crate::distribution::Distribution;
 use crate::effects::{render_effects, EffectDef, EffectsCache, EffectsFrame};
@@ -284,6 +287,8 @@ pub struct EffectEngine {
     runtime: Box<dyn ModifierRuntime>,
     /// Chaser configs of the targets (compact store, chasers.rs).
     chasers: Chasers,
+    /// Effect cycle per target (chaser_cycles.rs), from `effects` and the layout.
+    chaser_rules: CycleRules,
     /// Static per-target tables of the layout (layout.rs).
     layout: LayoutIndex,
     /// Bumped on every layout sync (invalidates plans and sample caches).
@@ -412,6 +417,7 @@ impl EffectEngine {
             views: ViewCache::default(),
             runtime,
             chasers: Chasers::default(),
+            chaser_rules: CycleRules::default(),
             layout: LayoutIndex::default(),
             layout_rev: 0,
             slot_rev: 0,
@@ -648,6 +654,9 @@ impl EffectEngine {
     /// Updates chaser configs of channels (a DMX slot shared by several
     /// targets updates the last of them, as before).
     pub fn sync_channels(&mut self, entries: Vec<ChannelEntry>) {
+        // Targets given a config: their effect cycles are applied below.
+        let mut assigned: Vec<usize> = Vec::new();
+        let track = !self.chaser_rules.is_empty();
         for entry in &entries {
             // One arena range per entry, added on its first known slot.
             let mut slot = None;
@@ -658,7 +667,13 @@ impl EffectEngine {
                 }
                 let s = *slot.get_or_insert_with(|| self.chasers.add(&entry.chaser));
                 self.chasers.assign(i as usize, s);
+                if track {
+                    assigned.push(i as usize);
+                }
             }
+        }
+        if track {
+            self.chasers.retime(&self.chaser_rules, assigned.into_iter());
         }
         // Entries own their index and value lists: freed off this thread.
         par::drop_later(entries);
@@ -693,9 +708,29 @@ impl EffectEngine {
         self.sample_caches.retain(|k, _| keys.contains(k));
     }
 
-    /// Replaces the effect list (packet 0x17).
+    /// Replaces the effect list (packet 0x17). The chasers' effect cycles
+    /// follow when the effects' types, masks or chaser cycles changed.
     pub fn sync_effects(&mut self, effects: Vec<EffectDef>) {
+        let same = chaser_cycles::same_inputs(&self.effects, &effects);
         self.effects = effects;
+        if !same {
+            self.apply_chaser_cycles();
+        }
+    }
+
+    /// Re-derives every target's effect cycle (chaser_cycles.rs) from the
+    /// effects and the layout and retimes the chasers. Nothing to do while
+    /// no effect carries chaser cycles, before or after.
+    pub(crate) fn apply_chaser_cycles(&mut self) {
+        let rules = CycleRules::build(&self.effects, &self.targets);
+        if rules.is_empty() && self.chaser_rules.is_empty() {
+            return;
+        }
+        self.chaser_rules = rules;
+        if self.chasers.retime(&self.chaser_rules, 0..self.chasers.len()) {
+            self.chasers.maybe_compact();
+            self.slot_rev += 1;
+        }
     }
 
     /// Re-enables disabled instances (e.g. after plugins were (re)loaded).
