@@ -237,7 +237,6 @@ const hasAnyOverride = computed(() => (engineStore.overrideMap?.size ?? 0) > 0);
       <UniversePanel
         v-if="totalUniverses > 0"
         ref="universePanelRef"
-        :key="selectedUniverse"
         :universe="selectedUniverse"
         :active="props.active"
         :default-expanded="true"
