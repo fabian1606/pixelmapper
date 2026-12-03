@@ -33,6 +33,7 @@ use super::clock::{SystemClock, WallClock};
 use super::command::EngineCommand;
 use super::core::{BackgroundJob, EngineCore, Frame};
 use super::events::{EngineEvent, FailureKind};
+use super::pool_governor::{PoolChange, PoolGovernor};
 use super::preview::{encode_preview, PreviewGate};
 use super::sinks::{ArtNetLink, Emit, SerialResolver, SinkEnv, SinkSet};
 use super::stages::{us_since, StageReport, TickSample, TickStages, CMD_JOB_INSTALL, CMD_MODIFIERS, CMD_OTHER};
@@ -252,6 +253,8 @@ struct EngineThread<R: Renderer> {
     stages: Arc<Mutex<TickStages>>,
     /// Stage times of the tick in progress.
     sample: TickSample,
+    /// Demotes the real-time render pool while frames overrun.
+    governor: PoolGovernor,
     subscribed: bool,
     /// Rendering paused after repeated panics, until the next engine command.
     halted: bool,
@@ -291,6 +294,7 @@ impl<R: Renderer> EngineThread<R> {
             timing,
             stages,
             sample: TickSample::default(),
+            governor: PoolGovernor::new(Instant::now()),
             subscribed: false,
             halted: false,
             consecutive_panics: 0,
@@ -319,7 +323,9 @@ impl<R: Renderer> EngineThread<R> {
                 break;
             }
             self.sample.0[1] = us_since(woke);
-            self.frame();
+            if self.frame() {
+                self.govern_pool();
+            }
             let tail = Instant::now();
             self.sinks.poll_stats(tail, &mut self.events);
             self.activity.set_active(self.sinks.is_active());
@@ -473,10 +479,20 @@ impl<R: Renderer> EngineThread<R> {
         }
     }
 
-    /// Renders, feeds the sinks and maybe the UI.
-    fn frame(&mut self) {
+    /// Feeds the render time of the tick to the pool governor.
+    fn govern_pool(&mut self) {
+        let render = Duration::from_secs_f64(f64::from(self.sample.0[2].max(0.0)) / 1e6);
+        match self.governor.tick(render, Instant::now()) {
+            Some(PoolChange::Demoted) => eprintln!("[engine] frames do not fit the tick: render pool back to normal scheduling"),
+            Some(PoolChange::Promoted) => eprintln!("[engine] render pool on real-time scheduling again (retry)"),
+            None => {}
+        }
+    }
+
+    /// Renders, feeds the sinks and maybe the UI; true when a frame was rendered.
+    fn frame(&mut self) -> bool {
         if self.halted {
-            return;
+            return false;
         }
         let now_ms = self.config.clock.now_ms();
         let Self { renderer, sinks, gate, outbox, subscribed, sample, .. } = self;
@@ -500,8 +516,14 @@ impl<R: Renderer> EngineThread<R> {
             self.sample.set_engine(&st);
         }
         match rendered {
-            Ok(()) => self.consecutive_panics = 0,
-            Err(p) => self.on_panic(FailureKind::Render, &panic_message(p.as_ref()), now_ms),
+            Ok(()) => {
+                self.consecutive_panics = 0;
+                true
+            }
+            Err(p) => {
+                self.on_panic(FailureKind::Render, &panic_message(p.as_ref()), now_ms);
+                false
+            }
         }
     }
 

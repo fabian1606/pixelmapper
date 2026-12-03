@@ -1,6 +1,7 @@
 //! Native Art-Net sink: the bridge-session half.
 //!
-//! One task per [`ArtNetOutput`](super::artnet::ArtNetOutput) opens a client
+//! One task per [`ArtNetOutput`](super::artnet::ArtNetOutput), on the
+//! engine's real-time output thread (`output_runtime.rs`), opens a client
 //! session on the in-process bridge core (`pmnet_bridge::bridge`, the same
 //! core `artnet.rs` serves to the webview), does the contract handshake and
 //! then forwards what the engine thread puts into the [`FrameSlot`]: the
@@ -33,6 +34,7 @@ use bytes::Bytes;
 use serde_json::Value;
 
 use super::artnet::FrameSlot;
+use super::output_runtime::output_runtime;
 use super::Emit;
 use crate::engine::clock::system_now_ms;
 use crate::engine::events::EngineEvent;
@@ -54,14 +56,17 @@ pub trait ArtNetLink: Send + Sync {
 /// Resolves the bridge lazily (the app creates it on first use).
 pub type BridgeSource<B> = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Bridge<B>> + Send>> + Send + Sync>;
 
-/// [`ArtNetLink`] on a bridge core, with its tasks on a Tokio runtime.
+/// [`ArtNetLink`] on a bridge core: the bridge is resolved on `runtime` (the
+/// app's), the session loop and the bridge session it opens run on the
+/// engine's output thread (`output_runtime.rs`).
 pub struct BridgeLink<B: NetBackend> {
+    /// Runtime the bridge is resolved (and created) on.
     runtime: tokio::runtime::Handle,
     bridge: BridgeSource<B>,
 }
 
 impl<B: NetBackend> BridgeLink<B> {
-    /// A link whose sessions run on `runtime` and connect to the bridge `bridge` resolves to.
+    /// A link to the bridge `bridge` resolves on `runtime`; sessions run on the output thread.
     pub fn new(runtime: tokio::runtime::Handle, bridge: BridgeSource<B>) -> Self {
         Self { runtime, bridge }
     }
@@ -79,9 +84,13 @@ impl<B: NetBackend> BridgeLink<B> {
 impl<B: NetBackend> ArtNetLink for BridgeLink<B> {
     fn start(&self, slot: Arc<FrameSlot>, emit: Emit) {
         let source = Arc::clone(&self.bridge);
+        let output = output_runtime();
+        // The bridge is resolved (and created on first use) on its own
+        // runtime; the session loop runs on the output thread, so the bridge
+        // session it opens (`tokio::spawn` in `connect`) runs there too.
         self.runtime.spawn(async move {
             let bridge = source().await;
-            run(bridge, slot, emit).await;
+            output.spawn(run(bridge, slot, emit));
         });
     }
 }

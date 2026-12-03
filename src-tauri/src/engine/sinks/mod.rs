@@ -30,6 +30,7 @@
 pub mod artnet;
 pub mod artnet_link;
 pub mod esp_protocol;
+pub mod output_runtime;
 pub mod serial_esp;
 pub mod serial_port_writer;
 

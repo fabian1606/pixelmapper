@@ -14,10 +14,17 @@
 //! - An edit stream while it runs: channel deltas 0x1B (10/s), layout deltas
 //!   0x1C (4/s), fader factors 0x1D (20/s), a full layout 0x14 every 15 s.
 //!
+//! - The listener runs with real-time scheduling: it stands for the nodes
+//!   (separate devices), so a starved listener's socket overflow is not
+//!   counted as lost output (`PM_SHOW_LISTENER=plain` for default scheduling).
+//!
 //! Reports, per 15 s window and overall: engine frame interval p50/p99/max
 //! and overruns (`EngineHandle::timing`, last 1,024 intervals), the tick's
 //! stage timings and process CPU (`EngineHandle::stages`, `stages.rs`),
-//! ArtDmx rate per universe and losses, preview rate. Reports only; fails on engine /
+//! ArtDmx rate per universe and losses, frame sets handed to the bridge per
+//! second (`sink.stats`), preview rate, two responsiveness probes (a 10 ms
+//! sleep loop at default and at user-interactive QoS: wake-up lateness) and
+//! the process CPU per 50 ms window (bursts). Reports only; fails on engine /
 //! sink errors or a silent universe.
 //!
 //! Run (release; generate the packets first, ~100 MB, not committed):
@@ -64,6 +71,9 @@ struct ShowUi {
     errors: Mutex<Vec<String>>,
     plugin_errors: AtomicU64,
     last_stats: Mutex<Option<Value>>,
+    /// Sum of `sink.stats` fps / drops and the number of stats events (frame
+    /// sets handed to the bridge per second over the run; reset after warm-up).
+    stats_sum: Mutex<(f64, u64, u64)>,
 }
 
 impl UiChannel for ShowUi {
@@ -82,7 +92,14 @@ impl UiChannel for ShowUi {
         } else if json.contains("sink.error") || json.contains("engine.failed") {
             self.errors.lock().unwrap().push(json);
         } else if json.contains("sink.stats") {
-            *self.last_stats.lock().unwrap() = serde_json::from_str(&json).ok();
+            let v: Option<Value> = serde_json::from_str(&json).ok();
+            if let Some(v) = &v {
+                let mut sum = self.stats_sum.lock().unwrap();
+                sum.0 += v["fps"].as_f64().unwrap_or(0.0);
+                sum.1 += v["drops"].as_u64().unwrap_or(0);
+                sum.2 += 1;
+            }
+            *self.last_stats.lock().unwrap() = v;
         }
         Ok(())
     }
@@ -128,6 +145,39 @@ fn listen(socket: UdpSocket, counters: Arc<Mutex<Counters>>, stop: Arc<AtomicBoo
         if buf[18..(18 + len).min(n)].iter().any(|&v| v != 0) {
             c.non_zero[pa] = true;
         }
+    }
+}
+
+// ── Responsiveness probe ─────────────────────────────
+
+/// A thread at default scheduling (or user-interactive QoS, the class of the
+/// app's UI threads, with `interactive`) that sleeps 10 ms in a loop and records
+/// how late each wake-up is (µs), until `stop`: how the rest of the system
+/// fares next to the engine's real-time threads.
+fn probe(lateness: Arc<Mutex<Vec<f64>>>, stop: Arc<AtomicBool>, interactive: bool) {
+    const PERIOD: Duration = Duration::from_millis(10);
+    if interactive {
+        crate::engine::activity::set_user_interactive_qos();
+    }
+    while !stop.load(Ordering::Relaxed) {
+        let t = Instant::now();
+        std::thread::sleep(PERIOD);
+        let late = t.elapsed().saturating_sub(PERIOD).as_secs_f64() * 1e6;
+        lateness.lock().unwrap().push(late);
+    }
+}
+
+/// Process CPU per 50 ms window (cores busy), sampled on a real-time thread
+/// until `stop`: shows whether the process ever takes every core in a burst.
+fn cpu_sampler(windows: Arc<Mutex<Vec<f64>>>, stop: Arc<AtomicBool>) {
+    const WINDOW_LEN: Duration = Duration::from_millis(50);
+    crate::engine::activity::raise_thread_priority(crate::engine::timer::FRAME_PERIOD, Duration::from_millis(1));
+    let (mut t, mut cpu) = (Instant::now(), crate::engine::stages::process_cpu_seconds());
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(WINDOW_LEN);
+        let (now, c) = (Instant::now(), crate::engine::stages::process_cpu_seconds());
+        windows.lock().unwrap().push((c - cpu) / now.duration_since(t).as_secs_f64());
+        (t, cpu) = (now, c);
     }
 }
 
@@ -178,7 +228,11 @@ fn native_show_one_million_channels() {
 
     // Listener on a free loopback port with a large receive buffer.
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP)).expect("udp socket");
-    let _ = socket.set_recv_buffer_size(8 << 20);
+    // The largest receive buffer the kernel grants (8 MB requests fail
+    // against `kern.ipc.maxsockbuf` and left the 786 KB default: less than
+    // one frame set of ArtDmx, so a briefly preempted listener lost packets).
+    let rcvbuf = [8usize << 20, 7 << 20, 6 << 20, 4 << 20, 2 << 20].into_iter().find(|&n| socket.set_recv_buffer_size(n).is_ok()).unwrap_or(0);
+    eprintln!("[native-show] listener receive buffer {} KB (asked {} KB)", socket.recv_buffer_size().unwrap_or(0) >> 10, rcvbuf >> 10);
     socket.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).expect("bind loopback");
     let socket: UdpSocket = socket.into();
     socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
@@ -187,7 +241,16 @@ fn native_show_one_million_channels() {
     let stop = Arc::new(AtomicBool::new(false));
     let listener = {
         let (c, s) = (counters.clone(), stop.clone());
-        std::thread::spawn(move || listen(socket, c, s))
+        std::thread::spawn(move || {
+            // The listener stands for the nodes (separate devices with their
+            // own CPU): real-time scheduling, so a starved listener's socket
+            // overflow is not counted as lost output.
+            // `PM_SHOW_LISTENER=plain`: default scheduling (cost attribution).
+            if !std::env::var("PM_SHOW_LISTENER").is_ok_and(|v| v == "plain") {
+                crate::engine::activity::raise_thread_priority(crate::engine::timer::FRAME_PERIOD, crate::engine::timer::COMPUTATION_BUDGET);
+            }
+            listen(socket, c, s)
+        })
     };
 
     // Real backend on loopback; `ip` routes go to the listener.
@@ -253,8 +316,27 @@ fn native_show_one_million_channels() {
         })
     };
 
+    // Responsiveness probes at default and user-interactive QoS (cleared after warm-up).
+    let probes: Vec<(&str, Arc<Mutex<Vec<f64>>>, std::thread::JoinHandle<()>)> = [("default QoS", false), ("user-interactive QoS", true)]
+        .into_iter()
+        .map(|(name, interactive)| {
+            let lateness = Arc::new(Mutex::new(Vec::new()));
+            let (l, s) = (lateness.clone(), preview_stop.clone());
+            (name, lateness, std::thread::spawn(move || probe(l, s, interactive)))
+        })
+        .collect();
+
+    let cpu_windows: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+    let sampler = {
+        let (w, s) = (cpu_windows.clone(), preview_stop.clone());
+        std::thread::spawn(move || cpu_sampler(w, s))
+    };
+
     // Warm-up (load + first frames), then the measured run with the edit stream.
     std::thread::sleep(Duration::from_secs(8));
+    probes.iter().for_each(|(_, l, _)| l.lock().unwrap().clear());
+    cpu_windows.lock().unwrap().clear();
+    *ui.stats_sum.lock().unwrap() = (0.0, 0, 0);
     eprintln!("[native-show] {universes} universes, plugins compiled+queued in {plugins_ms} ms, warm-up timing {:?}", engine.timing());
     let reset = |c: &Arc<Mutex<Counters>>| {
         let mut c = c.lock().unwrap();
@@ -324,6 +406,19 @@ fn native_show_one_million_channels() {
     stop.store(true, Ordering::Relaxed);
     preview_stop.store(true, Ordering::Relaxed);
     let stats = ui.last_stats.lock().unwrap().clone();
+    let stats_sum = *ui.stats_sum.lock().unwrap();
+    sampler.join().unwrap();
+    let mut cpu_windows = cpu_windows.lock().unwrap().clone();
+    cpu_windows.sort_by(f64::total_cmp);
+    let lateness: Vec<(&str, Vec<f64>)> = probes
+        .into_iter()
+        .map(|(name, l, handle)| {
+            handle.join().unwrap();
+            let mut late = l.lock().unwrap().clone();
+            late.sort_by(f64::total_cmp);
+            (name, late)
+        })
+        .collect();
     let errors = ui.errors.lock().unwrap().clone();
     let plugin_errors = ui.plugin_errors.load(Ordering::Relaxed);
     puller.join().unwrap();
@@ -356,6 +451,22 @@ fn native_show_one_million_channels() {
     eprintln!("[native-show] previews sent {:.1}/s, pulled+acked {:.1}/s; last preview {} B DMX, {lit} non-zero; plugin errors {plugin_errors}", pv as f64 / wall, pp as f64 / wall, dmx.len());
     eprintln!("[native-show] stages over the run's last {} ticks: {stages}", stages.ticks);
     eprintln!("[native-show] last sink.stats {}", stats.map(|s| s.to_string()).unwrap_or_default());
+    eprintln!(
+        "[native-show] frame sets handed to the bridge {:.1}/s, replaced before sending {:.1}/s (sink.stats over {} s)",
+        stats_sum.0 / stats_sum.2.max(1) as f64, stats_sum.1 as f64 / stats_sum.2.max(1) as f64, stats_sum.2
+    );
+    if !cpu_windows.is_empty() {
+        eprintln!(
+            "[native-show] process cores busy per 50 ms: p50 {:.2} p99 {:.2} max {:.2}; windows above 7 cores {}",
+            pct(&cpu_windows, 0.5), pct(&cpu_windows, 0.99), cpu_windows[cpu_windows.len() - 1], cpu_windows.iter().filter(|&&c| c > 7.0).count()
+        );
+    }
+    for (name, late) in lateness.iter().filter(|(_, l)| !l.is_empty()) {
+        eprintln!(
+            "[native-show] probe (10 ms sleep, {name}) lateness p50 {:.2} p99 {:.2} max {:.2} ms over {} wake-ups, {} later than 20 ms",
+            pct(late, 0.5) / 1e3, pct(late, 0.99) / 1e3, late[late.len() - 1] / 1e3, late.len(), late.iter().filter(|&&l| l > 20e3).count()
+        );
+    }
     let (race, errors): (Vec<String>, Vec<String>) = errors.into_iter().partition(|e| e.contains("malformed JSON"));
     if !race.is_empty() {
         eprintln!("[native-show] WARNING: empty first dmxRoutes (known sink start-up race): {}", race.len());

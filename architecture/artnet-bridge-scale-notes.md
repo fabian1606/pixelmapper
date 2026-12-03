@@ -89,3 +89,21 @@ listener with an 8 MiB `SO_RCVBUF`; losses = ArtDmx sequence gaps (the bridge in
   chunked sends (3.).
 - Not covered: a real NIC (where `SO_SNDBUF`, `ENOBUFS`/`WouldBlock` and the 1 Gbit/s link apply), Linux, and
   real nodes. On loopback nothing was dropped, so items 1, 2, 4 are untested here.
+
+## Scheduling of the session task (native engine, `perf/million-channels`)
+
+The bridge runs a session's DMX routing and sending inside the session task that `Bridge::connect` spawns with
+`tokio::spawn` (`bridge/session.rs:154`), i.e. on whatever runtime the caller is on. With real-time render workers
+in the desktop engine, that task on Tauri's default-QoS runtime lost its cores: 23–39 ArtDmx/s per universe instead
+of 41 (performance-baseline.md → *Real-time pool without starving Art-Net*). **Fixed on our side** without touching
+the bridge: the engine opens its session from its own real-time output thread (`src-tauri/src/engine/sinks/
+output_runtime.rs`), so the session task lands there. Cost measured there: one burst of 1,960 ArtDmx = 7.9 ms p50
+(10.7 max) of one core every 22.7 ms, ~30 % of a core (≈ 4 µs per packet incl. routing, sequence lock, two
+allocations and the syscall).
+
+Proposals for the bridge repo (none needed for 1M on loopback today):
+8. **Document (or make explicit) where the session task runs**, e.g. `Bridge::connect_on(handle, info)`, so an
+   embedder can choose the runtime deliberately instead of relying on `tokio::spawn`'s context.
+9. **Cut the per-packet cost** (items 4–5 above): at ~4 µs per ArtDmx the burst is the single largest block of
+   real-time CPU after rendering; a reused encode buffer and one sequence lock per batch would roughly halve it on
+   macOS (no `sendmmsg`), which shortens the time the output thread holds a core at real-time priority.
