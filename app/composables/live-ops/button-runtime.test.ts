@@ -31,6 +31,11 @@ vi.mock('~/components/engine/composables/preset-activation', () => ({
   releaseFlashPreset: () => calls.push('flash-'),
   stopEverything: () => { calls.push('stopEverything'); engineStore.selectedPresetId = null; },
 }));
+// Step back restores preset + layers through `setActiveState` (no layers in these tests).
+vi.mock('~/components/engine/composables/layer-activation', () => ({
+  setActiveState: (id: string | null) => { calls.push(`preset:${id}`); engineStore.selectedPresetId = id; },
+  toggleLayer: (id: string) => calls.push(`toggleLayer:${id}`),
+}));
 const colorOverrides = new Map<string, { r: number; g: number; b: number }>();
 vi.mock('./color-override-ops', () => ({
   getColorOverride: (id: string | null) => (id ? colorOverrides.get(id) ?? null : null),

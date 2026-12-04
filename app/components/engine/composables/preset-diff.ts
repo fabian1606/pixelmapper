@@ -18,6 +18,7 @@ import {
 import {
   chaserConfigDiffers,
   effectContentFingerprint,
+  effectHasContent,
   effectSlotKey,
   slotKeyFixture,
   snapshotChaserConfig,
@@ -56,7 +57,24 @@ interface PresetEffectEntry {
   fixtureIds: (string | number)[];
 }
 
-function buildPresetIndex(activePreset: Preset): {
+/** Options of `extractCategories`. */
+export interface ExtractOptions {
+  /**
+   * Also emit `steps` effects that only hold step gradients (and compare
+   * them against the preset's). Off for saving ordinary presets, which keep
+   * gradients baked into their channel rows; on for the unsaved changes, so
+   * a programmed gradient can become a values layer (preset-layers plan
+   * §4.2) and an applied gradient layer is not an unsaved change.
+   */
+  stepGradients?: boolean;
+}
+
+/** True when an effect takes part in the diff (see `ExtractOptions`). */
+function counts(effect: Effect, stepGradients: boolean): boolean {
+  return stepGradients ? effectHasContent(effect) : !isEffectEmpty(effect);
+}
+
+function buildPresetIndex(activePreset: Preset, stepGradients: boolean): {
   channels: Map<string, PresetChannelSnapshot>;
   effects: Map<string, PresetEffectEntry>;
 } {
@@ -66,7 +84,7 @@ function buildPresetIndex(activePreset: Preset): {
   const effects = new Map<string, PresetEffectEntry>();
 
   for (const cat of activePreset.categories) {
-    const effect = cat.effect && !isEffectEmpty(cat.effect) ? cat.effect : null;
+    const effect = cat.effect && counts(cat.effect, stepGradients) ? cat.effect : null;
     const entry = effect ? { effect, fixtureIds: cat.fixtureIds } : null;
     for (const fixId of cat.fixtureIds) {
       for (const ch of cat.channels) {
@@ -198,6 +216,16 @@ function upsertEffectRow(
   }
 }
 
+/** `${fixtureId}|${type}` of every channel row in the diff so far. */
+function channelChangeKeys(groupMap: Map<string, GroupEntry>): Set<string> {
+  const keys = new Set<string>();
+  for (const entry of groupMap.values()) {
+    if (entry.channels.length === 0) continue;
+    for (const id of entry.fixtureIds) keys.add(`${id}|${entry.type}`);
+  }
+  return keys;
+}
+
 /** True when two fixture lists hold the same ids (order ignored). */
 function sameFixtureSet(a: readonly (string | number)[], b: readonly (string | number)[]): boolean {
   if (a.length !== b.length) return false;
@@ -221,12 +249,16 @@ function diffEffects(
   presetEffects: Map<string, PresetEffectEntry>,
   activePreset: Preset | null,
   groupMap: Map<string, GroupEntry>,
+  stepGradients: boolean,
 ): void {
   // `effectSlotKey` keys covered by a live, non-empty effect.
   const covered = new Set<string>();
+  // `${fixtureId}|${type}` of the channel rows already in the diff; built
+  // lazily, only for gradient-only effects (see below).
+  let changedChannels: Set<string> | null = null;
 
   for (const effect of effects) {
-    if (isEffectEmpty(effect)) continue;
+    if (!counts(effect, stepGradients)) continue;
     const relevant = effect.fixtureIds.filter(id => fixtureMap.has(id));
     if (relevant.length === 0) continue;
     for (const id of relevant) covered.add(effectSlotKey(id, effect));
@@ -234,6 +266,15 @@ function diffEffects(
     if (activePreset) {
       const entries = new Set(relevant.map(id => presetEffects.get(effectSlotKey(id, effect))));
       const [only] = entries;
+      // A gradient-only effect the preset has no effect row for: ordinary
+      // presets store gradients baked into their channel rows, so the
+      // gradient is a change only where those values differ (it is then
+      // listed with the channel rows, and can become a values layer).
+      if (entries.size === 1 && !only && isEffectEmpty(effect)) {
+        changedChannels ??= channelChangeKeys(groupMap);
+        const type = presetTypeForEffectCategory(effect.category);
+        if (!relevant.some(id => changedChannels!.has(`${id}|${type}`))) continue;
+      }
       const unchanged = entries.size === 1 && !!only
         && sameFixtureSet(only.fixtureIds.filter(id => fixtureMap.has(id)), relevant)
         && effectContentFingerprint(only.effect) === effectContentFingerprint(effect);
@@ -269,23 +310,25 @@ function diffEffects(
  *
  * When `activePreset` is provided the result only contains rows that *differ*
  * from the preset, making it suitable for the "unsaved changes" UI and for
- * variants.
+ * variants. `opts.stepGradients` adds gradient-only `steps` effect rows.
  */
 export function extractCategories(
   fixtures: Fixture[],
   effects: readonly Effect[] = [],
   activePreset: Preset | null = null,
-  nodes?: SceneNode[]
+  nodes?: SceneNode[],
+  opts: ExtractOptions = {},
 ): PresetCategory[] {
+  const stepGradients = opts.stepGradients === true;
   const groupMap = new Map<string, GroupEntry>();
   const fixtureMap = new Map<string | number, string>(fixtures.map((f) => [f.id, f.name]));
 
   const { channels: presetChannels, effects: presetEffects } = activePreset
-    ? buildPresetIndex(activePreset)
+    ? buildPresetIndex(activePreset, stepGradients)
     : { channels: new Map(), effects: new Map() };
 
   diffChannels(fixtures, fixtureMap, presetChannels, activePreset, groupMap);
-  diffEffects(effects, fixtureMap, presetEffects, activePreset, groupMap);
+  diffEffects(effects, fixtureMap, presetEffects, activePreset, groupMap, stepGradients);
 
   return Array.from(groupMap.values()).map(({ type, fixtureIds, fixtureNames, channels, effect }) => {
     const row: PresetCategory = {

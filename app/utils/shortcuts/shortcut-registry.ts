@@ -43,6 +43,8 @@ export const SHORTCUTS = [
   { id: 'design.renameFixture', label: 'Rename Fixture', scope: 'design', defaults: [{ key: 'F2' }] },
   { id: 'design.savePreset', label: 'Create Preset', scope: 'design', defaults: [{ key: 'p', shift: true }] },
   { id: 'design.overwritePreset', label: 'Overwrite Active Preset', scope: 'design', defaults: [{ key: 's', shift: true }] },
+  // Saves the layer of the effect panel's current tab (Values / Motion / Texture).
+  { id: 'design.saveLayer', label: 'Create Layer from Current Tab', scope: 'design', defaults: [{ key: 'l', shift: true }] },
   // View faces of the 2D canvas (view cube); only active while the cube shows.
   // Digits 1–6 walk round the cube: top, front, right, back, left, bottom.
   { id: 'view.top', label: 'Top View', scope: 'design', defaults: [{ key: '1' }] },

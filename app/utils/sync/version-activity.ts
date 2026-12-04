@@ -44,6 +44,10 @@ export const COMMAND_LABELS: Readonly<Record<string, string>> = {
   UpdatePresetMetadata: 'Edit preset',
   SetActivePreset: 'Switch preset',
   'preset.set': 'Switch preset',
+  SaveLayerPreset: 'Save layer',
+  UpdateLayerContent: 'Update layer',
+  SetActiveLayers: 'Switch layers',
+  'layers.set': 'Switch layers',
   // Engine
   'engine.bpm': 'Change BPM',
   'engine.speed': 'Change speed',

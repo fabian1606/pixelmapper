@@ -38,8 +38,10 @@ const emit = defineEmits<{
 
     <button
       class="p-2 rounded-md transition-colors text-muted-foreground hover:text-red-500 hover:bg-muted"
+      type="button"
       @click="emit('stopAllOrSelected')"
       :title="stopAllTooltip"
+      :aria-label="stopAllTooltip"
     >
       <OctagonX class="size-5" />
     </button>

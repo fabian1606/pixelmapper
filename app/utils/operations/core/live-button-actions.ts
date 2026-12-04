@@ -41,7 +41,7 @@ const DurationSchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('beats'), beats: z.number().positive() }),
   z.object({ mode: z.literal('time'), ms: z.number().positive() }),
   z.object({ mode: z.literal('once') }).describe('One pass of the preset\'s slowest modifier (presets only).'),
-]).describe('How long a press/double/long/release action lasts (default forever). Ignored for hold/toggle and instant actions (page switch, position recall, stop-all).');
+]).describe('How long a press/double/long/release action lasts (default forever; a timed select removes the target again after the time). Ignored for hold/toggle and instant actions (page switch, position recall, stop-all, clear-selection).');
 
 /** Hold time of a long press. */
 const HoldSchema = z.discriminatedUnion('mode', [
@@ -92,7 +92,8 @@ export const BUTTON_ACTIONS_DOC = [
   '  Triggers: press | double | long | hold (while held) | release | toggle (press on, press off). Duration (press/double/long/release): forever (default) | { mode: "beats", beats } | { mode: "time", ms } | once (presets).',
   '  A single `mapping` on a button is the shortcut for one action with a fitting trigger: trigger param → "hold" (press + release edge),',
   '  bool param "latch" → "toggle", bool "hold" → "hold", speed with behavior "hold" → "hold", otherwise the UI default',
-  '  (flash/overwrite presets, strobe/blind/blackout, channel, dimmer-group → "hold"; stop-all → "long"; the rest → "press").',
+  '  (flash/overwrite presets (also flash layer presets), strobe/blind/blackout, channel, dimmer-group → "hold"; select → "toggle"; stop-all → "long";',
+  '  the rest → "press", e.g. clear-selection, an instant action).',
   '  `appearance` { active: full|blink|pulse, inactive: dim|off|full } and `inputs` { key: "KeyB", midi: { type: note|cc, channel, number } } are buttons only.',
 ].join('\n');
 

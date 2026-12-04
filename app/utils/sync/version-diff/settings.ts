@@ -21,6 +21,7 @@ const IGNORED = new Set<string>([...ENTITY_KEYS, 'clockEpoch']);
 const LABELS: Record<string, string> = {
   globalBpm: 'BPM',
   selectedPresetId: 'Active preset',
+  activeLayers: 'Active layers',
   globalBases: 'Global levels',
   pinnedModifiers: 'Pinned effects',
   liveControllers: 'Live controllers',

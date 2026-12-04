@@ -9,6 +9,7 @@ import type { ModifierInstance } from './types'
 import type { LivePage, MovingHeadPosition } from '~/utils/live/types'
 import { reactive } from 'vue'
 import type { Effect } from '~/utils/effects/types'
+import type { LayerAssignment } from '~/utils/layers/types'
 import { cloneEffects } from '~/utils/effects/defaults'
 import { dedupeEffects } from '~/utils/effects/effect-list'
 import { cloneJson, rebuildKindFixture } from '~/utils/kinds/kind-host'
@@ -115,6 +116,8 @@ export interface ProjectSnapshot {
   liveControllers?: import('~/utils/live/types').LiveControllerInstance[]
   /** Which preset is active at snapshot time — restored so reload keeps it. */
   selectedPresetId?: string | null
+  /** Active layer assignments at snapshot time (preset-layers plan §7); absent = none. */
+  activeLayers?: LayerAssignment[]
   /** Global BPM at snapshot time — restored on reload. */
   globalBpm?: number
   /** Shared clock epoch — restored so effects render deterministically. */
@@ -217,6 +220,7 @@ export function serializeProject(
   requires: ProjectRequirement[] = [],
   extensionData: Record<string, Record<string, unknown>> | undefined = undefined,
   effects: readonly Effect[] = [],
+  activeLayers: readonly LayerAssignment[] = [],
 ): ProjectSnapshot {
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -234,7 +238,21 @@ export function serializeProject(
     requires: requires.map(r => ({ ...r })),
     extensionData: extensionData ? cloneJson(extensionData) : undefined,
     effects: cloneEffects(effects),
+    // Omitted when empty, so snapshots without layers stay byte-identical.
+    ...(activeLayers.length > 0 ? { activeLayers: cloneLayerAssignments(activeLayers) } : {}),
   }
+}
+
+/** JSON copy of assignments; malformed entries (no preset id / no fixtures) are dropped. */
+export function cloneLayerAssignments(value: unknown): LayerAssignment[] {
+  if (!Array.isArray(value)) return []
+  const out: LayerAssignment[] = []
+  for (const a of value as Partial<LayerAssignment>[]) {
+    if (!a || typeof a.presetId !== 'string' || !Array.isArray(a.fixtureIds)) continue
+    const fixtureIds = a.fixtureIds.filter(id => typeof id === 'string' || typeof id === 'number')
+    if (fixtureIds.length > 0) out.push({ presetId: a.presetId, fixtureIds })
+  }
+  return out
 }
 
 // ─── Deserialization ──────────────────────────────────────────────────────────
@@ -382,6 +400,7 @@ export function deserializeProject(snapshot: ProjectSnapshot): {
   requires: ProjectRequirement[]
   extensionData: Record<string, Record<string, unknown>> | undefined
   effects: Effect[]
+  activeLayers: LayerAssignment[]
 } {
   snapshot = migrateSnapshot(snapshot)
   // Old live modifiers are dropped on load (effect-editor plan D10): the
@@ -405,5 +424,6 @@ export function deserializeProject(snapshot: ProjectSnapshot): {
     requires: (snapshot.requires ?? []).map(r => ({ ...r })),
     extensionData: snapshot.extensionData ? cloneJson(snapshot.extensionData) : undefined,
     effects,
+    activeLayers: cloneLayerAssignments(snapshot.activeLayers),
   }
 }

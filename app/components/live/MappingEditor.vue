@@ -7,6 +7,8 @@ import { defaultStrobeConfig, defaultBlindConfig, defaultSpeedConfig } from '~/u
 import { useEngineStore } from '~/stores/engine-store';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { BUILTIN_PARAM_CONTROLS, CONTROL_PARAM_TYPES, DEFAULT_BUTTON_BEHAVIOR } from '~/utils/live/control-param-value';
+import { LAYER_KIND_LABELS } from '~/utils/live/layer-section';
+import FixtureTargetSelect from './FixtureTargetSelect.vue';
 
 /**
  * Shared mapping editor used by both canvas widgets (buttons/sliders) and
@@ -63,6 +65,10 @@ function setMappingType(type: LiveMapping['type']) {
 function setPreset(presetId: string) {
   patch({ type: 'preset', presetId });
 }
+
+/** Ordinary presets and layer presets, listed apart in the picker. */
+const presetOptions = computed(() => engineStore.savedPresets.filter(p => !p.layer));
+const layerOptions = computed(() => engineStore.savedPresets.filter(p => !!p.layer));
 
 // ── Global function ───────────────────────────────────────────────────────────
 function setGlobalFunction(fn: GlobalFunctionType) {
@@ -139,6 +145,13 @@ function dimmerGroupValue(mapping: LiveMapping): string {
   return '';
 }
 
+// ── Select (canvas selection of this client) ───────────────────────────────
+function setSelectTarget(raw: string) {
+  if (!raw) patch({ type: 'select' });
+  else if (raw.startsWith('group:')) patch({ type: 'select', groupId: raw.slice(6) });
+  else patch({ type: 'select', fixtureId: raw.slice(8) });
+}
+
 function setDimmerGroup(raw: string) {
   if (!raw) {
     patch({ type: 'dimmer-group' });
@@ -164,6 +177,8 @@ function setDimmerGroup(raw: string) {
       <option value="preset">Preset</option>
       <option value="channel">Channel (DMX)</option>
       <option value="dimmer-group">Dimmer Group</option>
+      <option value="select">Select fixtures</option>
+      <option value="clear-selection">Clear selection</option>
       <option value="effect-param">Effect Parameter</option>
       <option value="global-function">Global Function</option>
       <option value="page-switch">Page Switch</option>
@@ -213,8 +228,16 @@ function setDimmerGroup(raw: string) {
         @change="(e) => setPreset((e.target as HTMLSelectElement).value)"
       >
         <option value="">— choose preset —</option>
-        <option v-for="p in engineStore.savedPresets" :key="p.id" :value="p.id">{{ p.name }}</option>
+        <option v-for="p in presetOptions" :key="p.id" :value="p.id">{{ p.name }}</option>
+        <optgroup v-if="layerOptions.length" label="Layers">
+          <option v-for="p in layerOptions" :key="p.id" :value="p.id">
+            {{ p.name }} · {{ LAYER_KIND_LABELS[p.layer!] }}
+          </option>
+        </optgroup>
       </select>
+      <p v-if="mapping.presetId && layerOptions.some(p => p.id === mapping.presetId)" class="text-[10px] text-muted-foreground/70 leading-snug">
+        Puts the layer on the selection, else on the fixtures of the active preset, else on all. Press again to remove it.
+      </p>
     </div>
 
     <!-- Global Function config -->
@@ -404,23 +427,16 @@ function setDimmerGroup(raw: string) {
     <!-- Dimmer group picker -->
     <div v-if="mapping.type === 'dimmer-group'" class="flex flex-col gap-1">
       <span class="text-[9px] uppercase tracking-wider text-muted-foreground/60">Target</span>
-      <select
-        class="w-full text-xs bg-background border border-border rounded px-2 py-1.5"
-        :value="dimmerGroupValue(mapping)"
-        @change="(e) => setDimmerGroup((e.target as HTMLSelectElement).value)"
-      >
-        <option value="">— choose group or fixture —</option>
-        <optgroup v-if="dimmerGroupNodes.length" label="Groups">
-          <option v-for="node in dimmerGroupNodes" :key="node.id" :value="`group:${node.id}`">
-            {{ node.name }}
-          </option>
-        </optgroup>
-        <optgroup label="Fixtures">
-          <option v-for="f in engineStore.flatFixtures" :key="f.id" :value="`fixture:${f.id}`">
-            {{ f.name }}
-          </option>
-        </optgroup>
-      </select>
+      <FixtureTargetSelect :value="dimmerGroupValue(mapping)" @change="setDimmerGroup" />
+    </div>
+
+    <!-- Select picker: same target model as the group dimmer -->
+    <div v-if="mapping.type === 'select'" class="flex flex-col gap-1">
+      <span class="text-[9px] uppercase tracking-wider text-muted-foreground/60">Target</span>
+      <FixtureTargetSelect :value="dimmerGroupValue(mapping)" @change="setSelectTarget" />
+      <p class="text-[10px] text-muted-foreground/70 leading-snug">
+        Adds the fixtures to the selection of this screen (a group: all fixtures in it). Layer buttons then act on the selection.
+      </p>
     </div>
 
     <!-- Effect parameter picker -->

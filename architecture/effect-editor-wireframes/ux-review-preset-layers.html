@@ -1,0 +1,778 @@
+<title>Preset-Ebenen UX Review</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: one reading column; a clickable prototype of the presets panel first, static mockups after it.
+   Same house style as ux-review.html. Deliberately dark-only: the app is dark and the mockups must look like it. */
+:root {
+  color-scheme: dark;
+  /* page */
+  --page: #0d0d10;
+  --ink: #ececef;
+  --ink-2: #a3a3ad;
+  --ink-3: #6f6f7a;
+  --rule: #24242a;
+  --card: #141418;
+  --rec: #fac724;
+  --pro: #86c99d;
+  --con: #e39191;
+  /* app tokens (app/assets/css/tailwind.css, .dark) */
+  --a-bg: #121212;
+  --a-canvas: #0a0a0a;
+  --a-fg: #fafafa;
+  --a-mfg: #a1a1aa;
+  --a-muted: #27272a;
+  --a-border: #27272a;
+  --a-border2: #3f3f46;
+  --a-primary: #fac724;
+  /* layer codes */
+  --st: #5fc2a8;   /* Values */
+  --mo: #6f9fd8;   /* Motion */
+  --tx: #b79be8;   /* Texture */
+  /* type */
+  --f-text: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --f-disp: "IBM Plex Sans Condensed", "IBM Plex Sans", ui-sans-serif, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --f-app: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-app-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+body { background: var(--page); color: var(--ink); font: 15px/1.6 var(--f-text); }
+.wrap { max-width: 1180px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 40px 80px; }
+h1, h2, h3, h4 { text-wrap: balance; margin: 0; }
+h1 { font: 600 34px/1.15 var(--f-disp); letter-spacing: -.01em; }
+h2 { font: 600 24px/1.2 var(--f-disp); }
+h3 { font: 600 16px/1.3 var(--f-text); }
+p { margin: 0; max-width: 72ch; }
+.eyebrow { font: 500 12px/1 var(--f-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--ink-3); }
+.lead { color: var(--ink-2); font-size: 16px; }
+.intro { display: grid; gap: 16px; margin-bottom: 8px; }
+section.area { border-top: 1px solid var(--rule); padding-top: 32px; margin-top: 48px; display: grid; gap: 20px; }
+.area-head { display: grid; gap: 8px; }
+.area-head p { color: var(--ink-2); }
+.vars { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; align-items: start; }
+.var { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 16px; display: grid; gap: 12px; min-width: 0; }
+.var > p { color: var(--ink-2); font-size: 14px; }
+.stage { background: var(--a-canvas); border: 1px solid #1c1c20; border-radius: 10px; padding: 20px; display: flex; justify-content: center; align-items: flex-start; gap: 16px; overflow-x: auto; }
+.pc { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--ink-2); }
+.pc li { padding-left: 18px; position: relative; }
+.pc li::before { position: absolute; left: 0; font: 600 13px/1.6 var(--f-mono); content: "+"; color: var(--pro); }
+.pc li.c::before { content: "−"; color: var(--con); }
+.cap { font-size: 12.5px; color: var(--ink-3); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font: 500 12px var(--f-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+td.v { font-family: var(--f-mono); color: var(--rec); white-space: nowrap; }
+td { color: var(--ink-2); }
+td b { color: var(--ink); font-weight: 600; }
+.scroll { overflow-x: auto; }
+ol.q { margin: 0; padding-left: 22px; display: grid; gap: 10px; color: var(--ink-2); max-width: 900px; }
+ol.q b { color: var(--ink); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--rec); outline-offset: 2px; }
+
+/* ── User stories ── */
+.stories { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px; }
+.story { border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; display: grid; gap: 6px; align-content: start; background: var(--card); min-width: 0; }
+.story .id { font: 600 12px/1 var(--f-mono); color: var(--ink-3); }
+.story p { font-size: 14px; }
+.story .by { font: 500 12px/1.4 var(--f-mono); color: var(--rec); }
+
+/* ── Shared app mock components ── */
+.i { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.i.xs { width: 12px; height: 12px; }
+.ls { color: var(--st); } .lm { color: var(--mo); } .lt { color: var(--tx); }
+.ct { display: inline-flex; gap: 4px; flex: none; align-items: center; }
+.sq { width: 12px; height: 12px; border-radius: 3px; flex: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, .15); display: inline-block; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, .15); }
+.dot.none { background: none; box-shadow: 0 0 0 1px var(--a-border2) inset; }
+.m-sb { width: 320px; flex: none; background: var(--a-bg); border: 1px solid var(--a-border); border-radius: 12px; font: 12px/1.4 var(--f-app); color: var(--a-fg); overflow: hidden; text-align: left; }
+.m-hd { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--a-border); font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--a-mfg); }
+.m-hd .r { margin-left: auto; display: flex; align-items: center; gap: 6px; text-transform: none; letter-spacing: 0; font-weight: 500; }
+.m-list { padding: 6px; display: grid; gap: 3px; }
+.m-it { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 1px solid rgba(39, 39, 42, .6); border-radius: 6px; background: rgba(255, 255, 255, .015); min-width: 0; width: 100%; }
+.m-it.on { border-color: rgba(250, 199, 36, .6); color: var(--a-primary); }
+.m-it .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.m-tabs { display: flex; padding: 4px; margin: 6px; background: var(--a-muted); border-radius: 6px; gap: 2px; }
+.m-tabs span { flex: 1; text-align: center; font-size: 11px; font-weight: 600; padding: 5px 0; border-radius: 4px; color: var(--a-mfg); white-space: nowrap; }
+.m-tabs span.on { background: var(--a-bg); color: var(--a-fg); box-shadow: 0 0 0 1px var(--a-border2); }
+.m-btn { height: 30px; padding: 0 10px; border: 1px solid var(--a-border2); border-radius: 6px; font-size: 11.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--a-fg); background: transparent; white-space: nowrap; }
+.m-btn.pri { background: var(--a-primary); border-color: var(--a-primary); color: #1a1400; }
+.m-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; min-width: 0; }
+.m-row .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mu { color: var(--a-mfg); }
+.m-row.sel { background: rgba(255, 255, 255, .05); }
+.m-row .ico { width: 14px; display: grid; place-items: center; flex: none; }
+.lay { font: 600 9.5px/1 var(--f-app-mono); text-transform: uppercase; letter-spacing: .06em; padding: 3px 5px; border-radius: 4px; flex: none; width: 52px; text-align: center; }
+.lay.s { background: rgba(95, 194, 168, .16); color: var(--st); }
+.lay.m { background: rgba(111, 159, 216, .18); color: var(--mo); }
+.lay.t { background: rgba(183, 155, 232, .18); color: var(--tx); }
+.m-grp { font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); padding: 10px 12px 2px; }
+.lnk { color: var(--a-mfg); display: inline-flex; }
+.m-src { margin: 8px 12px; height: 32px; border: 1px solid var(--a-border); border-radius: 6px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 10px; min-width: 0; }
+.m-src .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-src .chg { font-size: 10px; color: var(--a-primary); }
+.m-pop { margin: 0 12px 10px; background: #171717; border: 1px solid var(--a-border2); border-radius: 8px; padding: 4px; box-shadow: 0 12px 30px rgba(0, 0, 0, .6); display: grid; gap: 1px; }
+.m-pop div { padding: 6px 8px; border-radius: 4px; display: flex; align-items: center; gap: 8px; color: var(--a-fg); }
+.m-pop div.on { background: var(--a-muted); }
+.m-pop div.mu { color: var(--a-mfg); }
+.m-pop hr { border: 0; border-top: 1px solid var(--a-border); margin: 3px 0; width: 100%; }
+.m-pop small { color: var(--a-mfg); margin-left: auto; font-size: 10.5px; }
+.skel { display: grid; gap: 8px; padding: 12px; }
+.skel b { height: 8px; border-radius: 4px; background: var(--a-muted); display: block; }
+.use { color: var(--a-mfg); font-size: 10px; flex: none; }
+.use.zero { color: var(--con); }
+/* live page */
+.live { width: 400px; flex: none; background: var(--a-bg); border: 1px solid var(--a-border); border-radius: 12px; padding: 12px; display: grid; gap: 12px; font: 12px var(--f-app); color: var(--a-fg); }
+.lv-h { font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+.lv-r { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.lv-b { height: 44px; border-radius: 7px; border: 1px solid var(--a-border2); display: grid; place-items: center; text-align: center; font-weight: 500; font-size: 11.5px; padding: 0 4px; position: relative; }
+.lv-b.auto { border-style: dashed; color: var(--a-mfg); }
+.lv-b.on { border-color: var(--a-primary); box-shadow: 0 0 0 1px var(--a-primary) inset; color: var(--a-primary); }
+.lv-b .cdot { position: absolute; left: 6px; top: 6px; width: 7px; height: 7px; border-radius: 50%; }
+/* stack diagram */
+.stack { display: grid; grid-template-columns: 110px repeat(3, minmax(120px, 1fr)); gap: 6px; font: 12px var(--f-app); min-width: 520px; }
+.stack .lab { color: var(--ink-3); font: 500 11px var(--f-mono); text-transform: uppercase; letter-spacing: .06em; align-self: center; }
+.stack .col { font: 600 11px var(--f-mono); text-transform: uppercase; letter-spacing: .06em; padding-bottom: 2px; }
+.stack .cell { height: 34px; border-radius: 6px; display: flex; align-items: center; padding: 0 10px; color: var(--a-fg); border: 1px solid var(--a-border2); background: var(--a-bg); white-space: nowrap; }
+.stack .cell.e { border-style: dashed; border-color: #26262b; background: none; color: #4b4b54; }
+.stack .cell.s { border-color: rgba(95, 194, 168, .55); }
+.stack .cell.m { border-color: rgba(111, 159, 216, .6); }
+.stack .cell.t { border-color: rgba(183, 155, 232, .6); }
+.stack .cell.res { background: #1b1b1f; font-weight: 600; }
+.stack hr { grid-column: 1 / -1; border: 0; border-top: 1px solid var(--rule); width: 100%; margin: 2px 0; }
+
+/* ── Prototype ── */
+.proto { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; background: var(--a-canvas); border: 1px solid #1c1c20; border-radius: 12px; padding: 16px; font: 12px/1.4 var(--f-app); color: var(--a-fg); }
+@media (max-width: 780px) { .proto { grid-template-columns: minmax(0, 1fr); } .proto .m-sb { width: auto; } }
+.proto button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; }
+.proto button:disabled { cursor: default; opacity: .32; }
+.proto button.m-btn { border: 1px solid var(--a-border2); padding: 0 10px; }
+.proto button.m-btn.pri { background: var(--a-primary); border-color: var(--a-primary); color: #1a1400; }
+.proto button.m-btn.press { border-color: var(--a-primary); color: var(--a-primary); }
+.proto button.m-it { border: 1px solid rgba(39, 39, 42, .6); padding: 7px 8px; background: rgba(255, 255, 255, .015); }
+.proto button.m-it.on { border-color: rgba(250, 199, 36, .6); color: var(--a-primary); }
+.p-left { display: grid; gap: 14px; min-width: 0; }
+.p-box { border: 1px solid var(--a-border); border-radius: 12px; background: var(--a-bg); padding: 12px; display: grid; gap: 10px; min-width: 0; }
+.p-h { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.p-h .r { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; }
+.rig { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 18px 14px; background: var(--a-canvas); border-radius: 8px; max-width: 420px; }
+.proto .rig button { aspect-ratio: 1; border-radius: 50%; background: #1a1a1e; display: grid; place-items: center; padding: 3px; }
+.proto .rig button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--a-primary); }
+.rig button i { width: 100%; height: 100%; border-radius: 50%; display: block; background: #26262b; }
+.ctl { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px 10px; align-items: center; }
+.ctl .lb { display: flex; align-items: center; gap: 6px; color: var(--a-mfg); font-size: 11px; }
+.ctl .opts { display: flex; gap: 6px; flex-wrap: wrap; }
+.proto .swb { width: 30px; height: 30px; border-radius: 6px; border: 2px solid transparent; padding: 3px; }
+.proto .swb i { display: block; width: 100%; height: 100%; border-radius: 3px; }
+.proto .swb.press { border-color: var(--a-primary); }
+.msg { border-left: 3px solid var(--rec); background: rgba(250, 199, 36, .06); padding: 9px 12px; border-radius: 0 8px 8px 0; font: 13px/1.5 var(--f-text); color: var(--ink); min-height: 20px; }
+.proto .lnkb { color: var(--a-mfg); font-size: 11px; text-decoration: underline; text-underline-offset: 2px; }
+.prog { min-height: 76px; padding: 4px 0; }
+.prog .empty { padding: 10px 12px; color: var(--a-mfg); opacity: .6; font-size: 10.5px; }
+.proto .seg { display: flex; padding: 3px; background: var(--a-muted); border-radius: 6px; gap: 2px; margin: 8px; }
+.proto .seg button { flex: 1; text-align: center; font-size: 11.5px; font-weight: 600; padding: 6px 4px; border-radius: 4px; color: var(--a-mfg); }
+.proto .seg button[aria-selected="true"] { background: var(--a-bg); color: var(--a-fg); box-shadow: 0 0 0 1px var(--a-border2); }
+.pip { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--a-primary); margin-left: 6px; vertical-align: 1px; }
+.pv { min-height: 250px; }
+.pv .none { padding: 22px 16px; text-align: center; color: var(--a-mfg); font-size: 11.5px; line-height: 1.5; }
+.proto .chev { width: 18px; height: 28px; display: grid; place-items: center; color: var(--a-mfg); flex: none; }
+.lookrow { display: flex; align-items: center; gap: 2px; }
+.slots { padding: 0 0 6px 18px; }
+.proto .slot { width: 100%; display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 4px; }
+.proto .slot:hover:not(:disabled) { background: rgba(255, 255, 255, .05); }
+.proto .slot:disabled { opacity: 1; }
+.slot .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sec { display: flex; align-items: center; gap: 7px; padding: 10px 8px 3px 12px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--a-mfg); }
+.sec .c { font-weight: 500; letter-spacing: 0; }
+.proto .sec .add { margin-left: auto; width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--a-border2); display: grid; place-items: center; color: var(--a-fg); }
+.proto .sec .add:not(:disabled) { border-color: var(--a-primary); color: var(--a-primary); }
+.sec-empty { padding: 2px 12px 6px; color: var(--a-mfg); opacity: .6; font-size: 10.5px; }
+.savebar { padding: 8px; border-top: 1px solid var(--a-border); display: grid; gap: 6px; }
+.flash { animation: fl 1.2s ease-out 1; }
+@keyframes fl { 0%, 60% { box-shadow: 0 0 0 2px var(--mo); } 100% { box-shadow: 0 0 0 2px transparent; } }
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; box-shadow: 0 0 0 2px var(--mo); } }
+.try { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; }
+.try div { border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; background: var(--card); display: grid; gap: 6px; align-content: start; font-size: 13.5px; color: var(--ink-2); }
+.try b { color: var(--ink); font-weight: 600; font-size: 14px; }
+.try ol { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.try em { font-style: normal; color: var(--ink); }
+</style>
+
+<!-- icon sprite -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l4 4v14H5z"/><path d="M8 3v6h8"/><path d="M8 21v-7h8v7"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-values" viewBox="0 0 24 24"><path d="M4 20v-5h5v-5h5V5h6"/></symbol>
+  <symbol id="i-motion" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-texture" viewBox="0 0 24 24"><path d="M3 8c3-3 6 3 9 0s6 3 9 0M3 16c3-3 6 3 9 0s6 3 9 0"/></symbol>
+  <symbol id="i-fork" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v3a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 13v4"/></symbol>
+</svg>
+
+<div class="wrap">
+
+<header class="intro">
+  <span class="eyebrow">Pixelmapper · Effect Editor · UX Review</span>
+  <h1>Presets und Layers: Values, Motion und Texture getrennt speichern</h1>
+  <p class="lead">Die Preset-Seite bleibt, wie sie ist: Man speichert einfach alles. Wer tiefer gehen will, schaltet im selben Panel auf „Layers“ um und speichert dort nur die Farbe, nur die Bewegung oder nur die Textur. Unten lässt sich das ausprobieren.</p>
+</header>
+
+<!-- ───────────────────────── Prototyp ───────────────────────── -->
+<section class="area" style="margin-top:24px">
+  <div class="area-head">
+    <span class="eyebrow">Zum Ausprobieren</span>
+    <h2>Prototyp des Preset-Panels</h2>
+    <p>Links ein Rig mit zwölf Scheinwerfern und ein stark vereinfachtes Effect Panel zum Programmieren. Rechts das Preset-Panel mit der Umschaltung. Die gelbe Zeile erklärt nach jedem Klick, was passiert ist.</p>
+  </div>
+
+  <div class="proto" id="proto">
+    <div class="p-left">
+      <div class="p-box">
+        <div class="p-h">Rig <span class="r" id="p-target"></span></div>
+        <div class="rig" id="p-rig"></div>
+        <div class="p-h" style="text-transform:none;letter-spacing:0;font-weight:400">
+          Klick wählt Scheinwerfer aus. Ohne Auswahl gilt alles für alle zwölf.
+          <span class="r"><button class="lnkb" data-a="desel">Auswahl aufheben</button></span>
+        </div>
+      </div>
+      <div class="p-box">
+        <div class="p-h">Programmieren (vereinfacht)</div>
+        <div class="ctl" id="p-ctl"></div>
+      </div>
+      <div class="msg" id="p-msg" aria-live="polite"></div>
+      <div class="p-h" style="text-transform:none;letter-spacing:0;font-weight:400;gap:14px">
+        <button class="lnkb" data-a="seed" data-v="1">Beispiel-Show laden</button>
+        <button class="lnkb" data-a="seed" data-v="0">Leer starten</button>
+      </div>
+    </div>
+    <div class="m-sb" id="p-side"></div>
+  </div>
+
+  <div class="try">
+    <div><b>Der einfache Weg</b>
+      <ol><li><em>Leer starten</em></li><li>Rot und Sweep anklicken</li><li><em>Save Preset</em></li></ol>
+      Die Layers-Seite braucht man dafür nie.</div>
+    <div><b>Nur die Bewegung speichern</b>
+      <ol><li>Kreis anklicken</li><li>Auf <em>Layers</em> umschalten</li><li>Das <em>+</em> bei Motion drücken</li></ol>
+      Die Farbe bleibt draußen. Auf der Preset-Seite hat sich nichts verändert.</div>
+    <div><b>Farbe tauschen, Bewegung läuft weiter</b>
+      <ol><li><em>Beispiel-Show laden</em></li><li>Auf Layers „Amber“ anklicken</li><li>Danach „Kreis“ anklicken</li></ol>
+      Der Look „Opener“ bleibt aktiv, die Layers liegen darüber.</div>
+    <div><b>Zwei Scheinwerfer anders</b>
+      <ol><li>Zwei Scheinwerfer auswählen</li><li>Zufall anklicken</li><li><em>Save Preset</em>, der neue Look klappt auf</li></ol>
+      Der Look zeigt zwei Gruppen mit unterschiedlicher Motion.</div>
+  </div>
+  <p class="cap">Nicht im Prototyp: Umbenennen, Löschen, Überschreiben, Varianten und das Tauschen einer Ebene direkt im Look. Die letzten beiden zeigt der Abschnitt „Im Look“ als Wireframe.</p>
+</section>
+
+<!-- ───────────────────────── Entscheidungen ───────────────────────── -->
+<section class="area">
+  <div class="area-head">
+    <span class="eyebrow">Stand der Diskussion</span>
+    <h2>Was feststeht</h2>
+    <p>Die ausgeschiedenen Varianten sind von der Seite entfernt. Übrig ist die Richtung, die der Prototyp zeigt.</p>
+  </div>
+  <div class="scroll">
+    <table>
+      <tr><th>Nr.</th><th>Entscheidung</th><th>Verworfen</th></tr>
+      <tr><td class="v">E1</td><td><b>Es gibt nur Presets.</b> Jedes kennt seinen Inhalt: alles (Look) oder genau eine Ebene. Ein Preset ersetzt beim Aktivieren nur, was es enthält.</td><td>Vier getrennte Bibliotheken. Alles speichern und beim Anwenden filtern.</td></tr>
+      <tr><td class="v">E2</td><td><b>Eine Umschaltung im Preset-Panel: Presets | Layers.</b> Die Preset-Seite bleibt unverändert. Die Layers-Seite zeigt drei Abschnitte.</td><td>Alle vier Abschnitte in einer Liste. Icon-Filter. Eigene Ordner.</td></tr>
+      <tr><td class="v">E3</td><td><b>Das „+“ im Abschnittskopf speichert die Ebene.</b> Es ist nur aktiv, wenn im Programmer etwas für diese Ebene liegt.</td><td>Häkchen im Programmer. Speichern im Tab des Effect Panels. Drei Icon-Buttons unter Save Preset.</td></tr>
+      <tr><td class="v">E4</td><td><b>„Save selection“ erscheint nur mit Auswahl</b> und nennt die Anzahl. Ohne Auswahl gibt es nur „Save Preset“.</td><td>Ein fester fünfter Button.</td></tr>
+      <tr><td class="v">E5</td><td><b>„Unsaved changes“ bleibt, wie es ist,</b> und steht über beiden Seiten. Ein Punkt am Umschalter zeigt, dass ein Layer aktiv ist.</td><td>Eine eigene „Aktiv“-Box.</td></tr>
+      <tr><td class="v">E6</td><td><b>Vorne steht, was es ist:</b> Farbpunkt für den Look, Farbfeld für Farben, Icon für Motion und Texture. Ein Look zeigt hinten, welche Ebenen er enthält.</td><td>S/M/T-Buchstaben.</td></tr>
+      <tr><td class="v">E7</td><td><b>Aus einer Variante entsteht kein Layer von selbst.</b> Eine Preset-Variante, die nur die Motion ändert, zeigt das Motion-Icon. Herauslösen ist ein bewusster Schritt.</td><td>Automatisches Ableiten einer Motion-Variante.</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ───────────────────────── User Stories ───────────────────────── -->
+<section class="area">
+  <div class="area-head">
+    <span class="eyebrow">Maßstab</span>
+    <h2>User Stories</h2>
+  </div>
+  <div class="stories">
+    <div class="story"><span class="id">U1 · Nur die Bewegung</span><p>Ich baue einen Sweep und will genau diesen speichern, ohne die Farbe, die gerade an ist.</p><span class="by">→ Layers · + bei Motion</span></div>
+    <div class="story"><span class="id">U2 · Farbe tauschen</span><p>Ein Look läuft. Ich wechsle die Farbe, die Bewegung läuft weiter.</p><span class="by">→ Layer anklicken · Live-Reihen</span></div>
+    <div class="story"><span class="id">U3 · Motion im Look ändern</span><p>Ich öffne einen Look und ändere oder tausche nur die Motion darin.</p><span class="by">→ Im Look: Slots, Änderungsleiste</span></div>
+    <div class="story"><span class="id">U4 · Varianten einer Motion</span><p>Von „Sweep“ brauche ich „schnell“ und „gespiegelt“. Änderungen am Sweep ziehen mit.</p><span class="by">→ Variants wie heute, auch für Layers</span></div>
+    <div class="story"><span class="id">U5 · Ein Scheinwerfer anders</span><p>Zwei Moving Heads sollen im Look eine andere Motion bekommen als der Rest.</p><span class="by">→ Auswahl · Save Preset</span></div>
+    <div class="story"><span class="id">U6 · Dimmer wie Farbe</span><p>Ein Dimmer-Chase lässt sich genauso speichern und tauschen wie eine Farbfolge.</p><span class="by">→ Abschnitt Values</span></div>
+    <div class="story"><span class="id">U7 · Live kombinieren</span><p>Bewegung, Farbe und Textur unabhängig drücken: 4 Motions × 6 Farben ohne 24 Presets.</p><span class="by">→ Live-Reihen</span></div>
+    <div class="story"><span class="id">U8 · Einfach bleiben</span><p>Wer nur Presets speichert, merkt von alldem nichts.</p><span class="by">→ Preset-Seite unverändert</span></div>
+  </div>
+</section>
+
+<!-- ───────────────────────── Im Look ───────────────────────── -->
+<section class="area">
+  <div class="area-head">
+    <span class="eyebrow">Wireframe · noch nicht im Prototyp</span>
+    <h2>Im Look: tauschen und ändern</h2>
+    <p>Speichert man einen Look, während ein Layer aktiv ist, merkt sich der Look einen Verweis darauf. Das Ketten-Icon zeigt die Verknüpfung.</p>
+  </div>
+  <div class="vars">
+    <div class="var">
+      <h3>Slots im aufgeklappten Preset</h3>
+      <p>Ein Klick auf einen Slot öffnet die Auswahl: anderes Layer, Variante, Verknüpfung lösen.</p>
+      <div class="stage">
+        <div class="m-sb">
+          <div class="m-list" style="padding-bottom:0">
+            <div class="m-it on"><span class="dot" style="background:#e5484d"></span><span class="n">Opener</span><span class="ct"><svg class="i xs ls"><use href="#i-values"/></svg><svg class="i xs lm"><use href="#i-motion"/></svg><svg class="i xs lt"><use href="#i-texture"/></svg></span></div>
+          </div>
+          <div class="m-grp">Front Truss · 6</div>
+          <div class="m-row"><span class="lay s">Color</span><span class="n">Rot/Blau</span><span class="lnk"><svg class="i xs"><use href="#i-link"/></svg></span></div>
+          <div class="m-row"><span class="lay s">Dimmer</span><span class="n mu">nur in diesem Look</span></div>
+          <div class="m-row sel"><span class="lay m">Motion</span><span class="n">Sweep</span><span class="lnk"><svg class="i xs"><use href="#i-link"/></svg></span><svg class="i xs"><use href="#i-chev"/></svg></div>
+          <div class="m-pop">
+            <div class="on"><svg class="i xs"><use href="#i-check"/></svg>Sweep</div>
+            <div style="padding-left:28px">schnell <small>Variante</small></div>
+            <div style="padding-left:28px">gespiegelt <small>Variante</small></div>
+            <div style="padding-left:28px">Kreis</div>
+            <hr>
+            <div class="mu" style="padding-left:28px">Verknüpfung lösen (Kopie im Look)</div>
+            <div class="mu" style="padding-left:28px">Keine Motion</div>
+          </div>
+          <div class="m-row"><span class="lay t">Texture</span><span class="n">Sparkle</span><span class="lnk"><svg class="i xs"><use href="#i-link"/></svg></span></div>
+          <div class="m-grp">Moving Heads · 2</div>
+          <div class="m-row"><span class="lay m">Motion</span><span class="n">Kreis</span><span class="lnk"><svg class="i xs"><use href="#i-link"/></svg></span></div>
+          <div style="height:8px"></div>
+        </div>
+      </div>
+      <ul class="pc">
+        <li>Das Akkordeon gibt es schon. Zugeklappt bleibt die Liste so ruhig wie heute.</li>
+        <li>Man tauscht eine Ebene, ohne die Layers-Seite zu öffnen.</li>
+        <li class="c">Bei vielen Gruppen wird das aufgeklappte Preset lang.</li>
+      </ul>
+    </div>
+
+    <div class="var">
+      <h3>Änderungsleiste im Effect Panel</h3>
+      <p>Verstellt man eine verknüpfte Motion, nennt der Tab die Folgen, bevor man speichert.</p>
+      <div class="stage">
+        <div class="m-sb">
+          <div class="m-tabs"><span>Values</span><span class="on">Motion</span><span>Texture</span></div>
+          <div class="m-src"><span class="lay m">Motion</span><span class="n">Sweep</span><span class="chg">geändert</span><svg class="i xs" style="margin-right:6px"><use href="#i-chev"/></svg></div>
+          <div class="m-pop">
+            <div><svg class="i xs"><use href="#i-save"/></svg>„Sweep“ aktualisieren <small>wirkt in 3 Looks</small></div>
+            <div><svg class="i xs"><use href="#i-fork"/></svg>Als Variante speichern</div>
+            <div><svg class="i xs"><use href="#i-plus"/></svg>Als neues Layer speichern</div>
+            <hr>
+            <div class="mu" style="padding-left:28px">Nur in diesem Look behalten</div>
+            <div class="mu" style="padding-left:28px">Änderung verwerfen</div>
+          </div>
+          <div class="skel"><b style="width:70%"></b><b style="width:92%"></b></div>
+        </div>
+      </div>
+      <ul class="pc">
+        <li>Man entscheidet bewusst zwischen Original, Variante und lokaler Kopie.</li>
+        <li>„wirkt in 3 Looks“ verhindert, dass man versehentlich die halbe Show umbaut.</li>
+        <li class="c">Fünf Einträge sind viel. Der erste sollte der Standard für Cmd+S sein.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── Live ───────────────────────── -->
+<section class="area">
+  <div class="area-head">
+    <span class="eyebrow">Wireframe</span>
+    <h2>Live: eine Reihe pro Ebene</h2>
+    <p>Das Vorbild ist die Session-Ansicht von Ableton: Eine Szene startet alles, einzelne Clips lassen sich pro Spur tauschen. Hier ist der Look die Szene, und jede Ebene ist eine Spur.</p>
+  </div>
+  <div class="vars">
+    <div class="var">
+      <div class="stage">
+        <div class="live">
+          <div><div class="lv-h">Looks</div>
+            <div class="lv-r"><div class="lv-b on">Opener</div><div class="lv-b">Drop</div><div class="lv-b">Break</div><div class="lv-b">Outro</div></div></div>
+          <div><div class="lv-h"><svg class="i xs lm"><use href="#i-motion"/></svg>Motion</div>
+            <div class="lv-r"><div class="lv-b auto">Look</div><div class="lv-b">Sweep</div><div class="lv-b on">Kreis</div><div class="lv-b">Zufall</div></div></div>
+          <div><div class="lv-h"><svg class="i xs ls"><use href="#i-values"/></svg>Color</div>
+            <div class="lv-r"><div class="lv-b auto">Look</div><div class="lv-b on"><span class="cdot" style="background:#3e63dd"></span>Blau</div><div class="lv-b"><span class="cdot" style="background:#e5484d"></span>Rot</div><div class="lv-b"><span class="cdot" style="background:#f5a524"></span>Amber</div></div></div>
+          <div><div class="lv-h"><svg class="i xs lt"><use href="#i-texture"/></svg>Texture</div>
+            <div class="lv-r"><div class="lv-b auto on">Look</div><div class="lv-b">Sparkle</div><div class="lv-b">Noise</div><div class="lv-b">Strobe</div></div></div>
+        </div>
+      </div>
+      <p class="cap">Im Bild: „Opener“ läuft, Motion ist durch „Kreis“ ersetzt, Farbe durch „Blau“, die Textur kommt aus dem Look.</p>
+    </div>
+    <div class="var">
+      <h3>Wie es sich verhält</h3>
+      <ul class="pc">
+        <li>Pro Reihe ist genau eine Taste aktiv. Der Zustand der Show ist ablesbar.</li>
+        <li>Die gestrichelte Taste „Look“ gibt die Ebene an den Look zurück.</li>
+        <li>4 Motions × 3 Farben × 3 Texturen ergeben 36 Kombinationen aus 10 Presets.</li>
+        <li>Baut auf den vorhandenen Live-Sections und dem Farb-Override auf. Step back gilt für jede Taste.</li>
+        <li class="c">Zu klären bleibt, was beim Wechsel des Looks mit einer gedrückten Motion passiert. Siehe offene Fragen.</li>
+      </ul>
+      <div class="scroll">
+        <div class="stack">
+          <span></span><span class="col" style="color:var(--st)">Values</span><span class="col" style="color:var(--mo)">Motion</span><span class="col" style="color:var(--tx)">Texture</span>
+          <span class="lab">Was läuft</span><div class="cell s res">Blau</div><div class="cell m res">Kreis</div><div class="cell t res">Sparkle</div>
+          <hr>
+          <span class="lab">+ Blau</span><div class="cell s">Blau</div><div class="cell e">durchlässig</div><div class="cell e">durchlässig</div>
+          <span class="lab">+ Kreis</span><div class="cell e">durchlässig</div><div class="cell m">Kreis</div><div class="cell e">durchlässig</div>
+          <span class="lab">Opener</span><div class="cell s">Rot/Blau</div><div class="cell m">Sweep</div><div class="cell t">Sparkle</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── Regeln ───────────────────────── -->
+<section class="area">
+  <div class="area-head">
+    <span class="eyebrow">Damit es ordentlich bleibt</span>
+    <h2>Regeln gegen Chaos</h2>
+  </div>
+  <div class="scroll">
+    <table>
+      <tr><th>Regel</th><th>Was sie bedeutet</th><th>Warum</th></tr>
+      <tr><td class="v">O1</td><td><b>Nichts entsteht von selbst.</b> Ein Layer gibt es nur, wenn man das „+“ drückt. „Save Preset“ legt nie nebenbei Layers an.</td><td>Sonst erzeugt jeder gespeicherte Look drei weitere Einträge.</td></tr>
+      <tr><td class="v">O2</td><td><b>Was nur im Look liegt, steht nicht bei den Layers.</b> Man sieht es im aufgeklappten Look als „nur in diesem Look“ und kann es von dort herauslösen.</td><td>Die Layers-Seite enthält nur, was man wiederverwenden wollte.</td></tr>
+      <tr><td class="v">O3</td><td><b>Ein Icon, überall dasselbe.</b> Speichern, Liste, Look und Live benutzen dieselben drei Zeichen. Farbe zeigt die Farbe selbst.</td><td>Man lernt drei Zeichen und liest damit die ganze Oberfläche.</td></tr>
+      <tr><td class="v">O4</td><td><b>Der Name kommt aus dem Inhalt.</b> Ein neues Layer heißt „Sweep“, „Rot/Blau“ oder „Sparkle“ statt „Preset 14“.</td><td>Listen voller Nummern sind der häufigste Grund für Unordnung.</td></tr>
+      <tr><td class="v">O5</td><td><b>Jedes Layer zeigt, wo es benutzt wird.</b> „3 Looks“ steht am Eintrag, „unbenutzt“ ist rot und lässt sich gesammelt aufräumen.</td><td>Man traut sich zu löschen und zu ändern, weil die Folgen sichtbar sind.</td></tr>
+      <tr><td class="v">O6</td><td><b>Ein Klick auf ein Layer legt es auf, er ersetzt nicht den Look.</b> Erst ein Klick auf einen anderen Look wechselt alles, was dieser enthält.</td><td>Ausprobieren ist gefahrlos, und es verhält sich wie live.</td></tr>
+      <tr><td class="v">O7</td><td><b>Varianten sind eingeklappt</b> und zeigen vorne, was sie ändern.</td><td>Fünf Varianten belegen eine Zeile statt sechs.</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ───────────────────────── Vorbilder ───────────────────────── -->
+<section class="area">
+  <div class="area-head">
+    <span class="eyebrow">Woher die Muster kommen</span>
+    <h2>Vorbilder in anderer Software</h2>
+  </div>
+  <div class="scroll">
+    <table>
+      <tr><th>Software</th><th>Muster</th><th>Hier</th></tr>
+      <tr><td><b>grandMA</b></td><td>Presets pro Typ (Dimmer, Color, Position). Cues verweisen darauf, ein geändertes Preset ändert alle Cues.</td><td>E1, Verknüpfung im Look</td></tr>
+      <tr><td><b>Ableton Session</b></td><td>Szene startet alles, Clips pro Spur einzeln. Leere Slots lassen den laufenden Clip weiterlaufen.</td><td>Live-Reihen, O6</td></tr>
+      <tr><td><b>Ableton Hot-Swap</b></td><td>Preset eines Geräts an Ort und Stelle tauschen.</td><td>Slot im aufgeklappten Look</td></tr>
+      <tr><td><b>Figma Styles</b></td><td>Abschnitte für Text, Color, Effect, jeder mit eigenem „+“.</td><td>E3</td></tr>
+      <tr><td><b>Figma Components</b></td><td>Instanz mit Overrides, Detach, Änderungen ins Original zurückschreiben.</td><td>Änderungsleiste</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ───────────────────────── Offene Fragen ───────────────────────── -->
+<section class="area">
+  <div class="area-head">
+    <span class="eyebrow">Zu entscheiden</span>
+    <h2>Offene Fragen</h2>
+  </div>
+  <ol class="q">
+    <li><b>Wie heißt die zweite Seite?</b> Der Prototyp sagt „Layers“, weil der Editor Values, Motion und Texture schon Ebenen nennt. Alternativen: „Parts“ (am leichtesten zu verstehen, aber ein neues Wort) oder „Styles“ (das Figma-Wort, für Motion schwammig).</li>
+    <li><b>Ein Abschnitt „Values“ oder einer pro Kategorie?</b> Der Prototyp zeigt nur Farben unter „Values“. Mit Dimmer, Position und Beam gibt es zwei Wege: ein Abschnitt mit Kategorie-Icon vorne, oder eigene Abschnitte „Color“, „Dimmer“ wie bei grandMA, die erst erscheinen, wenn es dort etwas gibt.</li>
+    <li><b>„Steps“ in „Values“ umbenennen?</b> Value beschreibt den Inhalt, Steps den Mechanismus. Dann müsste auch der Tab im Effect Panel umbenannt werden, zwei Namen für dieselbe Ebene wären schlechter als jeder der beiden.</li>
+    <li><b>Ein Layer auf andere Scheinwerfer legen.</b> Im Prototyp wirkt ein Layer immer auf die Scheinwerfer, auf denen es gespeichert wurde. Um „Kreis“ nur auf eine Auswahl zu legen, braucht es entweder einen Ziel-Schalter (Look | Auswahl) im Effect Panel oder die Regel „mit Auswahl wirkt ein Klick nur auf die Auswahl“.</li>
+    <li><b>Motion auf anderen Scheinwerfern: Welt oder angepasst?</b> Der Prototyp rechnet im Raum des ganzen Rigs. Ein Sweep auf zwei Scheinwerfern in der Ecke blitzt dort nur kurz auf. Vorschlag: beim Zuweisen an eine Auswahl auf die Auswahl skalieren.</li>
+    <li><b>Look-Wechsel live.</b> Vorschlag nach Ableton: Der neue Look ersetzt jede Ebene, die er enthält. Ein „Halten“ pro Reihe lässt eine gedrückte Motion über den Wechsel stehen.</li>
+    <li><b>Löschen eines verknüpften Layers.</b> Vorschlag: Der Dialog nennt die betroffenen Looks und kopiert den Inhalt in sie hinein, statt Lücken zu hinterlassen.</li>
+  </ol>
+</section>
+
+</div>
+
+<script>
+/* Prototype of the presets panel: one preset type with content (look | values | motion | texture),
+   a programmer (unsaved changes), and the Presets | Layers switch. Plain DOM, no library. */
+(function () {
+  var COLORS = [{ n: 'Rot', h: '#e5484d' }, { n: 'Blau', h: '#3e63dd' }, { n: 'Amber', h: '#f5a524' }, { n: 'Grün', h: '#46a758' }, { n: 'Weiß', h: '#f4f4f5' }];
+  var MOTIONS = ['Sweep', 'Kreis', 'Zufall'];
+  var TEXTURES = ['Sparkle', 'Noise'];
+  var LAYERS = ['values', 'motion', 'texture'];
+  var LNAME = { values: 'Values', motion: 'Motion', texture: 'Texture' };
+  var LCLS = { values: 'ls', motion: 'lm', texture: 'lt' };
+  var ALL = []; for (var a = 0; a < 12; a++) ALL.push(a);
+  var REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var S, dots = [], lastKey = null;
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ── Helpers ──
+  function ic(name, cls) { return '<svg class="i ' + (cls || '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>'; }
+  function byId(id) { for (var i = 0; i < S.presets.length; i++) if (S.presets[i].id === id) return S.presets[i]; return null; }
+  function colorName(h) { for (var i = 0; i < COLORS.length; i++) if (COLORS[i].h === h) return COLORS[i].n; return h; }
+  function swatch(colors, round) {
+    var stops = colors.map(function (c, i) { return c + ' ' + (i * 100 / colors.length) + '% ' + ((i + 1) * 100 / colors.length) + '%'; }).join(',');
+    return '<span class="' + (round ? 'dot' : 'sq') + '" style="background:linear-gradient(90deg,' + stops + ')"></span>';
+  }
+  function layerIcon(kind, data, small) { return kind === 'values' ? swatch(data) : ic(kind, (small ? 'xs ' : '') + LCLS[kind]); }
+  function describe(kind, data) { return kind === 'values' ? data.map(colorName).join('/') : data; }
+  function fxLabel(fx) {
+    var key = fx.slice().sort(function (x, y) { return x - y; }).join(',');
+    if (fx.length === 12) return 'Alle · 12';
+    if (key === '0,1,2,3,4,5') return 'Front · 6';
+    if (key === '6,7,8,9,10,11') return 'Back · 6';
+    return fx.length + ' Scheinwerfer';
+  }
+  function target() { return S.sel.size ? Array.from(S.sel) : ALL.slice(); }
+
+  /** What one fixture gets on one layer: programmer > active layer > active look. */
+  function resolve(f, L) {
+    var p = S.prog[L];
+    if (p && p.fx.indexOf(f) >= 0) return { data: p.data, src: { inline: p.data } };
+    var ov = byId(S.active[L]);
+    if (ov && ov.fx.indexOf(f) >= 0) return { data: ov.data, src: { ref: ov.id } };
+    var look = byId(S.active.look);
+    var s = look && look.per[f] && look.per[f][L];
+    if (s) { var d = s.ref ? (byId(s.ref) || {}).data : s.inline; if (d) return { data: d, src: s }; }
+    return null;
+  }
+  function usage(id, kind) {
+    return S.presets.filter(function (p) {
+      return p.kind === 'look' && Object.keys(p.per).some(function (f) { var s = p.per[f][kind]; return s && s.ref === id; });
+    }).length;
+  }
+  function lookLayers(look) {
+    return LAYERS.filter(function (L) { return Object.keys(look.per).some(function (f) { return look.per[f][L]; }); });
+  }
+
+  // ── State ──
+  function seed(example) {
+    S = { presets: [], active: { look: null, values: null, motion: null, texture: null }, prog: {}, sel: new Set(), view: 'presets', open: null, n: 1, flash: null, msg: '' };
+    if (!example) { S.msg = 'Leeres Projekt. Programmiere links etwas und speichere es rechts.'; return; }
+    S.presets.push({ id: 'v1', kind: 'values', name: 'Rot/Blau', data: ['#e5484d', '#3e63dd'], fx: ALL.slice() });
+    S.presets.push({ id: 'v2', kind: 'values', name: 'Amber', data: ['#f5a524'], fx: ALL.slice() });
+    S.presets.push({ id: 'm1', kind: 'motion', name: 'Sweep', data: 'Sweep', fx: ALL.slice() });
+    S.presets.push({ id: 'm2', kind: 'motion', name: 'Kreis', data: 'Kreis', fx: ALL.slice() });
+    S.presets.push({ id: 't1', kind: 'texture', name: 'Sparkle', data: 'Sparkle', fx: ALL.slice() });
+    var per = {}; ALL.forEach(function (f) { per[f] = { values: { ref: 'v1' }, motion: { ref: 'm1' }, texture: null }; });
+    S.presets.push({ id: 'l1', kind: 'look', name: 'Opener', per: per });
+    S.active.look = 'l1'; S.n = 2;
+    S.msg = 'Der Look „Opener“ läuft. Er verweist auf die Layers „Rot/Blau“ und „Sweep“.';
+  }
+
+  function program(L, value) {
+    var fx = target(), p = S.prog[L];
+    if (L === 'values') {
+      var list = p ? p.data.slice() : [], i = list.indexOf(value);
+      if (i >= 0) list.splice(i, 1); else list.push(value);
+      if (list.length) S.prog.values = { data: list, fx: fx }; else delete S.prog.values;
+    } else if (p && p.data === value) delete S.prog[L];
+    else S.prog[L] = { data: value, fx: fx };
+    S.msg = S.prog[L]
+      ? LNAME[L] + ' liegt im Programmer und ist noch nicht gespeichert. Ziel: ' + fxLabel(fx) + '.'
+      : LNAME[L] + ' ist wieder aus dem Programmer entfernt.';
+  }
+
+  function saveLook(selOnly) {
+    var fx = selOnly ? Array.from(S.sel) : ALL.slice(), per = {}, any = false;
+    fx.forEach(function (f) {
+      var e = {}, has = false;
+      LAYERS.forEach(function (L) {
+        var r = resolve(f, L);
+        e[L] = r ? (r.src.ref ? { ref: r.src.ref } : { inline: Array.isArray(r.data) ? r.data.slice() : r.data }) : null;
+        if (r) has = true;
+      });
+      if (has) { per[f] = e; any = true; }
+    });
+    if (!any) { S.msg = 'Es gibt nichts zu speichern.'; return; }
+    var id = 'l' + Date.now(), name = 'Look ' + S.n++;
+    S.presets.push({ id: id, kind: 'look', name: name, per: per });
+    S.prog = {}; S.active = { look: id, values: null, motion: null, texture: null }; S.open = id;
+    S.msg = '„' + name + '“ gespeichert' + (selOnly ? ' für ' + fx.length + ' ausgewählte Scheinwerfer' : '') +
+      '. Aktive Layers sind verknüpft, alles andere liegt nur in diesem Look.';
+  }
+
+  function saveLayer(L) {
+    var p = S.prog[L]; if (!p) return;
+    var base = describe(L, p.data), name = base, k = 2;
+    while (S.presets.some(function (x) { return x.kind === L && x.name === name; })) name = base + ' ' + k++;
+    var id = L[0] + Date.now();
+    S.presets.push({ id: id, kind: L, name: name, data: p.data, fx: p.fx.slice() });
+    delete S.prog[L]; S.active[L] = id;
+    var rest = LAYERS.filter(function (x) { return x !== L && S.prog[x]; }).map(function (x) { return LNAME[x]; });
+    S.msg = 'Nur ' + LNAME[L] + ' als „' + name + '“ gespeichert.' +
+      (rest.length ? ' ' + rest.join(' und ') + ' bleibt ungespeichert im Programmer.' : '');
+  }
+
+  function activate(id) {
+    var p = byId(id); if (!p) return;
+    if (p.kind === 'look') {
+      if (S.active.look === id) { S.active.look = null; S.msg = '„' + p.name + '“ ist aus.'; return; }
+      S.active.look = id;
+      var has = lookLayers(p); has.forEach(function (L) { S.active[L] = null; });
+      var keep = LAYERS.filter(function (L) { return has.indexOf(L) < 0 && S.active[L]; }).map(function (L) { return byId(S.active[L]).name; });
+      S.msg = '„' + p.name + '“ ersetzt ' + has.map(function (L) { return LNAME[L]; }).join(', ') + '.' +
+        (keep.length ? ' „' + keep.join('“ und „') + '“ läuft weiter, weil der Look diese Ebene nicht enthält.' : '');
+    } else if (S.active[p.kind] === id) {
+      S.active[p.kind] = null;
+      S.msg = '„' + p.name + '“ ist weg. ' + LNAME[p.kind] + ' kommt wieder aus dem Look.';
+    } else {
+      S.active[p.kind] = id;
+      var look = byId(S.active.look);
+      S.msg = '„' + p.name + '“ liegt jetzt ' + (look ? 'über „' + look.name + '“' : 'allein auf dem Rig') +
+        '. Die anderen Ebenen bleiben unberührt.';
+    }
+  }
+
+  // ── Render ──
+  function key(a, x) { return ' data-k="' + a + ':' + (x || '') + '"'; }
+  function renderControls() {
+    var pv = S.prog.values ? S.prog.values.data : [];
+    var h = '<span class="lb">' + ic('values', 'xs ls') + 'Values</span><div class="opts">';
+    COLORS.forEach(function (c) {
+      var on = pv.indexOf(c.h) >= 0;
+      h += '<button class="swb' + (on ? ' press' : '') + '" data-a="prog" data-l="values" data-v="' + c.h + '"' + key('prog', c.h) + ' aria-pressed="' + on + '" aria-label="' + c.n + '" title="' + c.n + '"><i style="background:' + c.h + '"></i></button>';
+    });
+    h += '</div>';
+    [['motion', MOTIONS], ['texture', TEXTURES]].forEach(function (row) {
+      h += '<span class="lb">' + ic(row[0], 'xs ' + LCLS[row[0]]) + LNAME[row[0]] + '</span><div class="opts">';
+      row[1].forEach(function (name) {
+        var on = S.prog[row[0]] && S.prog[row[0]].data === name;
+        h += '<button class="m-btn' + (on ? ' press' : '') + '" data-a="prog" data-l="' + row[0] + '" data-v="' + name + '"' + key('prog', name) + ' aria-pressed="' + !!on + '">' + name + '</button>';
+      });
+      h += '</div>';
+    });
+    $('p-ctl').innerHTML = h + '<span></span><span class="mu" style="font-size:10.5px">Mehrere Farben ergeben mehrere Schritte.</span>';
+    $('p-target').textContent = 'Ziel: ' + (S.sel.size ? S.sel.size + ' ausgewählt' : 'alle 12');
+  }
+
+  function renderSide() {
+    var h = '<div class="m-hd">Unsaved changes<span class="r"><button class="lnkb" data-a="clear"' + (Object.keys(S.prog).length ? '' : ' disabled') + '>Clear</button></span></div><div class="prog">';
+    var rows = LAYERS.filter(function (L) { return S.prog[L]; });
+    if (!rows.length) h += '<div class="empty">No changes in programmer</div>';
+    rows.forEach(function (L) {
+      var p = S.prog[L];
+      h += '<div class="m-row"><span class="ico">' + layerIcon(L, p.data) + '</span><span class="n">' + (L === 'values' ? 'Color' : LNAME[L]) +
+        ' · ' + describe(L, p.data) + ' <span class="mu">(' + p.fx.length + ')</span></span></div>';
+    });
+    var layerOn = LAYERS.some(function (L) { return S.active[L]; });
+    h += '</div><div class="seg" role="tablist">' +
+      '<button role="tab" data-a="view" data-v="presets"' + key('view', 'presets') + ' aria-selected="' + (S.view === 'presets') + '">Presets</button>' +
+      '<button role="tab" data-a="view" data-v="layers"' + key('view', 'layers') + ' aria-selected="' + (S.view === 'layers') + '">Layers' +
+      (layerOn && S.view === 'presets' ? '<span class="pip" title="Ein Layer ist aktiv"></span>' : '') + '</button></div><div class="pv">';
+
+    if (S.view === 'presets') {
+      var looks = S.presets.filter(function (p) { return p.kind === 'look'; });
+      if (!looks.length) h += '<div class="none">No Presets<br>Programmiere etwas und drücke „Save Preset“.</div>';
+      else {
+        h += '<div class="m-list">';
+        looks.forEach(function (p) {
+          var first = null;
+          Object.keys(p.per).some(function (f) { var s = p.per[f].values; if (s) { first = s.ref ? (byId(s.ref) || {}).data : s.inline; } return !!first; });
+          h += '<div><div class="lookrow"><button class="chev" data-a="open" data-id="' + p.id + '"' + key('open', p.id) + ' aria-expanded="' + (S.open === p.id) + '" aria-label="' + p.name + ' aufklappen" style="' + (S.open === p.id ? '' : 'transform:rotate(-90deg)') + '">' + ic('chev', 'xs') + '</button>' +
+            '<button class="m-it' + (S.active.look === p.id ? ' on' : '') + '" data-a="act" data-id="' + p.id + '"' + key('act', p.id) + ' aria-pressed="' + (S.active.look === p.id) + '">' +
+            (first ? swatch(first, true) : '<span class="dot none"></span>') + '<span class="n">' + p.name + '</span><span class="ct">' +
+            lookLayers(p).map(function (L) { return ic(L, 'xs ' + LCLS[L]); }).join('') + '</span></button></div>';
+          if (S.open === p.id) h += slots(p);
+          h += '</div>';
+        });
+        h += '</div>';
+      }
+      var can = ALL.some(function (f) { return LAYERS.some(function (L) { return resolve(f, L); }); });
+      h += '</div><div class="savebar"><button class="m-btn pri" data-a="savelook"' + key('savelook') + (can ? '' : ' disabled') + '>' + ic('save', 'xs') + 'Save Preset</button>' +
+        (S.sel.size ? '<button class="m-btn" data-a="savesel"' + (can ? '' : ' disabled') + '>Save selection (' + S.sel.size + ')</button>' : '') + '</div>';
+    } else {
+      LAYERS.forEach(function (L) {
+        var list = S.presets.filter(function (p) { return p.kind === L; });
+        h += '<div class="sec">' + ic(L, 'xs ' + LCLS[L]) + LNAME[L] + '<span class="c">' + list.length + '</span>' +
+          '<button class="add" data-a="savelayer" data-l="' + L + '"' + (S.prog[L] ? '' : ' disabled') + ' aria-label="' + LNAME[L] + ' speichern" title="' +
+          (S.prog[L] ? LNAME[L] + ' aus dem Programmer speichern' : 'Nichts im Programmer für ' + LNAME[L]) + '">' + ic('plus', 'xs') + '</button></div>';
+        if (!list.length) h += '<div class="sec-empty">Noch nichts gespeichert.</div>';
+        else {
+          h += '<div class="m-list" style="padding-top:2px;padding-bottom:2px">';
+          list.forEach(function (p) {
+            var u = usage(p.id, L);
+            h += '<button class="m-it' + (S.active[L] === p.id ? ' on' : '') + (S.flash === p.id ? ' flash' : '') + '" data-a="act" data-id="' + p.id + '"' + key('act', p.id) + ' aria-pressed="' + (S.active[L] === p.id) + '">' +
+              layerIcon(L, p.data) + '<span class="n">' + p.name + '</span><span class="use' + (u ? '' : ' zero') + '">' + (u ? u + (u === 1 ? ' Look' : ' Looks') : 'unbenutzt') + '</span></button>';
+          });
+          h += '</div>';
+        }
+      });
+      h += '</div>';
+    }
+    $('p-side').innerHTML = h;
+  }
+
+  /** Expanded look: fixtures grouped by identical layer sources. */
+  function slots(look) {
+    var groups = {}, order = [];
+    Object.keys(look.per).forEach(function (f) {
+      var k = JSON.stringify(look.per[f]);
+      if (!groups[k]) { groups[k] = []; order.push(k); }
+      groups[k].push(+f);
+    });
+    var h = '<div class="slots">';
+    order.forEach(function (k) {
+      var e = JSON.parse(k);
+      h += '<div class="m-grp" style="padding-left:8px">' + fxLabel(groups[k]) + '</div>';
+      LAYERS.forEach(function (L) {
+        var s = e[L]; if (!s) return;
+        var ref = s.ref && byId(s.ref), data = ref ? ref.data : s.inline;
+        h += '<button class="slot" ' + (ref ? 'data-a="jump" data-id="' + ref.id + '" title="Bei den Layers zeigen"' : 'disabled') + '>' +
+          layerIcon(L, data, true) + '<span class="n">' + (ref ? ref.name : describe(L, data) + ' <span class="mu">· nur in diesem Look</span>') + '</span>' +
+          (ref ? '<span class="lnk">' + ic('link', 'xs') + '</span>' : '') + '</button>';
+      });
+    });
+    return h + '</div>';
+  }
+
+  function renderRig() {
+    dots.forEach(function (d, f) { d.parentNode.setAttribute('aria-pressed', S.sel.has(f)); });
+  }
+  function render() {
+    renderControls(); renderSide(); renderRig();
+    $('p-msg').textContent = S.msg;
+    if (REDUCED) paint(0);
+    if (lastKey) { var el = $('proto').querySelector('[data-k="' + lastKey + '"]'); if (el) el.focus({ preventScroll: true }); }
+    if (S.flash) setTimeout(function () { S.flash = null; }, 0);
+  }
+
+  // ── Rig animation ──
+  function hash(n) { var x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); }
+  function frac(x) { return x - Math.floor(x); }
+  function motionB(name, f, t) {
+    var col = f % 6, row = Math.floor(f / 6), ph;
+    if (name === 'Sweep') { ph = frac(t / 1600 - col / 6); return ph < .4 ? 1 - ph / .4 : 0; }
+    if (name === 'Kreis') { ph = frac(t / 2400 - (row === 0 ? col : 11 - col) / 12); return ph < .3 ? 1 - ph / .3 : 0; }
+    return hash(f * 31 + Math.floor(t / 420) * 17) > .72 ? 1 : 0;
+  }
+  function textureB(name, f, t) {
+    if (name === 'Sparkle') return hash(f * 13 + Math.floor(t / 170) * 7) > .78 ? 1 : .45;
+    return .6 + .4 * Math.sin(t / 400 + f * 1.7);
+  }
+  function paint(t) {
+    for (var f = 0; f < 12; f++) {
+      var v = resolve(f, 'values'), m = resolve(f, 'motion'), x = resolve(f, 'texture'), b = 1;
+      if (!REDUCED) { if (m) b = motionB(m.data, f, t); if (x) b *= textureB(x.data, f, t); }
+      dots[f].style.background = v ? v.data[REDUCED ? 0 : Math.floor(t / 650) % v.data.length] : (m || x ? '#9a9aa6' : '#26262b');
+      dots[f].style.opacity = (v || m || x) ? (.1 + .9 * b).toFixed(2) : 1;
+    }
+  }
+  function loop(t) { paint(t); requestAnimationFrame(loop); }
+
+  // ── Boot ──
+  var rig = $('p-rig'), html = '';
+  for (var f = 0; f < 12; f++) html += '<button data-a="pick" data-id="' + f + '" aria-pressed="false" aria-label="' + (f < 6 ? 'Front ' + (f + 1) : 'Back ' + (f - 5)) + '"><i></i></button>';
+  rig.innerHTML = html;
+  dots = Array.prototype.slice.call(rig.querySelectorAll('i'));
+
+  $('proto').addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-a]'); if (!b || b.disabled) return;
+    var a = b.dataset.a, id = b.dataset.id, v = b.dataset.v, L = b.dataset.l;
+    lastKey = b.dataset.k || null;
+    if (a === 'pick') { var n = +id; if (S.sel.has(n)) S.sel.delete(n); else S.sel.add(n); S.msg = S.sel.size ? S.sel.size + ' ausgewählt. Programmieren und „Save selection“ gelten jetzt nur für sie.' : 'Keine Auswahl. Alles gilt für alle zwölf.'; }
+    else if (a === 'desel') { S.sel.clear(); S.msg = 'Keine Auswahl. Alles gilt für alle zwölf.'; }
+    else if (a === 'prog') program(L, v);
+    else if (a === 'clear') { S.prog = {}; S.msg = 'Programmer geleert.'; }
+    else if (a === 'view') { S.view = v; S.msg = v === 'layers' ? 'Layers: Das „+“ speichert nur diese eine Ebene aus dem Programmer.' : 'Presets: „Save Preset“ speichert alles, was gerade läuft.'; }
+    else if (a === 'open') S.open = S.open === id ? null : id;
+    else if (a === 'act') activate(id);
+    else if (a === 'savelook') saveLook(false);
+    else if (a === 'savesel') saveLook(true);
+    else if (a === 'savelayer') saveLayer(L);
+    else if (a === 'jump') { S.view = 'layers'; S.flash = id; S.msg = 'Dieses Layer benutzt der Look. Eine Änderung daran wirkt in allen Looks, die darauf verweisen.'; }
+    else if (a === 'seed') seed(v === '1');
+    render();
+  });
+
+  seed(true); render();
+  if (!REDUCED) requestAnimationFrame(loop);
+})();
+</script>

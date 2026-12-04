@@ -5,6 +5,7 @@ import type { Fixture } from '~/utils/engine/core/fixture'
 import type { ModifierInstance } from '~/utils/engine/types'
 import type { Preset } from '~/utils/engine/preset-types'
 import type { Effect } from '~/utils/effects/types'
+import type { LayerAssignment } from '~/utils/layers/types'
 
 /**
  * Extended Command that can be persisted to Supabase project_changes.
@@ -36,6 +37,10 @@ export interface ReplayContext {
   setSavedPresets: (p: Preset[]) => void
   getSelectedPresetId: () => string | null
   setSelectedPresetId: (id: string | null) => void
+  /** Active layer assignments (preset-layers plan §2.3); optional for minimal test contexts. */
+  getActiveLayers?: () => readonly LayerAssignment[]
+  /** Replaces the active layer assignments. */
+  setActiveLayers?: (next: LayerAssignment[]) => void
 }
 
 type CommandFactory = (payload: any, ctx: ReplayContext) => Command

@@ -50,6 +50,9 @@ const FIELD_ALIASES: Record<string, string> = {
   rollZ: 'rotation',
   startAddress: 'DMX address',
   selectedPresetId: 'active preset',
+  activeLayers: 'active layers',
+  content: 'layer content',
+  contentPatch: 'layer content',
   fixtureIds: 'fixtures',
 };
 
@@ -65,6 +68,8 @@ interface EntityLabel { noun: string; name: string }
 function domainOf(changeType: string): Domain {
   if (changeType === 'SetEffect' || changeType === 'SetModifiers' || changeType.startsWith('modifier.')) return 'effect';
   if (/Preset$/.test(changeType) || changeType.startsWith('preset.') || changeType === 'color.override') return 'preset';
+  // Layer assignments are presets too (preset-layers plan L3).
+  if (changeType === 'SetActiveLayers' || changeType === 'layers.set' || changeType === 'UpdateLayerContent') return 'preset';
   if (changeType.startsWith('live.') || changeType.startsWith('section.')) return 'live';
   if (changeType.startsWith('engine.')) return 'engine';
   if (/Fixture|Node|Dmx|Channel|ExtensionData/.test(changeType) || /^(fixture|channel|scene)\./.test(changeType)) return 'scene';

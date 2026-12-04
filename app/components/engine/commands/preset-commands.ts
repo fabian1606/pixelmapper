@@ -4,6 +4,12 @@ import type { Ref } from 'vue';
 import { type SerializableCommand, type ReplayContext, registerCommand } from './serializable-command';
 import { applyActivePreset } from '../composables/preset-activation';
 import type { EffectsHost } from './set-effect-command';
+import {
+  applyLayerDelete, engineLayerDeleteHost, planLayerDelete, restoreLayerAssignments, revertLayerDelete,
+  type LayerDeleteCleanup, type LayerDeleteHost,
+} from './layer-delete';
+// Side-effect import — registers the `SetActiveLayers` replay command.
+import './layer-commands';
 
 /**
  * Undoable command for creating a preset.
@@ -67,13 +73,17 @@ export class DeletePresetCommand implements SerializableCommand {
   readonly commandType = 'DeletePreset';
   description: string;
   private deletedIndex: number = -1;
+  /** Layer cleanup of the last execute (undone by `undo`). */
+  private cleanup: LayerDeleteCleanup | null = null;
 
   constructor(
     private preset: Preset,
     private getSavedPresets: () => Preset[],
     private setSavedPresets: (presets: Preset[]) => void,
     private getSelectedId: () => string | null,
-    private setSelectedId: (id: string | null) => void
+    private setSelectedId: (id: string | null) => void,
+    /** Fixtures + active layers; defaults to the engine store (preset-layers plan §7). */
+    private layerHost: LayerDeleteHost = engineLayerDeleteHost(),
   ) {
     this.description = `Delete Preset "${preset.name}"`;
   }
@@ -83,23 +93,30 @@ export class DeletePresetCommand implements SerializableCommand {
   }
 
   execute() {
-    const presets = [...this.getSavedPresets()];
+    // A layer preset: rows that reference it get its content first, and its
+    // assignments end (nothing that was visible is lost).
+    this.cleanup = planLayerDelete(this.preset.id, this.getSavedPresets(), this.layerHost);
+    const presets = applyLayerDelete(this.cleanup, [...this.getSavedPresets()]);
     this.deletedIndex = presets.findIndex((p) => p.id === this.preset.id);
-    if (this.deletedIndex !== -1) {
-      presets.splice(this.deletedIndex, 1);
-      this.setSavedPresets(presets);
-    }
+    if (this.deletedIndex !== -1) presets.splice(this.deletedIndex, 1);
+    if (this.deletedIndex !== -1 || this.cleanup.replaced.length > 0) this.setSavedPresets(presets);
+    if (this.cleanup.layersAfter) this.layerHost.setActiveLayers(this.cleanup.layersAfter);
     if (this.getSelectedId() === this.preset.id) {
       this.setSelectedId(null);
     }
   }
 
   undo() {
-    const presets = [...this.getSavedPresets()];
+    const presets = revertLayerDelete(this.cleanup, [...this.getSavedPresets()]);
     const insertAt = Math.min(this.deletedIndex !== -1 ? this.deletedIndex : presets.length, presets.length);
     presets.splice(insertAt, 0, this.preset);
     this.setSavedPresets(presets);
-    this.setSelectedId(this.preset.id);
+    if (this.cleanup?.layersAfter) {
+      this.layerHost.setActiveLayers(restoreLayerAssignments(this.preset.id, this.cleanup, this.layerHost.getActiveLayers(), presets));
+    }
+    this.cleanup = null;
+    // A layer preset was never the selected preset.
+    if (!this.preset.layer) this.setSelectedId(this.preset.id);
   }
 }
 
@@ -114,6 +131,11 @@ registerCommand('DeletePreset', (payload, ctx) => {
     ctx.setSavedPresets,
     ctx.getSelectedPresetId,
     ctx.setSelectedPresetId,
+    {
+      getFixtures: () => ctx.flatFixtures,
+      getActiveLayers: () => ctx.getActiveLayers?.() ?? [],
+      setActiveLayers: (next) => ctx.setActiveLayers?.(next),
+    },
   );
 });
 
@@ -210,6 +232,8 @@ export class SetActivePresetCommand implements SerializableCommand {
         setEffects: (next) => host.setEffects?.(next),
         getSelectedPresetId: this.ctx.getSelectedPresetId,
         setSelectedPresetId: this.ctx.setSelectedPresetId,
+        getActiveLayers: this.ctx.getActiveLayers,
+        setActiveLayers: this.ctx.setActiveLayers,
         triggerCanvasSync: () => {},
       },
       this.presetId,

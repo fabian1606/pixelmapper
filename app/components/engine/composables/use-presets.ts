@@ -4,7 +4,7 @@ import type { Preset } from '~/utils/engine/preset-types';
 import type { Effect } from '~/utils/effects/types';
 import type { SceneNode } from '~/utils/engine/core/group';
 import { extractCategories } from './preset-diff';
-import { resolvePreset } from './preset-resolve';
+import { resolveActive } from './preset-stack';
 import { newPrefixedId } from '~/utils/ids';
 
 // Re-export for consumers that import extractCategories from this module
@@ -24,7 +24,7 @@ import { useEngineStore } from '~/stores/engine-store';
  */
 export function usePresets() {
   const store = useEngineStore();
-  const { savedPresets, selectedPresetId } = storeToRefs(store);
+  const { savedPresets, selectedPresetId, activeLayers } = storeToRefs(store);
 
   function getActivePreset(): Preset | null {
     return selectedPresetId.value
@@ -32,13 +32,20 @@ export function usePresets() {
       : null;
   }
 
+  /**
+   * The active composite: the resolved preset plus the active layer
+   * assignments (preset-layers plan §3.1), so unsaved changes compare against
+   * preset + layers. Memoized in `resolveActive`; without layers it is
+   * exactly `resolvePreset` of the active preset.
+   */
   function getActivePresetResolved(): Preset | null {
-    const raw = getActivePreset();
-    return raw ? resolvePreset(raw, savedPresets.value) : null;
+    return resolveActive(getActivePreset(), activeLayers.value, savedPresets.value, store.flatFixtures);
   }
 
   function getUnsavedChanges(fixtures: Fixture[], effects: readonly Effect[] = [], nodes?: SceneNode[]) {
-    return extractCategories(fixtures, effects, getActivePresetResolved(), nodes);
+    // Step gradients count here: a programmed gradient can be saved as a
+    // values layer, and an applied gradient layer is no unsaved change.
+    return extractCategories(fixtures, effects, getActivePresetResolved(), nodes, { stepGradients: true });
   }
 
 
@@ -51,27 +58,34 @@ export function usePresets() {
       createdAt: new Date().toISOString(),
       categories: extractCategories(fixtures, effects, null, nodes),
     };
-    savedPresets.value.push(preset);
+    // The array is replaced, never mutated: `resolvePreset` / `resolveActive`
+    // / `layerUsageCounts` memoize on its identity.
+    savedPresets.value = [...savedPresets.value, preset];
     selectedPresetId.value = id;
     return preset;
   }
 
   function overwritePreset(id: string, fixtures: Fixture[], effects: readonly Effect[], nodes?: SceneNode[]): Preset | null {
-    const preset = savedPresets.value.find((p) => p.id === id);
-    if (!preset) return null;
-    preset.categories = extractCategories(fixtures, effects, null, nodes);
+    const idx = savedPresets.value.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+    // New preset object in a new array (memo keys, see `savePreset`).
+    const preset = { ...savedPresets.value[idx]!, categories: extractCategories(fixtures, effects, null, nodes) };
+    const next = [...savedPresets.value];
+    next[idx] = preset;
+    savedPresets.value = next;
     return preset;
   }
 
   function deletePreset(id: string): void {
-    const idx = savedPresets.value.findIndex((p) => p.id === id);
-    if (idx !== -1) savedPresets.value.splice(idx, 1);
+    const next = savedPresets.value.filter((p) => p.id !== id);
+    if (next.length !== savedPresets.value.length) savedPresets.value = next;
     if (selectedPresetId.value === id) selectedPresetId.value = null;
   }
 
   return {
     savedPresets,
     selectedPresetId,
+    activeLayers,
     getActivePreset,
     getActivePresetResolved,
     getUnsavedChanges,

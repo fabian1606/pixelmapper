@@ -43,7 +43,7 @@ const emit = defineEmits<{
   (e: 'removeLink', group: FixtureGroup, fixture: Fixture): void;
   (e: 'makePrimary', group: FixtureGroup, fixture: Fixture): void;
   (e: 'selectFixtures', ids: (string | number)[]): void;
-  (e: 'openPropertiesTab', tab: string, isModifier?: boolean): void;
+  (e: 'openPropertiesTab', tab: string, isModifier?: boolean, effectId?: string): void;
 }>();
 
 // Drag & drop of scene nodes (rows + 2D canvas share the store); drops bubble

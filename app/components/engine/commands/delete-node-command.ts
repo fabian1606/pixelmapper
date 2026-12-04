@@ -12,6 +12,20 @@ import {
   unlinkFixtures,
   type LinkSnapshot,
 } from '~/utils/engine/scene-tree';
+import type { LayerAssignment } from '~/utils/layers/types';
+import { dropFixturesFromAssignments, restoreFixturesToAssignments, type DroppedFixtures } from '~/utils/layers/fixture-removal';
+import { sameAssignments } from '../composables/preset-slots';
+
+/**
+ * Active layer assignments as the delete sees them (preset-layers plan §7).
+ * Deleted fixtures leave the assignments here, in the delete itself, so no
+ * watcher has to scan the assignments on every scene change.
+ */
+export interface DeleteNodesLayerHost {
+  getActiveLayers: () => readonly LayerAssignment[];
+  /** Replaces the assignments (no transition: the fixtures are gone). */
+  setActiveLayers: (next: LayerAssignment[]) => void;
+}
 
 interface RestorePoint {
   node: SceneNode;
@@ -30,10 +44,14 @@ export class DeleteNodesCommand implements SerializableCommand {
 
   private restorePoints: RestorePoint[] = [];
   private linkSnapshot: LinkSnapshot = [];
+  /** Assignments before / after the last execute and what they lost (null: untouched). */
+  private layerChange: { before: readonly LayerAssignment[]; dropped: DroppedFixtures } | null = null;
 
   constructor(
     private rootNodes: SceneNode[],
-    private nodesToDelete: SceneNode[]
+    private nodesToDelete: SceneNode[],
+    /** Active layers; without it (tests, minimal contexts) they are left alone. */
+    private layerHost?: DeleteNodesLayerHost,
   ) { }
 
   toPayload() {
@@ -66,8 +84,20 @@ export class DeleteNodesCommand implements SerializableCommand {
 
     // 3. Links: deleted fixtures leave every group they were linked into,
     //    deleted groups drop their links (the snapshot brings both back).
-    unlinkFixtures(collectFixtures(this.nodesToDelete));
+    const deletedFixtures = collectFixtures(this.nodesToDelete);
+    unlinkFixtures(deletedFixtures);
     clearGroupLinks(collectGroups(this.nodesToDelete));
+
+    // 4. Layer assignments: the deleted fixtures leave them.
+    this.layerChange = null;
+    if (this.layerHost) {
+      const before = this.layerHost.getActiveLayers();
+      const dropped = dropFixturesFromAssignments(before, new Set(deletedFixtures.map(f => String(f.id))));
+      if (dropped) {
+        this.layerChange = { before, dropped };
+        this.layerHost.setActiveLayers(dropped.next);
+      }
+    }
   }
 
   undo() {
@@ -85,6 +115,17 @@ export class DeleteNodesCommand implements SerializableCommand {
       }
     }
     restoreLinks(this.linkSnapshot);
+
+    // Layer assignments: exactly as before when nothing changed them since,
+    // else the removed fixtures go back into their layers' assignments.
+    if (this.layerHost && this.layerChange) {
+      const { before, dropped } = this.layerChange;
+      const current = this.layerHost.getActiveLayers();
+      this.layerHost.setActiveLayers(sameAssignments(current, dropped.next)
+        ? [...before]
+        : restoreFixturesToAssignments(current, dropped.removed));
+      this.layerChange = null;
+    }
   }
 }
 
@@ -101,5 +142,8 @@ registerCommand('DeleteNodes', (payload, ctx) => {
     return found;
   }
   const nodes = findNodes(payload.nodeIds, ctx.sceneNodes);
-  return new DeleteNodesCommand(ctx.sceneNodes, nodes);
+  const layerHost: DeleteNodesLayerHost | undefined = ctx.getActiveLayers && ctx.setActiveLayers
+    ? { getActiveLayers: ctx.getActiveLayers, setActiveLayers: ctx.setActiveLayers }
+    : undefined;
+  return new DeleteNodesCommand(ctx.sceneNodes, nodes, layerHost);
 });

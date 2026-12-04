@@ -116,8 +116,8 @@ export function formatHeaderPosition(axis: number, unit: TimeUnit): string {
   return `Bar ${Math.floor(whole / BEATS_PER_BAR) + 1}.${(whole % BEATS_PER_BAR) + 1}`;
 }
 
-/** Display name of a layer. */
-export const LAYER_NAMES = { steps: 'Steps', motion: 'Motion', texture: 'Texture' } as const;
+/** Display name of a layer ("Values" for the 'steps' key, preset-layers plan L10). */
+export const LAYER_NAMES = { steps: 'Values', motion: 'Motion', texture: 'Texture' } as const;
 
 /** Display name of a motion or texture kind. */
 export const KIND_NAMES: Record<string, string> = {

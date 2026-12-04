@@ -1,4 +1,6 @@
 import type { Preset, PresetCategory } from '~/utils/engine/preset-types';
+import { layerContentOf } from '~/utils/layers/resolve';
+import type { LayerAssignment } from '~/utils/layers/types';
 import type { MergeConflict } from '../types';
 import { deepClone } from '../values';
 import { registerRebaseAdapter, passThroughAdapter, type RebaseAdapter } from './registry';
@@ -32,6 +34,11 @@ interface UpdatePresetMetadataPayload {
 /** `SetActivePreset` command and `preset.set` live-op. */
 interface ActivePresetPayload {
   presetId: string | null;
+}
+
+/** `SetActiveLayers` command and `layers.set` live-op (absolute list). */
+interface ActiveLayersPayload {
+  assignments: LayerAssignment[];
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -107,6 +114,46 @@ export const activePresetAdapter: RebaseAdapter = (payload: ActivePresetPayload,
   return ok(payload, conflicts);
 };
 
+/**
+ * `SetActiveLayers` / `layers.set` (preset-layers plan §7): assignments of
+ * layer presets that no longer exist are dropped (the rest still applies).
+ * With `previous`, a remote change of the assignments is a conflict (local
+ * wins, like `SetActivePreset`).
+ */
+export const activeLayersAdapter: RebaseAdapter = (payload: ActiveLayersPayload, { current, previous }) => {
+  const assignments = Array.isArray(payload?.assignments) ? payload.assignments : [];
+  const kept = assignments.filter(a => findPreset(current.savedPresets, a.presetId));
+  const conflicts: MergeConflict[] = [];
+  if (previous) {
+    checkOverwrite(previous.activeLayers ?? [], assignments, current.activeLayers ?? [], null, ['activeLayers'], conflicts);
+  }
+  return ok(kept.length === assignments.length ? payload : { ...payload, assignments: kept }, conflicts);
+};
+
+/** `UpdateLayerContent`: whole `content` of one layer preset (before/after). */
+interface UpdateLayerContentPayload {
+  presetId: string;
+  before: unknown;
+  after: unknown;
+}
+
+/**
+ * `UpdateLayerContent` (preset-layers plan §11), like `OverwritePreset`
+ * (payloads carry full contents; variants are compared resolved):
+ * skip when the layer is gone; a remote edit of the same content conflicts
+ * and local wins; `before` is rebased to the current content so undo
+ * restores what was there.
+ */
+export const updateLayerContentAdapter: RebaseAdapter = (payload: UpdateLayerContentPayload, { current }) => {
+  const preset = findPreset(current.savedPresets, payload.presetId);
+  if (!preset?.layer) return skip(payload, `layer ${payload.presetId} no longer exists`);
+  const conflicts: MergeConflict[] = [];
+  // Full (resolved) content: a layer variant stores only a patch, an old layer the single-category shape.
+  const content = layerContentOf(preset, current.savedPresets);
+  const after = mergeField(payload.before, payload.after, content, payload.presetId, [payload.presetId, 'content'], conflicts);
+  return ok({ ...payload, before: deepClone(content), after }, conflicts);
+};
+
 /** `color.override` live-op: `key` is a preset id; skip if it is gone. */
 export const colorOverrideAdapter: RebaseAdapter = (payload: { key: string }, { current }) => {
   if (!findPreset(current.savedPresets, payload.key)) return skip(payload, `preset ${payload.key} no longer exists`);
@@ -119,10 +166,15 @@ export const colorOverrideAdapter: RebaseAdapter = (payload: { key: string }, { 
 export function registerPresetAdapters(): void {
   // Additive and idempotent by (UUID) id → replay as recorded.
   registerRebaseAdapter('SavePreset', passThroughAdapter);
+  // Layer presets (plan §11): saving is additive by id like `SavePreset`.
+  registerRebaseAdapter('SaveLayerPreset', passThroughAdapter);
+  registerRebaseAdapter('UpdateLayerContent', updateLayerContentAdapter);
   registerRebaseAdapter('OverwritePreset', overwritePresetAdapter);
   registerRebaseAdapter('UpdatePresetMetadata', updatePresetMetadataAdapter);
   registerRebaseAdapter('DeletePreset', deletePresetAdapter);
   registerRebaseAdapter('SetActivePreset', activePresetAdapter);
   registerRebaseAdapter('preset.set', activePresetAdapter);
+  registerRebaseAdapter('SetActiveLayers', activeLayersAdapter);
+  registerRebaseAdapter('layers.set', activeLayersAdapter);
   registerRebaseAdapter('color.override', colorOverrideAdapter);
 }

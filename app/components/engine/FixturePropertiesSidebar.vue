@@ -170,6 +170,11 @@ function stopAllOrSelected() {
 
   commitSnapshots(snapshots, 'Stop All');
   stopEffects(targetFixtures.map(f => f.id), null, 'Stop All Effects');
+
+  // Global stop is also the panel-wide Reset (it replaced the Reset button
+  // of the presets header, preset-layers plan L8): clear overrides, the
+  // highlight, the remaining effects and the active layers.
+  if (props.selectedIds.size === 0) engineStore.clearAllOverrides();
 }
 
 function resetActiveTabGroup() {
@@ -306,7 +311,7 @@ const stopAllTooltip = computed(() => {
   if (fixtures.length > 0) {
     return `Stop functions of ${fixtures.length} fixtures`;
   }
-  return 'Stop all functions';
+  return 'Reset: stop all functions, clear overrides and layers';
 });
 
 // Expose openTab so parent (index.vue) can open a specific tab programmatically.

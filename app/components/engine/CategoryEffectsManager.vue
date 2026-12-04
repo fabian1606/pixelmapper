@@ -7,6 +7,11 @@
  * Steps edit the channels' chasers, Motion and Texture the `Effect` via
  * `useActiveEffect`.
  *
+ * Under the switch, the change bar (`LayerSourceBar`) names the layer that
+ * supplies the edited slot (tab layer + category on the edited fixtures)
+ * and offers update / save / discard once it is edited; it takes no space
+ * when no layer supplies the slot.
+ *
  * Delete/Backspace while the panel has focus deletes the selected element
  * (rule 29; the last step stays) and never reaches the page's fixture
  * delete. Text fields keep their keys; the curve and envelope editors stop
@@ -27,6 +32,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import StepsTab from './effect-panel/StepsTab.vue';
 import MotionTab from './effect-panel/MotionTab.vue';
 import TextureTab from './effect-panel/TextureTab.vue';
+import LayerSourceBar from './effect-panel/LayerSourceBar.vue';
 import { useEffectPanelActions } from './effect-panel/use-effect-panel-actions';
 import { useChaserHistory } from './composables/use-chaser-history';
 import { useChaserSteps } from './composables/use-chaser-steps';
@@ -87,7 +93,8 @@ const showsChannels = computed(() => {
 // ── Tabs ─────────────────────────────────────────────────────────────────
 
 const TABS: { value: EffectLayer; label: string }[] = [
-  { value: 'steps', label: 'Steps' },
+  // UI label "Values" for the 'steps' layer (preset-layers plan L10; the key stays).
+  { value: 'steps', label: 'Values' },
   { value: 'motion', label: 'Motion' },
   { value: 'texture', label: 'Texture' },
 ];
@@ -159,6 +166,14 @@ defineExpose({
         </button>
       </div>
     </div>
+
+    <!-- Change bar: layer that supplies this slot (nothing when none) -->
+    <LayerSourceBar
+      :fixtures="fixtures"
+      :category="activeTab"
+      :layer="tab"
+      class="mx-4 mb-3"
+    />
 
     <div v-if="tab === 'steps'" class="px-4 pb-3">
       <StepsTab

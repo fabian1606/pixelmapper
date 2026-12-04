@@ -16,6 +16,7 @@ import { applyOperations } from '../apply';
 import { readApi } from '../read-api';
 import { registryWith, resetOperationState, seedScene, stateFingerprint, stubOperationGlobals } from '../test-utils';
 import { liveOperations } from './live';
+import { mappingToButtonAction } from './live-button-actions';
 
 // ── Setup ───────────────────────────────────────
 
@@ -109,6 +110,27 @@ describe('button mapping → actions', () => {
       if (extra) expect(actions[0]!.action).toMatchObject(extra);
       expect(res.findings, JSON.stringify(mapping)).toEqual([]);
     }
+  });
+
+  it('maps select to the smart default "toggle" (not pinned) and clear-selection to "press"', async () => {
+    const select = mappingToButtonAction(readApi, { type: 'select', fixtureId: 'fx-a' });
+    expect(select.trigger).toBe('toggle');
+    expect(select.triggerTouched).toBeUndefined();
+    const clear = mappingToButtonAction(readApi, { type: 'clear-selection' });
+    expect(clear.trigger).toBe('press');
+    expect(clear.triggerTouched).toBeUndefined();
+    // Through the operation: stored as one action, no findings.
+    const { actions, res } = await buttonFor({ type: 'select', fixtureId: 'fx-a' });
+    expect(actions).toMatchObject([{ trigger: 'toggle', action: { type: 'select', fixtureId: 'fx-a' } }]);
+    expect(res.findings).toEqual([]);
+  });
+
+  it('allows a timed select (removed after the time) and ignores a duration on clear-selection', async () => {
+    const add = (actions: unknown[]) => apply([{ op: 'live.addWidget', input: { pageId: 'page-1', type: 'button', actions } }]);
+    const timed = await add([{ trigger: 'press', action: { type: 'select', fixtureId: 'fx-a' }, duration: { mode: 'time', ms: 500 } }]);
+    expect(timed.findings).toEqual([]);
+    const clear = await add([{ trigger: 'press', action: { type: 'clear-selection' }, duration: { mode: 'beats', beats: 2 } }]);
+    expect(clear.findings).toEqual([expect.objectContaining({ level: 'warning', code: 'duration-ignored' })]);
   });
 
   it('writes actions, not mapping, and replaces the whole script on update', async () => {

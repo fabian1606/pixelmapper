@@ -69,6 +69,9 @@ export const PRESET_SPEC: EntitySpec = {
     overwriteTarget: 'type',
     color: 'color',
     basePresetId: 'base preset',
+    layer: 'layer',
+    content: 'content',
+    contentPatch: 'content',
   },
   // `createdAt` changes with every overwrite; the content change is reported instead.
   ignore: ['id', 'createdAt'],

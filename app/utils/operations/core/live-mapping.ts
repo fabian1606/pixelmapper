@@ -37,7 +37,7 @@ export const LIVE_WIDGET_TYPES = ['button', 'slider', 'xy', 'color', 'label', 'b
 
 /** Widget type schema. */
 export const LiveWidgetTypeSchema = z.enum(LIVE_WIDGET_TYPES).describe([
-  'Widget type: "button" (scripted pad: a list of actions with triggers; presets, global functions, page switch, channel, dimmer group, effect-param on bool/trigger params),',
+  'Widget type: "button" (scripted pad: a list of actions with triggers; presets (incl. layer presets), global functions, page switch, channel, dimmer group, select / clear-selection, effect-param on bool/trigger params),',
   '"slider" (vertical fader, value 0–1; channel, dimmer-group, effect-param on strength/speed/fanning or number/int/bool/trigger params),',
   '"xy" (2D pad; "channel": x drives channelOffset, y drives channelOffset + 1; "effect-param" on a point param: x/y 0–1 drive the point),',
   '"color" (color picker), "label" (text), "beat" (BPM/tap display), "fixture-preview" (live 2D view). The last four ignore mappings.',
@@ -49,7 +49,7 @@ export const LiveWidgetTypeSchema = z.enum(LIVE_WIDGET_TYPES).describe([
  * widget is checked separately (`CONTROL_PARAM_TYPES`).
  */
 const SUPPORTED_MAPPINGS: Record<CoreLiveWidgetType, readonly LiveMapping['type'][]> = {
-  'button': ['none', 'preset', 'channel', 'dimmer-group', 'effect-param', 'global-function', 'page-switch', 'position-recall'],
+  'button': ['none', 'preset', 'channel', 'dimmer-group', 'effect-param', 'global-function', 'page-switch', 'position-recall', 'select', 'clear-selection'],
   'slider': ['none', 'channel', 'dimmer-group', 'effect-param'],
   'xy': ['none', 'channel', 'effect-param'],
   'color': ['none'],
@@ -124,9 +124,25 @@ export const LiveMappingInputSchema = z.discriminatedUnion('type', [
     fixtureId: TargetId.optional().describe('Single fixture to dim (when no group).'),
   }).describe('Dim a group or fixture (DIMMER channels, or a virtual dimmer on color channels).'),
   z.object({
+    type: z.literal('select'),
+    groupId: TargetId.optional().describe('Group added to / removed from the selection.'),
+    fixtureId: TargetId.optional().describe('Single fixture added to / removed from the selection (when no group).'),
+  }).describe([
+    'Buttons only: add / remove the group or fixture to / from the canvas selection of this client (not shared, not persisted).',
+    'Default trigger "toggle" (press adds, next press removes); "hold" adds on press and removes on release; a timed duration removes it after the time.',
+    'Layer presets fired afterwards target the selection.',
+  ].join(' ')),
+  z.object({
+    type: z.literal('clear-selection'),
+  }).describe('Buttons only: clear the canvas selection of this client (instant action).'),
+  z.object({
     type: z.literal('preset'),
-    presetId: z.string().describe('Saved preset id.'),
-  }).describe('Activate a preset (flash/overwrite presets act while held).'),
+    presetId: z.string().describe('Saved preset id (an ordinary preset or a layer preset, see presets with `layer`).'),
+  }).describe([
+    'Activate a preset (flash/overwrite presets act while held).',
+    'A layer preset (one with `layer` set) toggles that layer on the target instead: the selection, else the fixtures of the active preset, else all fixtures;',
+    'a flash layer preset applies only while held.',
+  ].join(' ')),
   z.object({
     type: z.literal('page-switch'),
     targetPageId: z.string().describe('Live page to switch to.'),
@@ -194,6 +210,15 @@ export function toLiveMapping(read: CoreReadApi, input: LiveMappingInput): LiveM
       if (input.fixtureId !== undefined) out.fixtureId = resolveFixtureId(read, input.fixtureId);
       return out;
     }
+    case 'select': {
+      // Same target model as dimmer-group: a group, or a single fixture.
+      const out: LiveMapping = { type: 'select' };
+      if (input.groupId !== undefined) out.groupId = resolveGroupId(read, input.groupId);
+      if (input.fixtureId !== undefined) out.fixtureId = resolveFixtureId(read, input.fixtureId);
+      return out;
+    }
+    case 'clear-selection':
+      return { type: 'clear-selection' };
     case 'preset':
       return { type: 'preset', presetId: input.presetId };
     case 'page-switch':
@@ -239,6 +264,8 @@ export function mappingSummary(m: LiveMapping): string {
       ? `channel: group ${m.groupId} ${m.channelType ?? '?'}`
       : `channel: fixture ${m.fixtureId ?? '?'} #${m.channelOffset ?? '?'}`;
     case 'dimmer-group': return `dimmer-group: ${m.groupId !== undefined ? `group ${m.groupId}` : `fixture ${m.fixtureId ?? '?'}`}`;
+    case 'select': return `select: ${m.groupId !== undefined ? `group ${m.groupId}` : `fixture ${m.fixtureId ?? '?'}`}`;
+    case 'clear-selection': return 'clear-selection';
     case 'preset': return `preset: ${m.presetId ?? '?'}`;
     case 'page-switch': return `page-switch: ${m.targetPageId ?? '?'}`;
     case 'global-function': return `global-function: ${m.globalFunction ?? '?'}`;
@@ -305,7 +332,7 @@ function effectParamFindings(read: CoreReadApi, widgetType: string, m: LiveMappi
   return [];
 }
 
-/** Checks a fixture/group target (channel and dimmer-group mappings). */
+/** Checks a fixture/group target (channel, dimmer-group and select mappings). */
 function targetFindings(read: CoreReadApi, m: LiveMapping, widgetId: string): Finding[] {
   if (m.groupId !== undefined) {
     if (!read.groups().some(g => String(g.id) === String(m.groupId))) {
@@ -336,7 +363,7 @@ function targetFindings(read: CoreReadApi, m: LiveMapping, widgetId: string): Fi
 export function mappingFindings(read: CoreReadApi, widgetType: string, m: LiveMapping, widgetId: string): Finding[] {
   const out: Finding[] = [];
   if (m.type === 'effect-param') out.push(...effectParamFindings(read, widgetType, m, widgetId));
-  else if (m.type === 'channel' || m.type === 'dimmer-group') out.push(...targetFindings(read, m, widgetId));
+  else if (m.type === 'channel' || m.type === 'dimmer-group' || m.type === 'select') out.push(...targetFindings(read, m, widgetId));
   else if (m.type === 'page-switch' && !read.livePages().some(p => p.id === m.targetPageId)) {
     out.push(mappingError('page-not-found', `live page "${m.targetPageId ?? ''}" not found (use live.listPages)`, widgetId));
   }

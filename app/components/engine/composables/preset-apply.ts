@@ -90,10 +90,16 @@ function restorePresetChannels(preset: Preset, fixtures: Fixture[]): void {
   }
 }
 
-/** Resets every channel of the preset's fixtures whose type belongs to a row's category. */
+/**
+ * Resets every channel of the preset's fixtures whose type belongs to a row's
+ * category. Rows of a motion or texture layer (`layer` set, not `'steps'`)
+ * own no channel values and reset nothing (preset-layers plan L6); rows
+ * without `layer` and values-layer rows reset as before.
+ */
 function resetPresetChannels(preset: Preset, fixtures: Fixture[]): void {
   const fixtureMap = new Map<string | number, Fixture>(fixtures.map((f) => [f.id, f]));
   for (const category of preset.categories) {
+    if (category.layer && category.layer !== 'steps') continue;
     for (const fixtureId of category.fixtureIds) {
       const fixture = fixtureMap.get(fixtureId);
       if (!fixture) continue;

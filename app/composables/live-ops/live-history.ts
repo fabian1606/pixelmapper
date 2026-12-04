@@ -2,7 +2,9 @@ import { reactive } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
 import { useLiveBusStore } from '~/stores/live-bus-store';
 import { useLiveModeStore } from '~/stores/live-mode-store';
-import { setActivePreset } from '~/components/engine/composables/preset-activation';
+import { setActiveState } from '~/components/engine/composables/layer-activation';
+import { layerOverlay } from '~/components/engine/composables/layer-overlay';
+import type { LayerAssignment } from '~/utils/layers/types';
 import { getColorOverride, setColorOverride } from './color-override-ops';
 import type { RGB } from '~/utils/live/color-utils';
 import { latchedEntries, restoreLatched, type LatchedEntry } from './button-runtime';
@@ -24,6 +26,8 @@ import { latchedEntries, restoreLatched, type LatchedEntry } from './button-runt
 /** The parts of the running look that Step back restores. */
 interface LiveLook {
   presetId: string | null;
+  /** Layer assignments (the array itself: `activeLayers` is replaced, never mutated). */
+  layers: readonly LayerAssignment[];
   /** Color override on the active preset (color wheel, color-variant section), null = own colors. */
   color: RGB | null;
   speedMultiplier: number;
@@ -52,6 +56,8 @@ function captureLook(): LiveLook {
   const members = useLiveModeStore().activeSectionMembers;
   return {
     presetId: engineStore.selectedPresetId,
+    // The lasting layers: held live layers (the overlay) are not part of the look.
+    layers: layerOverlay()?.base() ?? engineStore.activeLayers ?? [],
     color: getColorOverride(engineStore.selectedPresetId),
     speedMultiplier: engineStore.speedMultiplier,
     bpm: engineStore.baseBpm,
@@ -68,8 +74,20 @@ function sameColor(a: RGB | null, b: RGB | null): boolean {
   return a === b || (!!a && !!b && a.r === b.r && a.g === b.g && a.b === b.b);
 }
 
+/** Same assignments: same array, or the same layers on the same fixtures in the same order. */
+function sameLayers(a: readonly LayerAssignment[], b: readonly LayerAssignment[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((x, i) => {
+    const y = b[i]!;
+    return x.presetId === y.presetId && x.fixtureIds.length === y.fixtureIds.length
+      && x.fixtureIds.every((id, j) => String(id) === String(y.fixtureIds[j]));
+  });
+}
+
 function sameLook(a: LiveLook, b: LiveLook): boolean {
   if (!sameColor(a.color, b.color)) return false;
+  if (!sameLayers(a.layers, b.layers)) return false;
   if (a.presetId !== b.presetId || a.speedMultiplier !== b.speedMultiplier || a.bpm !== b.bpm) return false;
   if (!sameSet(new Set(a.latched.map(e => e.subKey)), new Set(b.latched.map(e => e.subKey)))) return false;
   const ids = new Set([...a.sectionMembers.keys(), ...b.sectionMembers.keys()]);
@@ -116,7 +134,9 @@ function applyLook(look: LiveLook): void {
     // which the recorded value below then overrides.
     restoreLatched(look.latched);
     const switching = engineStore.selectedPresetId !== look.presetId;
-    if (switching) setActivePreset(look.presetId);
+    // Preset and layers in one transition (one output frame); the recorded
+    // assignments are taken as they were, even in slots the preset fills.
+    if (switching || !sameLayers(layerOverlay()?.base() ?? engineStore.activeLayers ?? [], look.layers)) setActiveState(look.presetId, [...look.layers]);
     // Switching re-applies the preset (own colors), so only an override needs setting then.
     if (look.presetId && (switching ? look.color : !sameColor(getColorOverride(look.presetId), look.color))) {
       setColorOverride(look.presetId, look.color);

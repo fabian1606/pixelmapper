@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia';
 import { ref, reactive, shallowRef, computed, watch, watchEffect, markRaw, triggerRef } from 'vue';
 import type { Preset } from '~/utils/engine/preset-types';
+import type { LayerAssignment } from '~/utils/layers/types';
 import type { ModifierInstance } from '~/utils/engine/types';
 import { EffectEngine } from '~/utils/engine/engine';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
-import { useHistory, setPersistenceHooks, lastSeenSequenceNumber, clearHistory } from '~/components/engine/composables/use-history';
+import { useHistory, setPersistenceHooks, lastSeenSequenceNumber, clearHistory, persistChange } from '~/components/engine/composables/use-history';
 import { useConnectionsStore } from '~/stores/connections-store';
 import {
   TYPE_LAYOUT_BIN, TYPE_CHAN_BIN, TYPE_INTENSITY_BIN, TYPE_OVERRIDES_BIN, TYPE_HIGHLIGHT_BIN,
@@ -56,6 +57,9 @@ import '~/components/engine/commands/composite-command';
 // preset-ops, etc.) so getLiveOpConfig() resolves during tail replay even
 // before any live-mode UI component has been mounted.
 import '~/composables/live-ops/index';
+// Side-effect import — registers the preset / layer replay commands
+// (SetActivePreset, SetActiveLayers, …) for tail replay before any preset UI mounts.
+import '~/components/engine/commands/preset-commands';
 import { resetFixtureChannels, applyPreset } from '~/components/engine/composables/preset-apply';
 import {
   useLiveBusStore,
@@ -115,6 +119,12 @@ import { isBuiltinHash } from '~/utils/plugins/builtin-index';
 export const useEngineStore = defineStore('engine', () => {
   const savedPresets = ref<Preset[]>([]);
   const selectedPresetId = ref<string | null>(null);
+  /**
+   * Active layer assignments next to `selectedPresetId` (preset-layers plan
+   * §2.3). Replaced, never mutated in place; changed only through the layer
+   * activation entry points (`layer-activation.ts`) and project load.
+   */
+  const activeLayers = shallowRef<LayerAssignment[]>([]);
   /** Press-and-hold flash stack. Each entry = one held flash trigger. Top wins. */
   const flashStack = ref<Array<{ key: string; presetId: string }>>([]);
   /** The preset actually rendering: top of flash stack, or the latched base preset. */
@@ -715,6 +725,15 @@ export const useEngineStore = defineStore('engine', () => {
     overrideMap.value = new Map();
     clearHighlight();
     resetFixtureChannels(flatFixtures.value);
+    // Channels and effects are cleared, so no layer is on any more. No
+    // transition (everything is wiped in this same frame); the other clients
+    // get `layers.set`, so their assignments and lit buttons follow.
+    if (activeLayers.value.length > 0) {
+      activeLayers.value = [];
+      persistChange('SetActiveLayers', { assignments: [] });
+      const liveBus = useLiveBusStore();
+      if (!liveBus.isApplyingRemote()) liveBus.dispatch('layers.set', { assignments: [] });
+    }
     // Route the effects clear through history so it's pushed to the change
     // log and survives reloads (otherwise the SetEffect that created an
     // effect would be replayed on load). One undo step for all effects.
@@ -1253,6 +1272,8 @@ export const useEngineStore = defineStore('engine', () => {
       setSavedPresets: (p) => { savedPresets.value = p; },
       getSelectedPresetId: () => selectedPresetId.value,
       setSelectedPresetId: (id) => { selectedPresetId.value = id; },
+      getActiveLayers: () => activeLayers.value,
+      setActiveLayers: (next) => { activeLayers.value = next; },
     };
   }
 
@@ -1268,6 +1289,7 @@ export const useEngineStore = defineStore('engine', () => {
     effectPreview = null;
     effects.value = restoredEffects;
     selectedPresetId.value = restoredPresetId;
+    activeLayers.value = restored.activeLayers;
     // Restore global engine state captured in the snapshot (BPM + shared clock).
     // Snapshot stores the base BPM; the persistent `engine.speed` live-op
     // re-applies any latched multiplier.
@@ -1339,6 +1361,7 @@ export const useEngineStore = defineStore('engine', () => {
       requires.value,
       projectExtension.extensionData,
       effects.value,
+      activeLayers.value,
     );
   }
 
@@ -1367,6 +1390,7 @@ export const useEngineStore = defineStore('engine', () => {
     sceneNodes.value = [];
     savedPresets.value = [];
     selectedPresetId.value = null;
+    activeLayers.value = [];
     // Disconnect hardware-controller instances of the previous project so
     // MIDI/HID ports don't leak across loads. Output connectors are per
     // user/device (ADR D18) and survive project switches.
@@ -1692,6 +1716,7 @@ export const useEngineStore = defineStore('engine', () => {
     setModifierPreview,
     savedPresets,
     selectedPresetId,
+    activeLayers,
     flashStack,
     effectivePresetId,
     overwriteStack,

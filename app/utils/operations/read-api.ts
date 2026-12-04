@@ -19,6 +19,7 @@ import { cloneModifiers } from '~/utils/engine/modifiers';
 import type { ChannelType, ModifierInstance, Signature } from '~/utils/engine/types';
 import type { LivePage } from '~/utils/live/types';
 import type { PresetType } from '~/utils/engine/preset-types';
+import type { EffectLayer } from '~/utils/effects/types';
 import { fixtureView as projectFixture, selectionView } from '~/utils/extensions/scope-views';
 
 // ── Views ───────────────────────────────────────
@@ -75,6 +76,8 @@ export interface PresetInfo {
   name: string;
   /** Absent = normal (switches the base preset); flash / overwrite act while held. */
   type?: PresetType;
+  /** Set on layer presets: the one layer they store (they then toggle that layer on a target). */
+  layer?: EffectLayer;
 }
 
 /** Readonly project access for operations. */
@@ -197,7 +200,12 @@ export function createCoreReadApi(): CoreReadApi {
       return m ? cloneModifiers([m])[0]! : null;
     },
     livePages: () => jsonClone(useLiveModeStore().pages) as LivePage[],
-    presets: () => engine().savedPresets.map(p => ({ id: p.id, name: p.name, ...(p.type ? { type: p.type } : {}) })),
+    presets: () => engine().savedPresets.map(p => ({
+      id: p.id,
+      name: p.name,
+      ...(p.type ? { type: p.type } : {}),
+      ...(p.layer ? { layer: p.layer } : {}),
+    })),
     selection: () => selectionView(engine().selectedIds, engine().sceneNodes as SceneNode[]),
     projectExtensionData: () => jsonClone(engine().projectExtension.extensionData) as Record<string, Record<string, unknown>> | undefined,
   };

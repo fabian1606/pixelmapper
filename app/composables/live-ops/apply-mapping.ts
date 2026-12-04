@@ -10,6 +10,9 @@ import { setEffectTrigger } from './effect-trigger';
 import { setEffectParam } from './effect-param';
 import { faderToSpeed } from '~/utils/live/speed-fader';
 import { INSTANT_GLOBAL_FUNCTIONS } from '~/utils/live/button-actions';
+import { toggleLayer } from '~/components/engine/composables/layer-activation';
+import { pressLayerFlash, releaseLayerFlash } from './layer-buttons';
+import { applySelect, clearSelection } from './selection-ops';
 
 /**
  * Shared runtime dispatcher for a {@link LiveMapping}. Used by canvas buttons,
@@ -126,7 +129,13 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
 
   if (mapping.type === 'preset' && mapping.presetId) {
     const preset = engineStore.savedPresets.find((p: any) => p.id === mapping.presetId);
-    if (preset?.type === 'overwrite' && preset.overwriteTarget) {
+    if (preset?.layer) {
+      // Layer preset: flash = temporary assignment while held, otherwise toggle with the target rule.
+      if (preset.type === 'flash') {
+        if (active) pressLayerFlash(key, preset.id);
+        else releaseLayerFlash(key);
+      } else if (active) toggleLayer(preset.id);
+    } else if (preset?.type === 'overwrite' && preset.overwriteTarget) {
       if (active) {
         engineStore.pressOverwrite(key, preset.overwriteTarget, {});
         queueMicrotask(() => liveBus.dispatch('overwrite.press', {
@@ -162,6 +171,11 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
         engineStore.triggerCanvasSync?.();
       }
     }
+  } else if (mapping.type === 'select') {
+    // Selection of this client: added while active, removed on release.
+    applySelect(mapping, active);
+  } else if (mapping.type === 'clear-selection' && active) {
+    clearSelection();
   } else if (mapping.type === 'dimmer-group') {
     applyDimmerGroup(mapping, value ?? (active ? 1 : 0));
   } else if (mapping.type === 'effect-param' && triggerParamKey(mapping)) {

@@ -1,5 +1,7 @@
 import type { Effect } from '~/utils/effects/types';
 import type { ChannelChaserConfig, ChannelType } from './types';
+import type { EffectLayer } from '~/utils/effects/types';
+import type { LayerContent } from '~/utils/layers/types';
 
 /**
  * High-level category grouping for a preset entry.
@@ -44,6 +46,18 @@ export interface PresetCategory {
    * "no effect" in a variant (the base's effect was removed).
    */
   effect?: Effect;
+  /**
+   * Id of the layer preset this row takes its content from (preset-layers
+   * plan §2.1). The row keeps `fixtureIds`; `channels` is empty and `effect`
+   * unset. Resolved with `materializeLayer` when the preset is resolved.
+   */
+  source?: string;
+  /**
+   * Layer of a row produced by `materializeLayer` or a `source` row: the row
+   * then claims only this layer of its category (plan L6). Absent on rows of
+   * ordinary presets, which claim every layer of their category.
+   */
+  layer?: EffectLayer;
 }
 
 export type PresetType = 'normal' | 'flash' | 'overwrite';
@@ -68,4 +82,20 @@ export interface Preset {
   basePresetId?: string;
   /** Optional manual color override (hex). When absent, color is derived from `categories`. */
   color?: string;
+  /**
+   * Set on a layer preset (preset-layers plan L3): it stores only this layer
+   * of one category, fixture-independent, in `content`; `categories` is empty.
+   * Absent = an ordinary preset that stores everything.
+   */
+  layer?: EffectLayer;
+  /** Layer presets only: the fixture-independent content (absent on a layer variant). */
+  content?: LayerContent;
+  /**
+   * Layer variants only (`layer` + `basePresetId` set): the difference to the
+   * base layer's content as a JSON merge patch (`app/utils/layers/content-patch.ts`).
+   * A variant has no own `content`; `app/utils/layers/resolve.ts` merges the
+   * patch over the resolved base when the variant is read, so base edits
+   * carry over to every variant.
+   */
+  contentPatch?: unknown;
 }

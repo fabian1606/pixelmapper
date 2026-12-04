@@ -12,7 +12,7 @@ import { applyOperations } from '../apply';
 import { readApi } from '../read-api';
 import { registryWith, resetOperationState, seedScene, stateFingerprint, stubOperationGlobals } from '../test-utils';
 import { findFreeSpot, liveOperations } from './live';
-import { fromLiveMapping } from './live-mapping';
+import { fromLiveMapping, mappingFindings, mappingSummary, toLiveMapping } from './live-mapping';
 
 // ── Setup ───────────────────────────────────────
 
@@ -299,6 +299,45 @@ describe('live.addWidget', () => {
       ops: [{ op: 'live.addWidget', input: { pageId: 'page-1', type: 'slider', mapping: { type: 'channel', fixtureId: 'fx-a', channelOffset: 9 } } }],
     }, { registry: registry() });
     expect(bad.findings).toContainEqual(expect.objectContaining({ code: 'channel-out-of-range' }));
+  });
+});
+
+describe('select / clear-selection mappings', () => {
+  it('round-trips select (group + fixture) and clear-selection through the stored shape', () => {
+    const inputs = [
+      { type: 'select' as const, groupId: 'grp-1' },
+      { type: 'select' as const, fixtureId: 'fx-a' },
+      { type: 'clear-selection' as const },
+    ];
+    for (const input of inputs) {
+      const stored = toLiveMapping(readApi, input);
+      expect(stored).toEqual(input);
+      expect(fromLiveMapping(stored)).toEqual(input);
+      // Existing targets on a button: no findings.
+      expect(mappingFindings(readApi, 'button', stored, 'w')).toEqual([]);
+    }
+    expect(mappingSummary({ type: 'select', groupId: 'grp-1' })).toBe('select: group grp-1');
+    expect(mappingSummary({ type: 'clear-selection' })).toBe('clear-selection');
+  });
+
+  it('reports a missing group or target on select, and select on a slider as ignored', () => {
+    expect(mappingFindings(readApi, 'button', { type: 'select', groupId: 'nope' }, 'w'))
+      .toEqual([expect.objectContaining({ level: 'error', code: 'group-not-found' })]);
+    expect(mappingFindings(readApi, 'button', { type: 'select' }, 'w'))
+      .toEqual([expect.objectContaining({ level: 'error', code: 'mapping-incomplete' })]);
+    expect(mappingFindings(readApi, 'slider', { type: 'clear-selection' }, 'w'))
+      .toEqual([expect.objectContaining({ level: 'warning', code: 'mapping-ignored-by-widget' })]);
+  });
+
+  it('rolls back a select button on a missing group', async () => {
+    const before = stateFingerprint();
+    const result = await applyOperations({
+      label: 'Bad select',
+      ops: [{ op: 'live.addWidget', input: { pageId: 'page-1', type: 'button', mapping: { type: 'select', groupId: 'nope' } } }],
+    }, { registry: registry() });
+    expect(result.committed).toBe(false);
+    expect(result.findings).toContainEqual(expect.objectContaining({ level: 'error', code: 'group-not-found' }));
+    expect(stateFingerprint()).toBe(before);
   });
 });
 

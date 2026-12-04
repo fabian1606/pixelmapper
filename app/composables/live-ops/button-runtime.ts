@@ -9,6 +9,10 @@ import { applyMapping } from './apply-mapping';
 import { recordLiveStep, stepBack } from './live-history';
 import { tapBeat } from './tap-tempo';
 import { setSpeed, stepSpeed } from './speed-steps';
+import { applySelect, clearSelection, isSelectLit, toggleSelect } from './selection-ops';
+import { findLayerPreset, pressLayerFlash, releaseLayerFlash, resetLayerFlashes } from './layer-buttons';
+import { isLayerActive } from './layer-lit';
+import { toggleLayer } from '~/components/engine/composables/layer-activation';
 import type { ButtonAction } from '~/utils/live/types';
 import {
   DOUBLE_PRESS_MS,
@@ -17,6 +21,7 @@ import {
   effectiveDuration,
   holdMs,
   isInstantAction,
+  isLayerPresetAction,
   isNormalPreset,
 } from '~/utils/live/button-actions';
 
@@ -116,8 +121,29 @@ function startAction(a: ButtonAction, ctx: ButtonContext, momentary: boolean): v
     resetSpeed();
     return;
   }
+  if (m.type === 'clear-selection') {
+    clearSelection();
+    return;
+  }
   if (isInstantAction(m)) {
     applyMapping(m, true, { key: sk });
+    return;
+  }
+  if (m.type === 'select') {
+    // Per-client selection: a lasting select is reflected by the selection itself, not by `running`.
+    applySelect(m, true);
+    if (momentary) state.running.add(sk);
+    return;
+  }
+  const layer = m.type === 'preset' ? findLayerPreset(m.presetId) : null;
+  if (layer) {
+    // Layer preset: held / timed / toggled / flash = temporary assignment; forever = toggle with the target rule.
+    if (momentary || layer.type === 'flash') {
+      pressLayerFlash(sk, layer.id);
+      state.running.add(sk);
+    } else {
+      toggleLayer(layer.id);
+    }
     return;
   }
   if (isNormalPreset(m, useEngineStore().savedPresets)) {
@@ -140,7 +166,11 @@ function stopAction(a: ButtonAction, ctx: ButtonContext): void {
   state.running.delete(sk);
 
   const m = a.action;
-  if (isNormalPreset(m, useEngineStore().savedPresets)) {
+  if (m.type === 'select') {
+    applySelect(m, false);
+  } else if (isLayerPresetAction(m, useEngineStore().savedPresets)) {
+    releaseLayerFlash(sk);
+  } else if (isNormalPreset(m, useEngineStore().savedPresets)) {
     releaseFlashPreset(sk);
   } else if (m.type === 'global-function' && m.globalFunction === 'speed') {
     // Speed has no stack: ending it means back to normal speed.
@@ -160,8 +190,8 @@ function fireAction(a: ButtonAction, ctx: ButtonContext): void {
   const d = effectiveDuration(a);
   const ms = durationMs(d, currentBpm(), d.mode === 'once' ? presetPassMs(a.action.presetId) : 0);
   if (ms === null || isInstantAction(a.action)) {
-    // Forever = a lasting change: Step back can return to the look before it.
-    if (!isInstantAction(a.action) && a.action.type !== 'none') recordLiveStep();
+    // Forever = a lasting change: Step back can return to the look before it (the selection is not part of it).
+    if (!isInstantAction(a.action) && a.action.type !== 'none' && a.action.type !== 'select') recordLiveStep();
     startAction(a, ctx, false);
     if (state.running.has(subKey(ctx.key, a))) latched.set(subKey(ctx.key, a), { subKey: subKey(ctx.key, a), action: a, ctx });
     return;
@@ -205,6 +235,8 @@ export function pressButton(actions: ButtonAction[] | undefined, ctx: ButtonCont
       case 'double': if (isDouble) fireAction(a, ctx); break;
       case 'hold': startAction(a, ctx, true); break;
       case 'toggle':
+        // Select toggles on the selection itself: the target goes in when it is not wholly selected, out otherwise.
+        if (a.action.type === 'select') { toggleSelect(a.action); break; }
         recordLiveStep();
         if (state.running.has(subKey(ctx.key, a))) stopAction(a, ctx);
         else {
@@ -242,14 +274,19 @@ export function releaseButton(actions: ButtonAction[] | undefined, ctx: ButtonCo
 }
 
 /**
- * Whether a button should look active: one of its actions is running, or one
- * of its normal presets is the active preset. Reactive (reads runtime state).
+ * Whether a button should look active: one of its actions is running, one
+ * of its normal presets is the active preset, one of its layer presets is
+ * assigned, or the whole target of a select action is selected. Reactive
+ * (reads runtime state); layer and select checks are Set lookups on shared
+ * computeds, so a page of buttons does not rescan anything per render.
  */
 export function isButtonActive(key: string, actions: ButtonAction[] | undefined): boolean {
   if (!actions?.length) return false;
   const engineStore = useEngineStore();
   for (const a of actions) {
     if (state.running.has(subKey(key, a))) return true;
+    if (a.action.type === 'select' && isSelectLit(a.action)) return true;
+    if (a.action.type === 'preset' && isLayerActive(a.action.presetId)) return true;
     if (a.action.type === 'preset' && a.action.presetId && isNormalPreset(a.action, engineStore.savedPresets)
       && engineStore.selectedPresetId === a.action.presetId) return true;
   }
@@ -280,8 +317,12 @@ export function stopAll(opts: { fromRemote?: boolean } = {}): void {
   for (const key of [...longTimers.keys()]) cancelLongPress(key);
   state.running.clear();
   latched.clear();
+  // Held layers end with everything else; their base is not restored.
+  resetLayerFlashes();
 
-  // Everything ends in one step with a single output frame (no flash in between).
+  // Everything ends in one step with a single output frame (no flash in
+  // between): preset, flashes and layers are stopped on one effect list and
+  // flushed once; `activeLayers` is emptied there too (and persisted).
   stopEverything({ fromRemote: opts.fromRemote });
   useEngineStore().setSpeedMultiplier(1);
   // Lit section slots go dark too.

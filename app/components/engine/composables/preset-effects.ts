@@ -26,7 +26,7 @@ import type { ChannelCategoryKey } from '~/utils/engine/channel-categories';
 import type { ChannelChaserConfig } from '~/utils/engine/types';
 import type { Preset, PresetCategory, PresetCategoryType } from '~/utils/engine/preset-types';
 import { cloneEffect, isEffectEmpty } from '~/utils/effects/defaults';
-import type { Effect } from '~/utils/effects/types';
+import type { Effect, EffectLayer } from '~/utils/effects/types';
 import { newUuid } from '~/utils/ids';
 
 type FixtureId = string | number;
@@ -77,9 +77,24 @@ function stableStringify(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** Fingerprint of an effect's content (category, layer, motion, texture); ignores id and targets. */
+/**
+ * Fingerprint of an effect's content (category, layer, motion, texture,
+ * step gradients); ignores id and targets. Effects without gradients keep
+ * the fingerprint they had before gradients counted (undefined keys drop).
+ */
 export function effectContentFingerprint(effect: Effect): string {
-  return stableStringify({ category: effect.category, layer: effect.layer, motion: effect.motion, texture: effect.texture });
+  return stableStringify({ category: effect.category, layer: effect.layer, motion: effect.motion, texture: effect.texture, gradients: effect.gradients });
+}
+
+/**
+ * True when an effect snapshot carries something to apply: motion or
+ * texture items, or step gradients (a `steps` effect of a values layer that
+ * only holds gradients, preset-layers plan §2.2). An empty snapshot is a
+ * "no effect" marker. `isEffectEmpty` alone treats gradient-only effects as
+ * empty because their values are also baked into the step values.
+ */
+export function effectHasContent(effect: Effect): boolean {
+  return !isEffectEmpty(effect) || (effect.gradients?.length ?? 0) > 0;
 }
 
 /**
@@ -128,39 +143,65 @@ export function chaserConfigDiffers(a: ChannelChaserConfig, b: ChannelChaserConf
 
 // ── Applying to the effect list ──────────────────────────────────────────────
 
-/**
- * Effect categories each preset fixture is claimed in: every row claims all
- * categories of its type for its fixtures (plus its snapshot's own category).
- */
-function claimedFixtures(preset: Preset): Map<ChannelCategoryKey, Set<FixtureId>> {
-  const claimed = new Map<ChannelCategoryKey, Set<FixtureId>>();
-  const claim = (key: ChannelCategoryKey, ids: readonly FixtureId[]) => {
-    let set = claimed.get(key);
-    if (!set) claimed.set(key, (set = new Set()));
-    for (const id of ids) set.add(id);
-  };
-  for (const row of preset.categories) {
-    for (const key of effectCategoriesForPresetType(row.type)) claim(key, row.fixtureIds);
-    if (row.effect) claim(row.effect.category, row.fixtureIds);
-  }
-  return claimed;
+/** Key of one claimed (effect category, layer) pair. */
+function claimKey(category: ChannelCategoryKey, layer: EffectLayer): string {
+  return `${category}:${layer}`;
 }
 
 /**
- * Takes the preset's fixtures out of every effect of the categories the
+ * Fixtures a preset claims (preset-layers plan §3.1, L6). `all` holds the
+ * claims of rows without `layer` (ordinary presets): every layer of the
+ * category, one entry per category exactly as before layers existed, so an
+ * ordinary preset costs what it always did. `layered` holds the claims of
+ * rows with `layer` (materialized layer or `source` row), keyed by
+ * `claimKey`: only that layer, so a motion layer leaves the texture of its
+ * fixtures alone. It stays null while no such row exists.
+ */
+interface PresetClaims {
+  all: Map<ChannelCategoryKey, Set<FixtureId>>;
+  layered: Map<string, Set<FixtureId>> | null;
+}
+
+/** Adds `ids` to the set under `key`, creating the set on first use. */
+function claim<K>(map: Map<K, Set<FixtureId>>, key: K, ids: readonly FixtureId[]): void {
+  let set = map.get(key);
+  if (!set) map.set(key, (set = new Set()));
+  for (const id of ids) set.add(id);
+}
+
+/** The claims of every row of the preset (see `PresetClaims`). */
+function claimedFixtures(preset: Preset): PresetClaims {
+  const claims: PresetClaims = { all: new Map(), layered: null };
+  for (const row of preset.categories) {
+    if (!row.layer) {
+      for (const key of effectCategoriesForPresetType(row.type)) claim(claims.all, key, row.fixtureIds);
+      if (row.effect) claim(claims.all, row.effect.category, row.fixtureIds);
+      continue;
+    }
+    const layered = (claims.layered ??= new Map());
+    for (const key of effectCategoriesForPresetType(row.type)) claim(layered, claimKey(key, row.layer), row.fixtureIds);
+    if (row.effect) claim(layered, claimKey(row.effect.category, row.layer), row.fixtureIds);
+  }
+  return claims;
+}
+
+/**
+ * Takes the preset's fixtures out of every effect slot (category, layer) the
  * preset controls; effects left without fixtures are dropped. Untouched
  * effects keep their object identity, changed ones are copies.
  */
 export function releasePresetFixtures(preset: Preset, effects: readonly Effect[]): Effect[] {
-  const claimed = claimedFixtures(preset);
+  const claims = claimedFixtures(preset);
   const next: Effect[] = [];
   for (const e of effects) {
-    const gone = claimed.get(e.category);
-    if (!gone || !e.fixtureIds.some(id => gone.has(id))) {
+    const all = claims.all.get(e.category);
+    const layered = claims.layered?.get(claimKey(e.category, e.layer));
+    const gone = (id: FixtureId) => (all !== undefined && all.has(id)) || (layered !== undefined && layered.has(id));
+    if ((!all && !layered) || !e.fixtureIds.some(gone)) {
       next.push(e);
       continue;
     }
-    const remaining = e.fixtureIds.filter(id => !gone.has(id));
+    const remaining = e.fixtureIds.filter(id => !gone(id));
     if (remaining.length > 0) next.push({ ...cloneEffect(e), fixtureIds: remaining });
   }
   return next;
@@ -169,7 +210,7 @@ export function releasePresetFixtures(preset: Preset, effects: readonly Effect[]
 /**
  * The next effect list after applying a preset: the preset's fixtures are
  * released from their effects in the preset's categories, then every
- * non-empty effect snapshot is added with the row's fixtures. A snapshot
+ * effect snapshot with content (`effectHasContent`) is added with the row's fixtures. A snapshot
  * keeps its id (stable when the same preset is applied again) unless the id
  * is still taken — then it gets a fresh one so ids stay unique.
  */
@@ -178,7 +219,10 @@ export function applyPresetEffects(preset: Preset, effects: readonly Effect[]): 
   const taken = new Set(next.map(e => e.id));
   for (const row of preset.categories) {
     const snap = row.effect;
-    if (!snap || isEffectEmpty(snap) || row.fixtureIds.length === 0) continue;
+    // Gradient-only rows only come from layers (ordinary presets store
+    // gradients baked into their channel rows); applying them re-bakes the
+    // gradient onto the row's fixtures.
+    if (!snap || !effectHasContent(snap) || row.fixtureIds.length === 0) continue;
     const id = snap.id && !taken.has(snap.id) ? snap.id : newUuid();
     taken.add(id);
     next.push({ ...cloneEffect(snap), id, fixtureIds: [...row.fixtureIds] });

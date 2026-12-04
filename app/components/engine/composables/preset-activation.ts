@@ -1,83 +1,18 @@
-import type { Fixture } from '~/utils/engine/core/fixture';
-import type { Effect } from '~/utils/effects/types';
-import type { Preset } from '~/utils/engine/preset-types';
-import { applyPreset as _applyPreset, stopPreset as _stopPreset } from './preset-apply';
-import { resolvePreset } from './preset-resolve';
 import { persistChange } from './use-history';
+import { applyActivePreset, applyActiveState, compositeOf, layersUnderPreset, settlePresetSelection, type PresetActivationContext } from './preset-transition';
+import { layerOverlay } from './layer-overlay';
+import { NO_LAYERS } from './preset-stack';
+import { applyPreset as _applyPreset, stopPreset as _stopPreset } from './preset-apply';
 import { useEngineStore } from '~/stores/engine-store';
 import { useLiveBusStore } from '~/stores/live-bus-store';
 import { forgetColorOverride } from '~/composables/live-ops/color-override-ops';
-import { mark, measure, trace } from '~/utils/perf';
 
-/**
- * The minimal slice of state preset activation operates on. Both the live
- * engine store and the project-load ReplayContext can satisfy this, which keeps
- * the core transition logic in one place.
- */
-export interface PresetActivationContext {
-  savedPresets: Preset[];
-  flatFixtures: Fixture[];
-  /** The project's effect list (read before each transition). */
-  getEffects: () => readonly Effect[];
-  /** Replaces the effect list (no history; the engine store rebuilds its packet). */
-  setEffects: (next: Effect[]) => void;
-  getSelectedPresetId: () => string | null;
-  setSelectedPresetId: (id: string | null) => void;
-  triggerCanvasSync: () => void;
-}
+// The transition core lives in `preset-transition.ts`; re-exported for
+// existing importers (replay command, tests).
+export { applyActivePreset, applyActiveState, type PresetActivationContext } from './preset-transition';
 
-/**
- * Canonical preset transition: stop the currently-active preset (when switching
- * away from it), apply the target preset (or none), and update
- * `selectedPresetId` — the single source of truth for "which preset is active".
- * Pure with respect to side channels: no broadcast, no persistence.
- */
-export function applyActivePreset(ctx: PresetActivationContext, presetId: string | null): void {
-  mark('preset.start');
-  const presets = ctx.savedPresets;
-  const current = ctx.getSelectedPresetId();
-
-  // Stop and apply chain on one effect list; it is written once below, so
-  // the engine store rebuilds its effect packet only once per transition.
-  let effects = ctx.getEffects();
-  if (current && current !== presetId) {
-    const cur = presets.find((p) => p.id === current);
-    if (cur) effects = trace('preset.stop', () =>
-      _stopPreset(resolvePreset(cur, presets), ctx.flatFixtures, effects),
-    );
-  }
-
-  if (presetId) {
-    const target = presets.find((p) => p.id === presetId);
-    if (!target) {
-      if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
-      return;
-    }
-    forgetColorOverride(presetId);
-    effects = trace('preset.apply', () =>
-      _applyPreset(resolvePreset(target, presets), ctx.flatFixtures, effects),
-    );
-  }
-  if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
-  mark('preset.apply.done');
-
-  // Engine-flush ZUERST → DMX raus, bevor der Vue-Render-Cascade beginnt.
-  ctx.triggerCanvasSync();
-  mark('preset.flush.done');
-  measure('preset.total-sync', 'preset.start', 'preset.flush.done');
-
-  // Vue-State (selectedPresetId) erst nach dem Engine-Tick aktualisieren.
-  // Damit blockiert die ~20-Buttons-Re-Render-Kaskade nicht den Klick-Tick
-  // und friert die laufende rAF-Animation nicht ein.
-  queueMicrotask(() => {
-    mark('preset.vue.start');
-    ctx.setSelectedPresetId(presetId);
-    mark('preset.vue.done');
-    measure('preset.vue-cascade', 'preset.vue.start', 'preset.vue.done');
-  });
-}
-
-function engineActivationContext(): PresetActivationContext {
+/** Activation context over the engine store (presets, fixtures, effects, layers). */
+export function engineActivationContext(): PresetActivationContext {
   const engineStore = useEngineStore();
   return {
     savedPresets: engineStore.savedPresets,
@@ -86,14 +21,16 @@ function engineActivationContext(): PresetActivationContext {
     setEffects: (next) => engineStore.setEffects(next),
     getSelectedPresetId: () => engineStore.selectedPresetId,
     setSelectedPresetId: (id) => { engineStore.selectedPresetId = id; },
+    getActiveLayers: () => engineStore.activeLayers,
+    setActiveLayers: (next) => { engineStore.activeLayers = next; },
     triggerCanvasSync: () => engineStore.triggerCanvasSync(),
   };
 }
 
 export interface SetActivePresetOptions {
-  /** Broadcast `preset.set` to other clients. Default true. */
+  /** Broadcast `preset.set` (or `layers.set`) to other clients. Default true. */
   broadcast?: boolean;
-  /** Persist as a `SetActivePreset` change so it survives reload. Default true. */
+  /** Persist as a `SetActivePreset` (or `SetActiveLayers`) change so it survives reload. Default true. */
   persist?: boolean;
 }
 
@@ -102,9 +39,25 @@ export interface SetActivePresetOptions {
  * (design sidebar, live buttons, controller twins, section members) and the
  * `preset.set` live op funnels through here, so `selectedPresetId` stays a
  * consistent single source of truth and the change syncs + persists.
+ * Assignments in the slots the preset fills are cleared on the way; replay
+ * and remote clients recompute that from the same state.
  */
 export function setActivePreset(presetId: string | null, opts: SetActivePresetOptions = {}): void {
-  applyActivePreset(engineActivationContext(), presetId);
+  // Held live layers (rare): the preset clears the filled slots of the
+  // lasting assignments under them, the held ones stay on top, and the
+  // resulting look goes out with the broadcast (see `layer-overlay.ts`).
+  const overlay = layerOverlay();
+  let look: { presetId: string | null; assignments?: unknown[] } = { presetId };
+  if (overlay) {
+    const ctx = engineActivationContext();
+    const base = layersUnderPreset(ctx, presetId, overlay.base());
+    overlay.setBase(base);
+    const assignments = overlay.compose(base);
+    applyActiveState(ctx, presetId, assignments);
+    look = { presetId, assignments: assignments.map(a => ({ presetId: a.presetId, fixtureIds: [...a.fixtureIds] })) };
+  } else {
+    applyActivePreset(engineActivationContext(), presetId);
+  }
 
   const liveBus = useLiveBusStore();
   const fromRemote = liveBus.isApplyingRemote();
@@ -113,7 +66,7 @@ export function setActivePreset(presetId: string | null, opts: SetActivePresetOp
   // synchrone Klick-Pfad nichts mehr außer dem Engine-Flush macht.
   queueMicrotask(() => {
     if (opts.broadcast !== false && !fromRemote) {
-      liveBus.dispatch('preset.set', { presetId });
+      liveBus.dispatch('preset.set', look);
     }
     if (opts.persist !== false && !fromRemote) {
       persistChange('SetActivePreset', { presetId });
@@ -123,26 +76,35 @@ export function setActivePreset(presetId: string | null, opts: SetActivePresetOp
 
 /** Activate the preset, or deactivate it if it is already the active one. */
 export function toggleActivePreset(presetId: string): void {
+  settlePresetSelection();
   const engineStore = useEngineStore();
   setActivePreset(engineStore.selectedPresetId === presetId ? null : presetId);
 }
 
 // ─── Flash stack (press-and-hold) ────────────────────────────────────────────
 
-/** Stop prevId (if any) and apply nextId (if any) without touching selectedPresetId. */
+/**
+ * Composite rendered for a flash-stack entry or the base: the base preset
+ * with the active assignments, a flash preset with the assignments in the
+ * slots it does not fill (a flash wins over layers, like an activation).
+ */
+function flashComposite(ctx: PresetActivationContext, presetId: string | null) {
+  const layers = ctx.getActiveLayers?.() ?? NO_LAYERS;
+  const under = presetId === ctx.getSelectedPresetId() ? layers : layersUnderPreset(ctx, presetId, layers);
+  return compositeOf(ctx, presetId, under);
+}
+
+/** Stop the composite of prevId and apply the one of nextId without touching selectedPresetId. */
 function _transitionFlash(prevId: string | null, nextId: string | null): void {
   const ctx = engineActivationContext();
-  const presets = ctx.savedPresets;
   let effects = ctx.getEffects();
-  if (prevId && prevId !== nextId) {
-    const cur = presets.find(p => p.id === prevId);
-    if (cur) effects = _stopPreset(resolvePreset(cur, presets), ctx.flatFixtures, effects);
+  if (prevId !== nextId) {
+    const prev = flashComposite(ctx, prevId);
+    if (prev) effects = _stopPreset(prev, ctx.flatFixtures, effects);
   }
-  if (nextId) {
-    const target = presets.find(p => p.id === nextId);
-    forgetColorOverride(nextId);
-    if (target) effects = _applyPreset(resolvePreset(target, presets), ctx.flatFixtures, effects);
-  }
+  if (nextId) forgetColorOverride(nextId);
+  const next = flashComposite(ctx, nextId);
+  if (next) effects = _applyPreset(next, ctx.flatFixtures, effects);
   // One write for the whole transition (one packet rebuild).
   if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
   ctx.triggerCanvasSync();
@@ -150,6 +112,7 @@ function _transitionFlash(prevId: string | null, nextId: string | null): void {
 
 /** Push a flash preset onto the hold-stack (button pressed). */
 export function pressFlashPreset(key: string, presetId: string): void {
+  settlePresetSelection();
   const engineStore = useEngineStore();
   const stack = engineStore.flashStack;
   if (stack.some(e => e.key === key)) return;
@@ -165,6 +128,7 @@ export function pressFlashPreset(key: string, presetId: string): void {
 
 /** Remove a flash entry from the hold-stack (button released). */
 export function releaseFlashPreset(key: string): void {
+  settlePresetSelection();
   const engineStore = useEngineStore();
   const stack = engineStore.flashStack;
   const idx = stack.findIndex(e => e.key === key);
@@ -185,34 +149,44 @@ export function releaseFlashPreset(key: string): void {
 }
 
 /**
- * "Stop all": overwrites (blackout / strobe / blind), flashes and the active
- * preset end together and only one frame is output. Ending the overwrites
- * first on their own would briefly show the restored look before the preset
- * stops — a visible flash right after a held blackout.
- * Persists "no active preset"; broadcasting is up to the caller.
+ * "Stop all": overwrites (blackout / strobe / blind), flashes, the active
+ * preset and the active layers end together and only one frame is output.
+ * Ending the overwrites first on their own would briefly show the restored
+ * look before the preset stops — a visible flash right after a held blackout.
+ * Persists "no active preset" and "no layers"; broadcasting is up to the caller.
  */
 export function stopEverything(opts: { fromRemote?: boolean } = {}): void {
+  // A preset activated earlier in this tick is the one to stop.
+  settlePresetSelection();
   const engineStore = useEngineStore();
   const ctx = engineActivationContext();
   // Back to the look under the overwrites, without output yet.
   engineStore.clearOverwriteStack({ flush: false });
   const ids = new Set([engineStore.flashStack.at(-1)?.presetId ?? null, engineStore.selectedPresetId]);
+  const hadLayers = engineStore.activeLayers.length > 0;
   engineStore.flashStack = [];
   let effects = ctx.getEffects();
   for (const id of ids) {
-    const preset = id ? ctx.savedPresets.find(p => p.id === id) : undefined;
-    if (preset) effects = _stopPreset(resolvePreset(preset, ctx.savedPresets), ctx.flatFixtures, effects);
+    const composite = flashComposite(ctx, id);
+    if (composite) effects = _stopPreset(composite, ctx.flatFixtures, effects);
     forgetColorOverride(id);
   }
   if (effects !== ctx.getEffects()) ctx.setEffects([...effects]);
   ctx.setSelectedPresetId(null);
+  if (hadLayers) ctx.setActiveLayers?.([]);
   // The single frame: everything stopped.
   ctx.triggerCanvasSync();
-  if (!opts.fromRemote) queueMicrotask(() => persistChange('SetActivePreset', { presetId: null }));
+  if (!opts.fromRemote) {
+    queueMicrotask(() => {
+      persistChange('SetActivePreset', { presetId: null });
+      if (hadLayers) persistChange('SetActiveLayers', { assignments: [] });
+    });
+  }
 }
 
 /** Clear entire flash stack and restore the base preset (e.g. on page switch). */
 export function clearFlashStack(): void {
+  settlePresetSelection();
   const engineStore = useEngineStore();
   const stack = engineStore.flashStack;
   if (stack.length === 0) return;

@@ -3,6 +3,7 @@ import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
 import { useHistory } from './use-history';
 import { GroupNodesCommand, UngroupNodesCommand } from '../commands/group-command';
 import { DeleteNodesCommand } from '../commands/delete-node-command';
+import { engineLayerDeleteHost } from '../commands/layer-delete';
 import { MoveNodesCommand } from '../commands/move-nodes-command';
 import { AddLinksCommand, MakePrimaryCommand, RemoveLinkCommand } from '../commands/link-commands';
 import type { ResolvedMove } from './use-scene-tree-dnd';
@@ -115,7 +116,8 @@ export function useWorkspaceOperations(
 
   function handleDeleteNodes(nodesToDelete: SceneNode[]) {
     if (nodesToDelete.length === 0) return;
-    const command = new DeleteNodesCommand(sceneNodes.value, nodesToDelete);
+    // The engine store's active layers: deleted fixtures leave their assignments.
+    const command = new DeleteNodesCommand(sceneNodes.value, nodesToDelete, engineLayerDeleteHost());
     history.execute(command);
 
     // Clear selection
