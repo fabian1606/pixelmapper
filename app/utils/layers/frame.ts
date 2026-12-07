@@ -10,9 +10,12 @@
  * - The box is built from the fixtures' head positions (as the engine
  *   samples motion and as `gradient-bake.ts` bakes), projected onto the
  *   view face of each element (`view`, missing = top).
- * - Points map per axis; lengths (`radius`, `width`, `pattern.cell`) scale
- *   by the longer side of the box; a texture area's size maps per axis (a
- *   box stays the same share of the rig).
+ * - Points map per axis (incl. the further expand `origins`); lengths
+ *   (`radius`, `width`, `pattern.cell`) scale by the longer side of the
+ *   box and a rotate's `twist` (turns per length) inversely; a texture
+ *   area's size maps per axis (a box stays the same share of the rig); a
+ *   texture's `arrow` ends map as points, its `cells` grid origin as a
+ *   point and the cell size as a length (rotation kept).
  * - Degenerate boxes are padded so nothing divides by zero: a side shorter
  *   than `MIN_FRAME_SIZE` grows to the longer side (fixtures in a line get
  *   a square frame), and a box smaller than `MIN_FRAME_SIZE` on both sides
@@ -168,15 +171,19 @@ function mapSize(frame: LayerFrame, s: Vec2, dir: FrameDirection): Vec2 {
 
 /**
  * Maps every coordinate field of a motion segment in place: `origin`,
- * `target`, `radius`, `width`, `pattern.line`, `pattern.cell`. Drops
- * `pattern.ranks` (keyed by fixture ids, meaningless on another target).
+ * `origins`, `target`, `radius`, `width`, `twist`, `pattern.line`,
+ * `pattern.cell`. Drops `pattern.ranks` (keyed by fixture ids, meaningless
+ * on another target).
  */
 export function mapSegment(seg: MotionSegment, frames: FrameResolver, dir: FrameDirection): void {
   const frame = frames(viewFaceOrDefault(seg.view));
   seg.origin = mapPoint(frame, seg.origin, dir);
+  if (seg.origins) seg.origins = seg.origins.map(p => mapPoint(frame, p, dir));
   if (seg.target) seg.target = mapPoint(frame, seg.target, dir);
   if (seg.radius !== undefined) seg.radius = mapLength(frame, seg.radius, dir);
   if (seg.width !== undefined) seg.width = mapLength(frame, seg.width, dir);
+  // Turns per length: scales inversely (the spiral keeps its turns over the rig).
+  if (seg.twist !== undefined) seg.twist = dir === 'to-frame' ? seg.twist * frame.scale : seg.twist / frame.scale;
   const pattern = seg.pattern;
   if (!pattern) return;
   if (pattern.line) pattern.line = { from: mapPoint(frame, pattern.line.from, dir), to: mapPoint(frame, pattern.line.to, dir) };
@@ -184,11 +191,18 @@ export function mapSegment(seg: MotionSegment, frames: FrameResolver, dir: Frame
   if (pattern.ranks) delete pattern.ranks;
 }
 
-/** Maps a texture's `area` (center as a point, size per axis) in place. */
+/**
+ * Maps a texture's geometry in place: `area` (center as a point, size per
+ * axis), the `arrow` ends as points (noise patch size / wave wavelength
+ * follow the rig), the `cells` grid origin as a point and its size as a
+ * length (its rotation is kept).
+ */
 export function mapTexture(tex: Texture, frames: FrameResolver, dir: FrameDirection): void {
-  if (!tex.area) return;
+  if (!tex.area && !tex.arrow && !tex.cells) return;
   const frame = frames(viewFaceOrDefault(tex.view));
-  tex.area = { center: mapPoint(frame, tex.area.center, dir), size: mapSize(frame, tex.area.size, dir) };
+  if (tex.area) tex.area = { center: mapPoint(frame, tex.area.center, dir), size: mapSize(frame, tex.area.size, dir) };
+  if (tex.arrow) tex.arrow = { from: mapPoint(frame, tex.arrow.from, dir), to: mapPoint(frame, tex.arrow.to, dir) };
+  if (tex.cells) tex.cells = { ...tex.cells, origin: mapPoint(frame, tex.cells.origin, dir), size: mapLength(frame, tex.cells.size, dir) };
 }
 
 /** Maps a step gradient's line `from → to` in place. */

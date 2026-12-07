@@ -10,6 +10,7 @@ import type { PatternFixture } from '~/utils/effects/pattern-units';
 import { cellFromHandle, cellHandlePoint, sectorCount } from '~/utils/effects/pattern-shapes';
 import type { MotionSegment, PatternShape, PatternUnit, Vec2 } from '~/utils/effects/types';
 import type { ScreenPoint } from './glyph-geometry';
+import { gridCellPoints, hexOutline, isCellShape } from './space-grid-cells';
 import { distanceToSegment, FIXTURE_HIT_PX, numberBadges } from './pattern-overlay';
 import type { NumberBadge, ScreenFixture } from './pattern-overlay';
 
@@ -102,6 +103,10 @@ export interface SpaceGridView {
   move: ScreenPoint;
   /** Ray angles (deg, in the line frame) of the sectors shape; empty otherwise. */
   sectorAngles: number[];
+  /** Hex cell centers / Voronoi sites in px of the line frame (capped); empty otherwise. */
+  cells: ScreenPoint[];
+  /** Hexagon outline around (0, 0) in px (SVG points) for `hex`; empty otherwise. */
+  hex: string;
 }
 
 /**
@@ -121,14 +126,16 @@ export function spaceGridView(
   const corners = [[0, 0], [viewport.width, 0], [0, viewport.height], [viewport.width, viewport.height]];
   const reach = Math.max(...corners.map(([x, y]) => Math.hypot(x! - a.x, y! - a.y)));
   const n = Math.min(MAX_GRID_LINES, Math.ceil(reach / cell));
-  const steps = space.shape === 'sectors' ? [] : Array.from({ length: n * 2 + 1 }, (_, i) => i - n);
+  // Sectors draw rays, hex / voronoi draw cells: no line offsets.
+  const steps = space.shape === 'sectors' || isCellShape(space.shape) ? [] : Array.from({ length: n * 2 + 1 }, (_, i) => i - n);
   const handle = space.shape === 'sectors' ? null : project(cellHandlePoint(space.from, space.to, space.cell));
   const move = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   const sectors = sectorCount(space.sectors);
   const sectorAngles = space.shape === 'sectors' ? Array.from({ length: sectors }, (_, k) => (k * 360) / sectors) : [];
-  return { shape: space.shape, x: a.x, y: a.y, angle, cell, steps, reach, handle, move, sectorAngles };
+  const cells = gridCellPoints(space.shape, cell, reach);
+  const hex = space.shape === 'hex' ? hexOutline(cell) : '';
+  return { shape: space.shape, x: a.x, y: a.y, angle, cell, steps, reach, handle, move, sectorAngles, cells, hex };
 }
-
 
 /** Cell size from the dragged handle at `p` (normalized world). */
 export function cellDrag(space: { from: Vec2; to: Vec2 }, p: Vec2): number {

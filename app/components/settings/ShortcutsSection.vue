@@ -23,7 +23,7 @@ const SCOPES = Object.keys(SCOPE_TITLES) as ShortcutScope[];
         Reset all
       </Button>
     </div>
-    <div class="flex max-h-[55vh] flex-col gap-4 overflow-y-auto pr-1">
+    <div class="flex flex-col gap-4">
       <div v-for="scope in SCOPES" :key="scope">
         <h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           {{ SCOPE_TITLES[scope] }}

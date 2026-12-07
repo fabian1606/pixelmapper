@@ -1,11 +1,12 @@
 import { computed, onMounted, onUnmounted, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { useLiveBusStore } from '~/stores/live-bus-store';
 import { pressButton, releaseButton } from '~/composables/live-ops/button-runtime';
 import { sectionPress, sectionRelease } from '~/composables/live-ops/use-section-binding';
 import { emitWidgetTriggerLocal } from '~/composables/live-ops/live-widget-ops';
 import { bindingKey, getInputSource } from '~/utils/live/inputs/registry';
-import type { InputSignal } from '~/utils/live/inputs/types';
+import type { InputSignal, InputSourceScope } from '~/utils/live/inputs/types';
 import type { ButtonAction, InputBinding } from '~/utils/live/types';
 
 /** A button or pad on the active page that an input binding presses. */
@@ -21,13 +22,23 @@ interface InputTarget {
  * buttons / pads they are assigned to, exactly like a click or a pad hit:
  * down presses, up releases. So every trigger works with them (While
  * pressing, long press, toggle, …), and section members press their section
- * slot. Play mode only. Mount once in the live page; a source is only
- * listened to while some button uses it (no needless MIDI permission prompt).
- * Input a controller owns belongs to its twin and is ignored here.
+ * slot. A source is only listened to while some button uses it (no
+ * needless MIDI permission prompt). Input a controller owns belongs to its
+ * twin and is ignored here.
+ *
+ * `scope` picks the sources (`InputSource.scope`): `global` runs once in the
+ * project layout, so device bindings keep working on every page and press
+ * the buttons of the last open live page; `live-page` runs in the live page
+ * (keyboard). Live edit mode only pauses presses while the live page is
+ * actually open — elsewhere nothing can be edited on it.
  */
-export function useButtonInputTriggers() {
+export function useButtonInputTriggers(scope: InputSourceScope) {
   const store = useLiveModeStore();
   const liveBus = useLiveBusStore();
+  const route = useRoute();
+
+  /** Live edit mode blocks presses only while the live page is shown. */
+  const editing = () => store.editMode && (scope === 'live-page' || /\/live\/?$/.test(route.path));
 
   /** Binding key → the buttons / pads it presses, plus the sources in use. */
   const index = computed(() => {
@@ -74,7 +85,7 @@ export function useButtonInputTriggers() {
     if (signal.ownedBy) return false;
     const key = bindingKey(signal.binding);
     if (signal.down) {
-      if (store.editMode || held.has(key)) return false;
+      if (editing() || held.has(key)) return false;
       const hit = index.value.targets.get(key);
       if (!hit) return false;
       held.set(key, hit);
@@ -102,7 +113,8 @@ export function useButtonInputTriggers() {
     }
     for (const id of ids) {
       const source = getInputSource(id);
-      if (!stops.has(id) && source?.isAvailable()) stops.set(id, source.listen('play', onSignal));
+      if (!source || (source.scope ?? 'global') !== scope) continue;
+      if (!stops.has(id) && source.isAvailable()) stops.set(id, source.listen('play', onSignal));
     }
   }, { immediate: true });
 

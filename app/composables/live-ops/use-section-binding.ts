@@ -15,6 +15,14 @@ import { usePageBindings } from '~/composables/live-ops/use-page-bindings';
 import { getPresetNaturalRGB } from '~/utils/live/color-utils';
 import { sectionTrigger } from '~/utils/live/button-actions';
 import { recordLiveStep } from '~/composables/live-ops/live-history';
+import { toggleLayer } from '~/components/engine/composables/layer-activation';
+import { layerLitState, layerSlotLit } from '~/composables/live-ops/layer-lit';
+import {
+  assignLayerOnTarget,
+  clearLayerSlotOnTarget,
+  pressLayerFlash,
+  releaseLayerFlash,
+} from '~/composables/live-ops/layer-buttons';
 
 /** Active preset before a toggle section was switched on, per section id (to go back to). */
 const presetBeforeSection = new Map<string, string | null>();
@@ -41,6 +49,8 @@ export function findBoundPreset(
   savedPresets: Preset[],
   selectedPresetId: string | null,
   fixtures: readonly RecolorFixture[] = [],
+  /** Ids of the active layers ('layer-variants' sections); read from the lit state when omitted. */
+  activeLayerIds?: ReadonlySet<string>,
 ): BoundSlot | null {
   const membership = findSectionFor(page, widgetId, controlId);
   if (!membership) return null;
@@ -51,10 +61,18 @@ export function findBoundPreset(
     slotCount: membership.total,
     storedColorVariants: membership.section.colorVariants,
     selectedPresetIds: membership.section.selectedPresetIds,
+    layerSlot: membership.section.layerSlot,
+    pick: membership.section.pick,
+    selectedLayerIds: membership.section.selectedLayerIds,
+    // The lit state is only looked up for the one source that needs it.
+    activeLayerIds: activeLayerIds
+      ?? (membership.section.source === 'layer-variants' ? layerLitState().activeIds : undefined),
+    presetOrder: membership.section.presetOrder,
+    hiddenPresetIds: membership.section.hiddenPresetIds,
   });
   const slot = slots[membership.index];
   if (!slot) return null;
-  return { membership, preset: slot.preset, colorOverride: slot.colorOverride, label: slot.label };
+  return { membership, preset: slot.preset, colorOverride: slot.colorOverride, label: slot.label, clearsLayerSlot: slot.clearsLayerSlot };
 }
 
 function setActiveSet(
@@ -114,7 +132,10 @@ export function sectionPress(args: {
   const trigger = sectionTrigger(bound.membership.section);
   const isFlash = trigger === 'hold' || bound.preset.type === 'flash';
 
-  if (isAutoColor) {
+  if (bound.clearsLayerSlot || bound.preset.layer) {
+    // Layer slots: lit state follows the assignments, not `activeSectionMembers`.
+    layerSlotPress(bound, key, trigger);
+  } else if (isAutoColor) {
     // Color-variant slots don't switch presets — they override the active preset's base color.
     recordLiveStep();
     setActiveSet(liveStore, bound.membership.section.id, new Set([key]));
@@ -140,6 +161,26 @@ export function sectionPress(args: {
   return true;
 }
 
+/**
+ * Press on a layer slot: the "Preset" slot clears the slot's assignments;
+ * a layer slot assigns its layer with the target rule ("press"), toggles it
+ * ("toggle") or holds it as a temporary assignment ("hold" / flash layer).
+ */
+function layerSlotPress(bound: BoundSlot, key: string, trigger: ReturnType<typeof sectionTrigger>): void {
+  if (bound.clearsLayerSlot) {
+    recordLiveStep();
+    clearLayerSlotOnTarget(bound.clearsLayerSlot);
+    return;
+  }
+  if (trigger === 'hold' || bound.preset.type === 'flash') {
+    pressLayerFlash(key, bound.preset.id);
+    return;
+  }
+  recordLiveStep();
+  if (trigger === 'toggle') toggleLayer(bound.preset.id);
+  else assignLayerOnTarget(bound.preset.id);
+}
+
 export function sectionRelease(args: {
   widgetId: string;
   controlId?: string;
@@ -152,6 +193,11 @@ export function sectionRelease(args: {
   if (!bound) return false;
   const { section } = bound.membership;
   const isFlash = sectionTrigger(section) === 'hold' || bound.preset.type === 'flash';
+  if (bound.clearsLayerSlot || bound.preset.layer) {
+    // Only held layers end on release (no-op for anything else).
+    releaseLayerFlash(memberKey({ widgetId: args.widgetId, controlId: args.controlId }));
+    return true;
+  }
   // Press / toggle sections without a flash preset stay latched on release.
   if (!isFlash) return true;
   const key = memberKey({ widgetId: args.widgetId, controlId: args.controlId });
@@ -190,7 +236,7 @@ export function useSectionBinding(args: {
     if (shared) return shared;
     const c = bound.value?.colorOverride;
     if (c) return `rgb(${c.r}, ${c.g}, ${c.b})`;
-    return boundPreset.value ? getPresetMainColor(boundPreset.value) : null;
+    return boundPreset.value ? getPresetMainColor(boundPreset.value, useEngineStore().savedPresets) : null;
   });
 
   const myKey = computed(() => {
@@ -201,6 +247,10 @@ export function useSectionBinding(args: {
   const isActive = computed(() => {
     const m = membership.value;
     if (!m) return false;
+
+    // Layer slots: derived from the active assignments (shared computed, one Set lookup).
+    const layerLit = bound.value ? layerSlotLit(bound.value) : null;
+    if (layerLit !== null) return layerLit;
 
     // Color-variants slots: derive active-state from the preset's current
     // color, not from the latched activeSectionMembers — preset re-activation

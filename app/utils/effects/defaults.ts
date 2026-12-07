@@ -77,12 +77,18 @@ export function createEnvelope(): Envelope {
   return { attack: 0.25, hold: 0.25, release: 0.5, gap: 0, repeat: 1 };
 }
 
+/** Envelope of a new pulse: a breathe (attack and release, no hold), four times per segment. */
+export function createPulseEnvelope(): Envelope {
+  return { attack: 0.5, hold: 0, release: 0.5, gap: 0, repeat: 4 };
+}
+
 /**
  * Motion segment of a kind, covering the whole section (rule 15). Spatial
  * defaults per kind: `travel` runs left → right through the middle,
  * `expand` grows from the center with a ring front, `rotate` sweeps
  * around the center, `pattern` alternates the fixtures by position
- * (drawn order, every 2nd: approved UX PT-A).
+ * (drawn order, every 2nd: approved UX PT-A), `pulse` breathes everywhere
+ * at once (no space).
  */
 export function createMotionSegment(kind: MotionKind, overrides: Partial<MotionSegment> = {}): MotionSegment {
   const base: MotionSegment = {
@@ -110,6 +116,9 @@ export function createMotionSegment(kind: MotionKind, overrides: Partial<MotionS
       break;
     case 'pattern':
       base.pattern = { unit: 'fixture', order: 'drawn', fold: 2 };
+      break;
+    case 'pulse':
+      base.envelope = createPulseEnvelope();
       break;
   }
   return { ...base, ...overrides };

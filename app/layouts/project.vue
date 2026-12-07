@@ -4,6 +4,8 @@ import { useEngineStore } from '~/stores/engine-store';
 import { useCollaboration } from '~/composables/use-collaboration';
 import { storeToRefs } from 'pinia';
 import MissingExtensionDialog from '~/components/extensions/MissingExtensionDialog.vue';
+import { startControllerRuntime, stopControllerRuntime } from '~/composables/live-ops/controller-runtime';
+import { useButtonInputTriggers } from '~/composables/use-button-input-triggers';
 
 const route = useRoute();
 const projectId = computed(() => route.params.id as string);
@@ -17,6 +19,12 @@ const { projectLoading, projectError, missingExtensions } = storeToRefs(engineSt
 
 const collab = useCollaboration(projectId.value);
 
+// Connected controllers (APC Mini, …) and device input bindings (MIDI) work on
+// every page of the project, following the last open live page — not only
+// while the live page is on screen. Keyboard bindings stay on the live page.
+startControllerRuntime();
+useButtonInputTriggers('global');
+
 onMounted(async () => {
   await engineStore.loadProject(projectId.value);
   // Local-only projects never talk to the server (ADR 0004 D3).
@@ -25,6 +33,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   const leftProjectId = projectId.value;
+  stopControllerRuntime();
   collab.cleanup();
   // Hand queued changes to the outbox/sync, then end the project's session:
   // no sync engine, timers, unload handlers or snapshot writer may outlive

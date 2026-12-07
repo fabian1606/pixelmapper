@@ -1,6 +1,7 @@
 import { computed, effectScope, toRaw, type ComputedRef } from 'vue';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { useEngineStore } from '~/stores/engine-store';
+import { layerLitState } from '~/composables/live-ops/layer-lit';
 import { EMPTY_PAGE_BINDINGS, resolvePageBindings, type PageBindings } from '~/utils/live/section-bindings';
 
 /**
@@ -29,6 +30,8 @@ export function usePageBindings(): ComputedRef<PageBindings> {
       savedPresets: engineStore.savedPresets,
       selectedPresetId: engineStore.selectedPresetId,
       fixtures: engineStore.flatFixtures,
+      // Only read by 'layer-variants' sections; a memoized set that changes with the assignments.
+      activeLayerIds: layerLitState().activeIds,
     });
   }))!;
   shared.set(key, created);

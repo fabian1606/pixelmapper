@@ -16,8 +16,9 @@ definePageMeta({ layout: 'project' });
 
 const store = useLiveModeStore();
 useLiveShortcuts();
-// Keyboard keys and MIDI messages fire their mapped button actions (play mode).
-useButtonInputTriggers();
+// Keyboard keys fire their mapped button actions here (play mode); device
+// sources such as MIDI are listened to project-wide by the project layout.
+useButtonInputTriggers('live-page');
 
 // Extension scope: the active live page.
 provideScope('livePage', () => (store.activePage ? livePageView(store.activePage) : undefined));

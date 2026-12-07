@@ -7,7 +7,7 @@
 
 use crate::engine::{sample_seed, EffectEngine};
 use crate::motion::{Easing, Envelope};
-use crate::texture::{hash01, lut, Noise, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
+use crate::texture::{hash01, lut, Noise, Sample, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
 
 // ── Packet builders ──────────────────────────────
 
@@ -100,11 +100,25 @@ struct Seg {
     /// Blend id (0 add … 5 override) and timeline row (0 = top).
     blend: u8,
     row: u16,
+    /// v7: pass id (0 through, 1 fill, 2 clear), rotate arms and twist.
+    pass: u8,
+    arms: u8,
+    twist: f32,
+    /// v7: expand origins mode (0 handles, 1 random), sequence (0 together,
+    /// 1 chain), random count, seed and bounds (x0, y0, x1, y1).
+    origin_mode: u8,
+    sequence: u8,
+    count: u8,
+    seed: u32,
+    bounds: [f32; 4],
+    /// v7: origins after `origin` and the easing curve LUT (empty = enum).
+    origins: Vec<(f32, f32)>,
+    curve: Vec<f32>,
 }
 
 /// A travel segment 0..1 from x = 0 to x = 0.5 (s = 2x), hold-only envelope.
 fn travel() -> Seg {
-    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![], head_ranks: vec![], view: 0, blend: 0, row: 0 }
+    Seg { start: 0.0, end: 1.0, kind: 0, origin: (0.0, 0.5), target: (0.5, 0.5), radius: 0.0, env: [0.0, 1.0, 0.0, 0.0], repeat: 1, easing: 0, strength: 1.0, front: 0, width: 0.0, rank_count: 0, ranks: vec![], head_ranks: vec![], view: 0, blend: 0, row: 0, pass: 0, arms: 1, twist: 0.0, origin_mode: 0, sequence: 0, count: 1, seed: 0, bounds: [0.0, 0.0, 1.0, 1.0], origins: vec![], curve: vec![] }
 }
 
 /// One texture.
@@ -122,12 +136,41 @@ struct Tex {
     /// Blend id (1 multiply = default) and timeline row (0 = top).
     blend: u8,
     row: u16,
+    /// v8 tail (units, sparkle mode, wave shape / offset, arrow).
+    ext: TexExt,
+}
+
+/// v8 texture tail.
+#[derive(Clone)]
+struct TexExt {
+    /// Unit kind id (0 pixel … 4 cells; informational).
+    unit: u8,
+    /// Sparkle mode id (0 flash, 1 dropout).
+    sparkle_mode: u8,
+    /// Wave shape id (0 hard, 1 soft, 2 pump) and offset id (0 none,
+    /// 1 random, 2 alternate, 3 direction).
+    wave_shape: u8,
+    wave_offset: u8,
+    /// Arrow (from x, y, to x, y).
+    arrow: Option<[f32; 4]>,
+    /// Units (id, x, y, phase).
+    units: Vec<(u32, f32, f32, f32)>,
+    /// Entries (fixture index, head (0xFFFF = all), unit index).
+    entries: Vec<(u16, u16, u16)>,
+}
+
+impl Default for TexExt {
+    /// Pixel units, flash, hard wave with the random offset (the strobe
+    /// before v8), no arrow, no units.
+    fn default() -> Self {
+        TexExt { unit: 0, sparkle_mode: 0, wave_shape: 0, wave_offset: 1, arrow: None, units: vec![], entries: vec![] }
+    }
 }
 
 impl Tex {
-    /// Field-wise copy (the struct holds only plain values).
+    /// Field-wise copy.
     fn clone_tex(&self) -> Tex {
-        Tex { start: self.start, end: self.end, kind: self.kind, anchor: self.anchor, area: self.area, lut: self.lut, params: self.params, view: self.view, blend: self.blend, row: self.row }
+        Tex { start: self.start, end: self.end, kind: self.kind, anchor: self.anchor, area: self.area, lut: self.lut, params: self.params, view: self.view, blend: self.blend, row: self.row, ext: self.ext.clone() }
     }
 }
 
@@ -147,10 +190,11 @@ fn fx(segs: Vec<Seg>) -> Fx {
     Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![] }
 }
 
-/// Effects packet (0x17 v6: view, blend and row per segment and texture).
+/// Effects packet (0x17 v8: view, blend and row per segment and texture;
+/// pass, arms, twist, origins and curve per segment; texture tail).
 fn effects(list: &[Fx]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(6).u16(list.len() as u16);
+    w.u8(8).u16(list.len() as u16);
     for (i, e) in list.iter().enumerate() {
         w.u32(0xabc0 + i as u32).u8(e.types.len() as u8);
         for &t in &e.types { w.u8(t); }
@@ -166,6 +210,12 @@ fn effects(list: &[Fx]) -> Vec<u8> {
             w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u16(s.rank_count).u16((s.ranks.len() + s.head_ranks.len()) as u16);
             for &(f, r) in &s.ranks { w.u16(f).u16(0xFFFF).u16(r); }
             for &(f, h, r) in &s.head_ranks { w.u16(f).u16(h).u16(r); }
+            w.u8(s.pass).u8(s.arms).f32(s.twist).u8(s.origin_mode).u8(s.sequence).u8(s.count).u32(s.seed);
+            for v in s.bounds { w.f32(v); }
+            w.u16(s.origins.len() as u16);
+            for &(x, y) in &s.origins { w.f32(x).f32(y); }
+            w.u16(s.curve.len() as u16);
+            for &v in &s.curve { w.u16((v.clamp(0.0, 1.0) * 65535.0).round() as u16); }
         }
         w.u16(e.texs.len() as u16);
         for t in &e.texs {
@@ -173,6 +223,13 @@ fn effects(list: &[Fx]) -> Vec<u8> {
             for v in t.area { w.f32(v); }
             for v in t.lut { w.f32(v); }
             for v in t.params { w.f32(v); }
+            let x = &t.ext;
+            w.u8(x.unit).u8(x.sparkle_mode).u8(x.wave_shape).u8(x.wave_offset).u8(x.arrow.is_some() as u8);
+            for v in x.arrow.unwrap_or([0.0; 4]) { w.f32(v); }
+            w.u16(x.units.len() as u16);
+            for &(id, ux, uy, ph) in &x.units { w.u32(id).f32(ux).f32(uy).f32(ph); }
+            w.u16(x.entries.len() as u16);
+            for &(f, h, u) in &x.entries { w.u16(f).u16(h).u16(u); }
         }
     }
     w.0
@@ -452,14 +509,15 @@ fn strength_lut_interpolates() {
 
 #[test]
 fn texture_strength_curve_scales_the_noise() {
-    let tex = Tex { start: 0.0, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: ramp(), params: noise_params(), view: 0, blend: 1, row: 0 };
+    let tex = Tex { start: 0.0, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: ramp(), params: noise_params(), view: 0, blend: 1, row: 0, ext: TexExt::default() };
     let mut e = one(0.0, Fx { texs: vec![tex], ..fx(vec![]) });
     // Beat 0: k = 0 → unchanged.
     assert_eq!(at(&mut e, 0.0, 0), 200.0);
     // Beat 3: k = 0.75; expected v × (1 − k (1 − n)) with the engine's noise value.
     let v = at(&mut e, 3.0, 0);
     let t = &e.effects[0].textures[0];
-    let n = t.value(sample_seed(1000, 0, t.key), 0.0, 0.5, 3.0, 1500.0, false);
+    let s = Sample { seed: sample_seed(1000, 0, t.key), x: 0.0, y: 0.5, phase: 0.0 };
+    let n = t.value(&s, 3.0, 1500.0, false);
     assert!(n >= 0.0 && n <= 1.0);
     assert!(close(v, 200.0 * (1.0 - 0.75 * (1.0 - n))), "v {v}, n {n}");
 }
@@ -469,7 +527,7 @@ fn texture_blend_composites_gains_bottom_to_top() {
     // Black strobe (n = 0, gain 0) in row 1 and a constant noise-free
     // texture in row 0: Override with full gain restores the light, Max too,
     // Multiply (default) keeps it dark.
-    let black = Tex { start: 0.0, end: 1.0, kind: 2, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], view: 0, blend: 1, row: 1 };
+    let black = Tex { start: 0.0, end: 1.0, kind: 2, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], view: 0, blend: 1, row: 1, ext: TexExt::default() };
     // Zero-strength curve on top: gain 1 but strength 0 = transparent.
     let full = |blend: u8| Tex { lut: [0.0; STRENGTH_LUT_SIZE], row: 0, blend, ..black.clone_tex() };
     for (blend, want) in [(1u8, 0.0f32), (3, 0.0), (5, 0.0)] {
@@ -486,7 +544,7 @@ fn texture_blend_composites_gains_bottom_to_top() {
 
 #[test]
 fn texture_outside_its_window_does_nothing() {
-    let tex = Tex { start: 0.5, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: noise_params(), view: 0, blend: 1, row: 0 };
+    let tex = Tex { start: 0.5, end: 1.0, kind: 0, anchor: 0, area: [0.0; 4], lut: [1.0; STRENGTH_LUT_SIZE], params: noise_params(), view: 0, blend: 1, row: 0, ext: TexExt::default() };
     let mut e = one(0.0, Fx { texs: vec![tex], ..fx(vec![]) });
     assert_eq!(at(&mut e, 1.0, 0), 200.0);
 }
@@ -600,17 +658,29 @@ fn bad_effect_packets_are_rejected() {
     assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), -1); // old version 3 (no view byte)
     assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), -1); // old version 4 (view byte per effect)
     assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), -1); // old version 5 (no blend / row)
-    assert_eq!(e.dispatch_bin(0x17, &[7, 0, 0]), -1); // unknown version
+    assert_eq!(e.dispatch_bin(0x17, &[6, 0, 0]), -1); // old version 6 (no pass / origins / curve)
+    assert_eq!(e.dispatch_bin(0x17, &[7, 0, 0]), -1); // old version 7 (no texture tail)
+    assert_eq!(e.dispatch_bin(0x17, &[9, 0, 0]), -1); // unknown version
     let mut good = effects(&[fx(vec![travel()])]);
     good.push(0); // trailing byte
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
     good.pop();
     good.pop(); // truncated
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
-    assert_eq!(e.dispatch_bin(0x17, &[6, 0, 0]), 0); // empty list
+    assert_eq!(e.dispatch_bin(0x17, &[8, 0, 0]), 0); // empty list
 }
 
 // ── Phase 5 ──────────────────────────────────────
 
 #[path = "effects_phase5_tests.rs"]
 mod phase5;
+
+// ── Motion features (v7) ─────────────────────────
+
+#[path = "effects_motion_tests.rs"]
+mod motion_v7;
+
+// ── Texture features (v8) ────────────────────────
+
+#[path = "effects_texture_tests.rs"]
+mod texture_v8;

@@ -99,4 +99,61 @@ describe('Tauri MIDI', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it('retries opening an input that is listed but not ready yet (just replugged)', async () => {
+    vi.useFakeTimers();
+    let opens = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'midi_list') return { inputs: [APC], outputs: [APC] };
+      if (cmd === 'midi_open_input') {
+        opens++;
+        if (opens < 3) throw new Error('unknown MIDI input 101');
+        return 7;
+      }
+      return 1;
+    });
+    const access = await createTauriMidi().requestAccess();
+    const changes: MidiStateChange[] = [];
+    access.onStateChange(c => changes.push(c));
+    access.inputs()[0]!.onMessage(() => {});
+    await vi.advanceTimersByTimeAsync(250 + 750);
+    expect(opens).toBe(3);
+    // Opened in the end: no self-heal.
+    expect(changes).toEqual([]);
+  });
+
+  it('reports a listed input that never opens as unplugged + replugged, so the driver starts over', async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'midi_list') return { inputs: [APC], outputs: [APC] };
+      if (cmd === 'midi_open_input') throw new Error('not ready');
+      return 1;
+    });
+    const access = await createTauriMidi().requestAccess();
+    const changes: MidiStateChange[] = [];
+    access.onStateChange(c => changes.push(c));
+    access.inputs()[0]!.onMessage(() => {});
+    await vi.advanceTimersByTimeAsync(250 + 750 + 1500 + 3000);
+    expect(changes.map(c => `${c.direction}:${c.state}`)).toEqual(['input:disconnected', 'input:connected']);
+  });
+
+  it('self-heals a dead output connection once per cooldown', async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'midi_list') return { inputs: [APC], outputs: [APC] };
+      if (cmd === 'midi_send') throw new Error('stale endpoint');
+      return 4;
+    });
+    const access = await createTauriMidi().requestAccess();
+    const changes: MidiStateChange[] = [];
+    access.onStateChange(c => changes.push(c));
+    const out = access.outputs()[0]!;
+    out.send([0x96, 100, 3]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changes.map(c => `${c.direction}:${c.state}`)).toEqual(['output:disconnected', 'output:connected']);
+    // Failing again right away (device still broken): no reconnect storm.
+    out.send([0x96, 100, 3]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changes).toHaveLength(2);
+  });
 });

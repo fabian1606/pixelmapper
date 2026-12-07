@@ -386,15 +386,16 @@ function renamePosition(id: string, name: string) {
           </span>
         </div>
 
-        <!-- In-section: shared appearance, then the editor -->
-        <LiveButtonAppearance
-          v-if="selectionSection"
-          :show-label="false"
-          :color="selectionSection.color"
-          :appearance="selectionSection.appearance"
-          @patch="(p) => patchSection(selectionSection!.id, p)"
-        />
+        <!-- In-section: the editor, with the shared appearance below its list -->
         <LiveSectionEditor v-if="selectionSection" :section="selectionSection">
+          <template #appearance>
+            <LiveButtonAppearance
+              :show-label="false"
+              :color="selectionSection.color"
+              :appearance="selectionSection.appearance"
+              @patch="(p) => patchSection(selectionSection!.id, p)"
+            />
+          </template>
           <template v-if="selectionMembers.length > 0" #actions>
             <button
               type="button"

@@ -383,11 +383,19 @@ describe('CanvasToolbar (4A)', () => {
   it('shows the active tab tools and arms a tool in primary', async () => {
     const editor = showEffect(createEffect('color', 'motion', ['a']), 'motion');
     const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
-    expect(wrapper.findAll('[data-tool]').map(b => b.attributes('data-tool'))).toEqual(['select', 'arrow', 'point', 'rotate', 'pattern']);
+    expect(wrapper.findAll('[data-tool]').map(b => b.attributes('data-tool'))).toEqual(['select', 'arrow', 'point', 'rotate', 'pattern', 'pulse']);
     expect(wrapper.find('[data-tool="arrow"]').attributes('title')).toBe('Arrow · drag to add Travel');
     await wrapper.find('[data-tool="arrow"]').trigger('click');
     expect(editor.activeTool).toBe('arrow');
     expect(wrapper.find('[data-tool="arrow"]').classes()).toContain('text-primary');
+  });
+
+  it('runs Pulse as a one-shot in the Motion tab', async () => {
+    const editor = showEffect(createEffect('color', 'motion', ['a']), 'motion');
+    const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
+    await wrapper.find('[data-tool="pulse"]').trigger('click');
+    expect(wrapper.emitted('one-shot')).toEqual([['motion', 'pulse']]);
+    expect(editor.activeTool).toBe('select');
   });
 
   it('runs Noise, Sparkle and Strobe as one-shots in the Texture tab', async () => {
@@ -415,10 +423,10 @@ describe('CanvasToolbar (4A)', () => {
   it('has the fixed TB-A width in every tab', async () => {
     const editor = showEffect(createEffect('color', 'motion', ['a']), 'steps');
     const wrapper = mount(CanvasToolbar, { props: { selectionCount: 1 } });
-    expect(wrapper.find('[data-canvas-toolbar]').attributes('style')).toContain('width: 179px');
+    expect(wrapper.find('[data-canvas-toolbar]').attributes('style')).toContain('width: 211px');
     expect(wrapper.findAll('[data-tool]').map(b => b.attributes('data-tool'))).toEqual(['select', 'gradient']);
     editor.selectTab('texture');
     await nextTick();
-    expect(wrapper.find('[data-canvas-toolbar]').attributes('style')).toContain('width: 179px');
+    expect(wrapper.find('[data-canvas-toolbar]').attributes('style')).toContain('width: 211px');
   });
 });

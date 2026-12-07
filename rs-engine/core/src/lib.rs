@@ -10,7 +10,10 @@ pub mod signatures;
 pub mod phase;
 pub mod timing;
 pub mod motion;
+pub mod motion_front;
 pub mod texture;
+pub mod texture_units;
+pub mod texture_wave;
 pub mod effects;
 pub mod distribution;
 pub mod beat_clock;
@@ -37,7 +40,9 @@ pub mod output_layers;
 /// 8: per-element view faces: effects packet 0x17 v5 (view byte per motion segment and texture).
 /// 9: element blend modes: effects packet 0x17 v6 (blend byte + timeline row per motion segment and texture).
 /// 10: final output in the engine (ADR 0005 D1): overrides packet 0x19, highlight packet 0x1A, `WasmEngine::set_wall_clock`.
-pub const ENGINE_ABI_VERSION: u32 = 10;
+/// 11: motion features: effects packet 0x17 v7 (pulse kind, pass, rotate arms/twist, expand origins, easing curve LUT).
+/// 12: texture features: effects packet 0x17 v8 (texture units, sparkle mode, wave shape / offset, arrow).
+pub const ENGINE_ABI_VERSION: u32 = 12;
 
 // Browser bindings (WasmEngine + JS plugin runtime).
 #[cfg(target_arch = "wasm32")]

@@ -5,7 +5,7 @@
  *   a color ("Red", "Red/Blue"; a step with a gradient is named by its
  *   stops), else the category ("Dimmer", "Beam", …).
  * - Motion / texture: the kind of the first element over all parts
- *   ("Travel", "Sparkle").
+ *   ("Travel", "Sparkle"; the texture kind `strobe` is named "Wave").
  * A number is appended on collision ("Red 2", "Red 3"); names compare
  * case-insensitively.
  */
@@ -26,6 +26,12 @@ const CATEGORY_LABEL: Record<PresetCategoryType, string> = {
 
 /** Most color names joined into one layer name. */
 const MAX_COLOR_NAMES = 3;
+
+/**
+ * Element kinds whose name differs from their stored id: the texture kind
+ * `strobe` is shown as "Wave" (texture package; the id stays for old data).
+ */
+const KIND_NAME: Record<string, string> = { strobe: 'Wave' };
 
 /** Capitalized word ("travel" → "Travel"). */
 function capitalize(s: string): string {
@@ -126,7 +132,7 @@ function baseName(content: LayerContent): string {
   for (const it of items) {
     if (!first || it.start < first.start || (it.start === first.start && it.row < first.row)) first = it;
   }
-  return first ? capitalize(first.kind) : capitalize(content.layer);
+  return first ? KIND_NAME[first.kind] ?? capitalize(first.kind) : capitalize(content.layer);
 }
 
 /** Suggested name of a new layer; " 2", " 3", … appended when the name is taken. */

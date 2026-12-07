@@ -15,7 +15,7 @@ import type { ViewFace } from '~/utils/views/view-faces';
 import { KIND_NAMES } from './timeline-geometry';
 import { axisPct } from './timeline-view';
 import type { TimelineView } from './timeline-view';
-import { CircleDashed, Grid3x3, MoveRight, RotateCw, Sparkles, Waves, Zap } from 'lucide-vue-next';
+import { Activity, CircleDashed, Grid3x3, MoveRight, RotateCw, Sparkles, Waves, Zap } from 'lucide-vue-next';
 
 /** Which part of a block was pressed. */
 export type BlockPart = 'body' | 'start' | 'end';
@@ -67,6 +67,7 @@ const KIND_ICONS = {
   expand: CircleDashed,
   rotate: RotateCw,
   pattern: Grid3x3,
+  pulse: Activity,
   noise: Waves,
   sparkle: Sparkles,
   strobe: Zap,

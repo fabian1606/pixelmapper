@@ -37,7 +37,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'align', action: AlignAction): void;
   /** A one-shot tool was used (e.g. Noise): the parent adds the element. */
-  (e: 'one-shot', layer: 'texture', tool: ToolId): void;
+  (e: 'one-shot', layer: 'motion' | 'texture', tool: ToolId): void;
 }>();
 
 const editor = useEffectEditorStore();
@@ -55,7 +55,7 @@ const visible = computed(() => mode.value === 'effect' || props.selectionCount >
 /** Activates a tool, or runs a one-shot tool (rule 14). */
 function pick(tool: ToolDef) {
   const layer = activeTab.value;
-  if (tool.oneShot && layer === 'texture') {
+  if (tool.oneShot && (layer === 'texture' || layer === 'motion')) {
     emit('one-shot', layer, tool.id);
     return;
   }

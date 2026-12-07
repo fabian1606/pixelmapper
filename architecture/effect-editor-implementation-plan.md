@@ -318,6 +318,38 @@ Open questions resolved with the review's proposals: single-head fixtures in "He
 
 **Implemented:** model `MotionPattern { unit, repeat?, shape?, cell?, order, fold, line?, ranks?, seed? }` (`every` → `fold`, order `groups` dropped; `patternOf` falls back to defaults for unknown stored values). Resolution: `effects/pattern-units.ts` (partitions per unit/repeat, normalized container frames, head templates for Reassign in each fixture), `effects/pattern-shapes.ts` (cells), `effects/pattern.ts` (`patternRanks` → entries per fixture or head, `patternNumbers`, `patternGhostLines`, `patternSpace`, `autoPatternRepeat`, edits), `effects/pattern-fixtures.ts` (beams → heads via `beamWorldPx`). Heads cluster by their own pitch (`RankSpacing 'every'` in `distribution/order.ts`). Packet 0x17 v3 (ABI 6): rank entries carry a head (`0xFFFF` = whole fixture); engine `Segment::head_ranks`, `mask(…, head, …)`. Panel: `PatternOrderGroup.vue`, `use-pattern-panel.ts`, `pattern-pictograms.ts`, option lists in `element-kinds.ts`. Canvas: `pattern-canvas.ts` (head digits, thinned from 160 heads, none above 600; Reassign hit on heads; grid view; `moveLinePatch`), `PatternCanvasExtras.vue` (grid, ghost lines, cell handle), `use-pattern-canvas.ts` (overlay wiring, auto repeat + hint).
 
+### 4.8 Motion features (2026-12)
+
+Pulse kind, Pass, easing curve, rotate arms / twist, expand with several or random origins, pattern shapes Voronoi / Hex (design: *Motion-Erweiterungen* in [effect-editor-design.md](effect-editor-design.md); approved sketch `effect-clusters.html`). Every new field is optional; absent = the behaviour before, so old projects, presets, layer presets and synced data load unchanged.
+
+| Feature | Model (`MotionSegment`) | Panel | Canvas | Engine |
+|---|---|---|---|---|
+| Pulse | `kind: 'pulse'` (default envelope Breathe × 4) | Kind select; Envelope + Repeat (presets Blink, Breathe, Flash); no More | One-shot "Pulse" tool (`addSegmentOnTop`), no glyph | `MotionKind::Pulse`, s = 0, cyclic on raw progress |
+| Pass | `pass?: 'through' \| 'fill' \| 'clear'` | "Pass" row in ENVELOPE; Fill / Clear show only "Edge" (attack share, `withEdge`) | — | `fill_level`, rotate one turn |
+| Easing curve | `curve?: CurvePoint[]` (x time, y front) | `EasingCurveEditor.vue` (preset row + `StrengthCurveEditor`), presets `easing-presets.ts` | travel easing marks follow the curve | 128-entry u16 LUT (`curve_at`) |
+| Arms / twist | `arms?`, `twist?` (turns per world unit; frame-mapped inversely) | `MotionShapeRows.vue` faders | — | phase × arms, s + twist × r |
+| Origins | `origins?`, `sequence?`, `originMode?`, `originCount?`, `originSeed?` | Origin (Handles · Random), Count, Sequence | `use-expand-origins.ts`, `ExpandOriginHandles.vue` (Alt-click add / remove, select + Backspace, drag) | `Segment::expand_many`, `RandomOrigins` (bounds from the host) |
+| Voronoi / Hex | `PatternShape` | Shape select + pictograms | grid sites / hexagons (`space-grid-cells.ts`), cell handle | host ranks (`pattern-shapes.ts` → `cells.ts`) |
+
+Wire: packet 0x17 v7, ABI 11 (`effects-motion-wire.ts`, `bin_protocol.rs`). Layers / presets map `origins` as points and `twist` inversely to lengths (`layers/frame.ts`); the sync merge needs no change (new fields merge field by field). Tests: `effects_motion_tests.rs`, `binary-encoder-motion.test.ts`, `motion-features.test.ts`, `cells.test.ts`, `motion-kind-edits.test.ts`, `easing-presets.test.ts`, `frame-motion.test.ts`, `effects-motion.test.ts`, `expand-origins*.test.ts`, `space-grid-cells.test.ts`.
+
+### 4.9 Texture features (2026-12)
+
+Unit for every texture kind, noise arrow + drift, sparkle dropout, Strobe → **Wave** with shape and offset (design: *Texture-Erweiterungen* in [effect-editor-design.md](effect-editor-design.md); approved sketch `effect-clusters.html`, cards Noise / Sparkle / Wave / Unit). Every new field is optional; absent = the behaviour before. **Storage choice:** the kind id stays `strobe` (only labels say Wave: `element-kinds.ts`, `tool-defs.ts`, `timeline-geometry.ts`, `layers/naming.ts`), so no reader needs a normalization and stored strobes, presets, layer presets and synced data load unchanged.
+
+| Feature | Model (`Texture`) | Panel | Canvas | Engine |
+|---|---|---|---|---|
+| Unit | `unit?: 'pixel' \| 'fixture' \| 'group' \| 'all' \| 'cells'`, `cells?: { shape, origin, size, angle? }` | "Unit" row; "Cell shape" (Squares · Voronoi · Hex) only for Cells (`TextureUnitRows.vue`); Cells creates a default grid over the rig (`setTextureUnit`) | grid drawn like the pattern space grid (`PatternCanvasExtras.vue`), round handle = origin, square handle = size + rotation (`texture-gizmos.ts`) | host-resolved unit table (`effects/texture-units.ts` → `texture_units.rs`): seed, position, alternate phase per unit |
+| Noise arrow | `arrow?: { from, to }`, `params.drift` (0–1) | "Drift" under More (only with coherence > 0) | arrow with tail (move) and tip (direction + length) handles, shown with coherence > 0 | patch scale 1 / len, drift `len × 2 × drift` per beat |
+| Sparkle mode | `mode?: 'flash' \| 'dropout'` | "Mode" row (`SparkleRows.vue`) | — | n = 1 − level |
+| Wave shape | `shape?: 'hard' \| 'soft' \| 'pump'` | "Shape" row; Flash only for Hard (`WaveRows.vue`) | — | `texture_wave.rs` |
+| Wave offset | `offset?: 'none' \| 'random' \| 'alternate' \| 'direction'` (absent = Random when `scatter` > 0, else None) | "Offset" row; Amount (= `scatter`, moved out of More) only for Random; Direction creates a default arrow (`setWaveOffset`) | the arrow (direction = where the lines travel, length = wavelength) | none / random / alternate (unit phase) / direction (along the arrow) |
+| Presets | `presetId` | dropdown in the kind's first group for every kind (`TexturePresetSelect.vue`): Noise + Blobs, Fire (arrow up, drift), Mosaic (cells); Sparkle Twinkle, Dropouts, Glitch, Cell flashes; Wave Strobe, Tremolo, Beat pump, Checker, Scanlines | preset arrows / grids are placed over the rig | — |
+
+Decisions: the `group` unit follows the pattern `group` unit (a fixture counts in its primary sidebar group, linked members are ignored, a fixture in no group is its own unit). Alternate phases: squares by checker parity, hex `(q − r) mod 3` (three phases), voronoi by a hash of the cell, fixtures / groups by index parity in the effect, heads (unit pixel) by (fixture index + head index) parity. Units resolve on the texture's view face; anchors (area, front) stay per head. Choosing a noise preset also resets `rate` (8) and `drift` (0) unless the preset sets them; a wave preset sets the rate (period in beats; Hz at 120 BPM in time mode). Choosing Offset Random on a wave without scatter starts it at 0.5. Matching ignores rate, drift and placement.
+
+Wire: packet 0x17 v8, ABI 12 (`effects-texture-wire.ts`, `bin_protocol.rs`). Layers / presets map `arrow` ends and the grid origin as points and the cell size as a length (`layers/frame.ts`); the sync merge needs no change (new fields merge field by field). Tests: `effects_texture_tests.rs`, `binary-encoder-texture.test.ts`, `texture-features.test.ts`, `texture-units.test.ts`, `texture-edits.test.ts`, `texture-presets.test.ts`, `texture-features-panel.test.ts`, `texture-gizmos*.test.ts`, `frame-texture.test.ts`, `effects-texture.test.ts`, `naming.test.ts`.
+
 ## 5. Phases
 
 Every phase ends with the gate: `bun run typecheck`, `bun run test`, `cargo test`, `bun run build`.

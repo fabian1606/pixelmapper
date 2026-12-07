@@ -22,6 +22,8 @@ export interface BoundSlot {
   colorOverride?: RGB;
   /** Slot-specific label that overrides the preset name (e.g. color name for auto-color slots). */
   label?: string;
+  /** 'layers' sections: the leading "Preset" slot, which clears this layer slot. */
+  clearsLayerSlot?: ResolvedSlot['clearsLayerSlot'];
 }
 
 /** Section membership of a member, and its bound slot (null when the source has no slot for it). */
@@ -38,6 +40,8 @@ export interface PageBindingContext {
   savedPresets: Preset[];
   selectedPresetId: string | null;
   fixtures?: readonly RecolorFixture[];
+  /** Ids of the active layers ('layer-variants' sections). */
+  activeLayerIds?: ReadonlySet<string>;
 }
 
 /** Shared empty result (no page / no sections). */
@@ -76,13 +80,19 @@ export function resolvePageBindings(page: LivePage, ctx: PageBindingContext): Ma
         slotCount: ordered.length,
         storedColorVariants: section.colorVariants,
         selectedPresetIds: section.selectedPresetIds,
+        layerSlot: section.layerSlot,
+        pick: section.pick,
+        selectedLayerIds: section.selectedLayerIds,
+        activeLayerIds: ctx.activeLayerIds,
+        presetOrder: section.presetOrder,
+        hiddenPresetIds: section.hiddenPresetIds,
       });
       const membership: SectionMembership = { section, index, total: ordered.length };
       const slot = slots[index];
       out.set(key, {
         membership,
         bound: slot
-          ? { membership, preset: slot.preset, colorOverride: slot.colorOverride, label: slot.label }
+          ? { membership, preset: slot.preset, colorOverride: slot.colorOverride, label: slot.label, clearsLayerSlot: slot.clearsLayerSlot }
           : null,
       });
     }

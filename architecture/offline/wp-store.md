@@ -117,3 +117,13 @@ using `wal.ts` afterwards.
 Tests specific to IndexedDB cover a missing `indexedDB` and a retry, and a
 `versionchange` followed by a reopen. The memory test file also covers the
 `getProjectStore()` fallback.
+
+## Fallback warning
+
+When IndexedDB exists but the database cannot be opened, `getProjectStore()`
+falls back to `InMemoryProjectStore` and shows an error toast that stays until
+dismissed ("Projects are not saved on this device"). A `VersionError`
+(`isNewerSchemaError`) gets its own text: the database on disk was written by a
+build with a higher `PROJECT_DB_VERSION`, e.g. a branch with a newer schema
+running against the same `tauri dev` WebKit data. Without `indexedDB` (SSR,
+unit tests) no toast is shown.

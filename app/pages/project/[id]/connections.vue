@@ -186,7 +186,7 @@ function isUniverseUsed(u: number): boolean {
           <button
             v-if="(controllerStore.drivers.get(inst.id) as any)?.status !== 'connected'"
             class="flex items-center gap-1 px-2 py-1 rounded text-xs border border-border hover:bg-accent transition-colors"
-            :disabled="(controllerStore.drivers.get(inst.id) as any)?.status === 'connecting'"
+            :title="(controllerStore.drivers.get(inst.id) as any)?.status === 'connecting' ? 'Hängt die Verbindung? Klick startet sie neu.' : undefined"
             @click="reconnectController(inst.id)"
           >
             <PlugZap :size="12" />

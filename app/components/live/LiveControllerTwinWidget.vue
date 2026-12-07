@@ -1,23 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, toRaw, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { LiveWidget } from '~/utils/live/types';
 import { useLiveModeStore } from '~/stores/live-mode-store';
-import { useLiveBusStore } from '~/stores/live-bus-store';
 import { useEngineStore } from '~/stores/engine-store';
-import { useControllerStore } from '~/stores/controller-store';
 import { getControllerDefinition } from '~/utils/controllers/catalog';
-import { onWidgetTrigger, onWidgetSlide } from '~/composables/live-ops/live-widget-ops';
-import { registerTwinState } from '~/composables/live-ops/twin-state-hub';
 import { SetSectionMembersCommand } from '~/components/engine/commands/live-widget-commands';
 import { useHistory } from '~/components/engine/composables/use-history';
-import { sectionPress, sectionRelease } from '~/composables/live-ops/use-section-binding';
 import { useTwinPadState } from '~/composables/live-ops/use-twin-pad-state';
-import { applyMapping } from '~/composables/live-ops/apply-mapping';
-import { hasPendingLongPress, isButtonActive, longPressProgress, pressButton, releaseButton } from '~/composables/live-ops/button-runtime';
+import { hasPendingLongPress, isButtonActive, longPressProgress } from '~/composables/live-ops/button-runtime';
+import {
+  pressTwinControl,
+  releaseTwinControl,
+  slideTwinControl,
+  startControllerRuntime,
+  twinFaderValues,
+  twinPressed,
+} from '~/composables/live-ops/controller-runtime';
 import { isAnimatedLook } from '~/utils/live/button-actions';
-import { createCoalescedFlush, createLedFeedbackCache, ledFeedbackState } from '~/utils/live/led-feedback';
+import { createCoalescedFlush } from '~/utils/live/led-feedback';
 import { formatSpeed, speedToFader } from '~/utils/live/speed-fader';
-import type { ControlInputEvent, ControllerControl } from '~/utils/controllers/types';
+import type { ControllerControl } from '~/utils/controllers/types';
 
 const props = defineProps<{
   widget: LiveWidget;
@@ -26,10 +28,13 @@ const props = defineProps<{
 }>();
 
 const store = useLiveModeStore();
-const liveBus = useLiveBusStore();
 const engineStore = useEngineStore();
 const history = useHistory();
-const controllerStore = useControllerStore();
+
+// Hardware input + LEDs live in the controller runtime (page-independent);
+// normally started by the project layout — idempotent, so a twin rendered
+// elsewhere still gets it.
+startControllerRuntime();
 
 const definition = computed(() =>
   props.widget.controllerKey ? getControllerDefinition(props.widget.controllerKey) : null,
@@ -39,21 +44,10 @@ const isSelectedTwin = computed(() => store.selectedWidgetIds.has(props.widget.i
 const host = ref<HTMLDivElement | null>(null);
 
 // ── Reactive state ─────────────────────────────────────────────────────────
-const pressedControls = ref<Set<string>>(new Set());
-const faderValues     = ref<Map<string, number>>(new Map());
-
-function setPressed(id: string, active: boolean) {
-  // No-op when unchanged (the bus echoes our own triggers back): avoids a needless repaint.
-  if (pressedControls.value.has(id) === active) return;
-  const next = new Set(pressedControls.value);
-  if (active) next.add(id); else next.delete(id);
-  pressedControls.value = next;
-}
-function setFaderValue(id: string, v: number) {
-  const next = new Map(faderValues.value);
-  next.set(id, Math.max(0, Math.min(1, v)));
-  faderValues.value = next;
-}
+// Pressed pads / fader positions are shared with the controller runtime, so
+// hardware presses made while this twin was not mounted show up here too.
+const pressedControls = computed(() => twinPressed(props.widget.id));
+const faderValues     = computed(() => twinFaderValues(props.widget.id));
 
 // Pad look helpers: section slots come from the shared page-wide bindings map
 // (each section resolved once per change), children / controls from id maps.
@@ -64,19 +58,9 @@ const pad = useTwinPadState({
 });
 const { getChild, getControl, padKey, isPadActive, padAppearance, padLevel, isFlashControl, boundColorFor } = pad;
 
-/** Build the shared mapping context for a control. */
-function mappingCtx(controlId: string, value?: number) {
-  return { key: `${props.widget.id}::${controlId}`, value };
-}
-
-/** Pad press / release: section membership wins, otherwise the pad's actions run. */
-function padPress(controlId: string) {
-  if (sectionPress({ widgetId: props.widget.id, controlId })) return;
-  pressButton(getChild(controlId)?.actions, { key: padKey(controlId) });
-}
-function padRelease(controlId: string) {
-  if (sectionRelease({ widgetId: props.widget.id, controlId })) return;
-  releaseButton(getChild(controlId)?.actions, { key: padKey(controlId) });
+/** This twin as an action target (same actions as the hardware uses). */
+function target() {
+  return { pageId: props.pageId, widget: props.widget };
 }
 
 // ── SVG element registry (populated after v-html mounts) ───────────────────
@@ -554,11 +538,11 @@ function animatedPads(): string[] {
 }
 function animate() {
   raf = 0;
-  // Only animated pads are repainted; their slot is a map lookup, LED writes are deduped (quantized level).
+  // Only animated pads are repainted; their slot is a map lookup (LEDs animate in the controller runtime).
   const ids = animatedPads();
   const now = performance.now();
   for (const id of rigs.keys()) applyProgressBar(id, now);
-  for (const id of ids) { applyButtonFill(id); sendLedFeedback(id); }
+  for (const id of ids) applyButtonFill(id);
   if (ids.length > 0) raf = requestAnimationFrame(animate);
 }
 /** Starts the loop if anything animates (idempotent). */
@@ -624,22 +608,14 @@ function wireButton(ctrl: ControllerControl, el: SVGGraphicsElement, svg: SVGSVG
     if (props.editMode) return;
     e.stopPropagation();
     try { el.setPointerCapture(e.pointerId); } catch { /* noop */ }
-    setPressed(ctrl.id, true);
-    padPress(ctrl.id);
-    liveBus.dispatch('widget.trigger', {
-      pageId: props.pageId, widgetId: props.widget.id, active: true, controlId: ctrl.id,
-    });
+    pressTwinControl(target(), ctrl.id);
     repaint.schedule('fill');
   };
   const onUp = (e: PointerEvent) => {
     if (props.editMode) return;
     e.stopPropagation();
     if (!pressedControls.value.has(ctrl.id)) return;
-    setPressed(ctrl.id, false);
-    padRelease(ctrl.id);
-    liveBus.dispatch('widget.trigger', {
-      pageId: props.pageId, widgetId: props.widget.id, active: false, controlId: ctrl.id,
-    });
+    releaseTwinControl(target(), ctrl.id);
     repaint.schedule('fill');
   };
   const onClick = (e: MouseEvent) => {
@@ -751,19 +727,11 @@ function wireSlider(ctrl: ControllerControl, group: SVGGElement) {
   applyKnob(ctrl.id);
 
   let activePointerId: number | null = null;
-  const dispatchSlide = (v: number) => {
-    liveBus.dispatch('widget.slide', {
-      pageId: props.pageId, widgetId: props.widget.id, controlId: ctrl.id, value: v,
-    });
-  };
   const onMoveDoc = (e: PointerEvent) => {
     if (e.pointerId !== activePointerId) return;
     const v = valueFromSvgY(rig, clientYToSvg(rig, e.clientY));
-    setFaderValue(ctrl.id, v);
+    slideTwinControl(target(), ctrl.id, v);
     applyKnob(ctrl.id);
-    const child = getChild(ctrl.id);
-    if (child) applyMapping(child.mapping, true, mappingCtx(ctrl.id, v));
-    dispatchSlide(v);
   };
   const onUpDoc = (e: PointerEvent) => {
     if (e.pointerId !== activePointerId) return;
@@ -778,11 +746,8 @@ function wireSlider(ctrl: ControllerControl, group: SVGGElement) {
     e.stopPropagation();
     activePointerId = e.pointerId;
     const v = valueFromSvgY(rig, clientYToSvg(rig, e.clientY));
-    setFaderValue(ctrl.id, v);
+    slideTwinControl(target(), ctrl.id, v);
     applyKnob(ctrl.id);
-    const child = getChild(ctrl.id);
-    if (child) applyMapping(child.mapping, true, mappingCtx(ctrl.id, v));
-    dispatchSlide(v);
     document.addEventListener('pointermove',   onMoveDoc);
     document.addEventListener('pointerup',     onUpDoc);
     document.addEventListener('pointercancel', onUpDoc);
@@ -834,8 +799,9 @@ function wireSlider(ctrl: ControllerControl, group: SVGGElement) {
  * One coalesced repaint per tick (ADR 0005 P0). A press changes the pressed
  * set, the section's active members, the selected preset and the button
  * runtime at once; each of those watchers only requests a part here, and a
- * single microtask pass repaints the buttons (fills + LEDs, labels / flash
- * icons only when requested). LED writes are diffed in `ledCache`.
+ * single microtask pass repaints the buttons (fills, labels / flash icons
+ * only when requested). The hardware LEDs are driven by the controller
+ * runtime (`composables/live-ops/controller-runtime`), not by this view.
  */
 type RepaintPart = 'fill' | 'label';
 const repaint = createCoalescedFlush<RepaintPart>((parts) => {
@@ -847,13 +813,12 @@ const repaint = createCoalescedFlush<RepaintPart>((parts) => {
       applyButtonLabel(id);
       applyFlashIcon(id);
     }
-    sendLedFeedback(id);
   }
   kickAnimation();
 });
 onUnmounted(() => repaint.cancel());
 
-// Held pads (pointer, hardware, remote) → fills + LEDs.
+// Held pads (pointer, hardware, remote) → fills.
 watch(pressedControls, () => repaint.schedule('fill'));
 
 // Fader positions, the speed multiplier (speed faders) and fader mappings all move knobs / readouts.
@@ -868,13 +833,15 @@ watch([faderValues, () => engineStore.speedMultiplier, () => engineStore.masterL
 watch(() => props.widget.controllerChildren, () => repaint.schedule('fill', 'label'), { deep: true });
 
 // Section state changed (latching, membership / source, presets, mapping mode)
-// → fills, labels and LEDs, so latched state shows even without a press event.
+// → fills and labels, so latched state shows even without a press event.
 watch(
   [
     () => store.activeSectionMembers,
     () => store.activePage?.sections,
     () => engineStore.savedPresets,
     () => engineStore.selectedPresetId,
+    // Layer section slots are lit from the active assignments (replaced, never mutated).
+    () => engineStore.activeLayers,
     () => store.sectionMappingMode,
     () => props.editMode,
   ],
@@ -907,104 +874,19 @@ watch(
   { deep: true },
 );
 
-// ── Remote / physical input ────────────────────────────────────────────────
-const offTrigger = onWidgetTrigger((pageId, widgetId, active, controlId) => {
-  if (pageId !== props.pageId || widgetId !== props.widget.id || !controlId) return;
-  setPressed(controlId, active);
-});
-onUnmounted(offTrigger);
-
-const offSlide = onWidgetSlide((pageId, widgetId, value, _v2, controlId) => {
-  if (pageId !== props.pageId || widgetId !== props.widget.id || !controlId) return;
-  const rig = rigs.get(controlId);
-  if (!rig || rig.kind !== 'slider') return;
-  setFaderValue(controlId, value);
-});
-onUnmounted(offSlide);
-
-/**
- * Driver of the bound controller instance, unwrapped from the store's
- * reactive Map so `status` stays a ref and MIDI handles are not proxied.
- */
-const driver = computed(() => {
-  const instanceId = props.widget.controllerInstanceId;
-  const d = instanceId ? controllerStore.getBindingFor(instanceId) : null;
-  return d ? toRaw(d) : null;
-});
-
-let offDriverInput: (() => void) | null = null;
-function attachDriver() {
-  detachDriver();
-  // A new device starts dark: forget what was sent and resend every LED state.
-  ledCache.reset();
-  repaint.schedule('fill');
-  const d = driver.value;
-  if (!d) return;
-  offDriverInput = d.onInput((ev: ControlInputEvent) => {
-    if (ev.type === 'press') {
-      setPressed(ev.controlId, true);
-      padPress(ev.controlId);
-      liveBus.dispatch('widget.trigger', { pageId: props.pageId, widgetId: props.widget.id, active: true, controlId: ev.controlId });
-      repaint.schedule('fill');
-    } else if (ev.type === 'release') {
-      setPressed(ev.controlId, false);
-      padRelease(ev.controlId);
-      liveBus.dispatch('widget.trigger', { pageId: props.pageId, widgetId: props.widget.id, active: false, controlId: ev.controlId });
-      repaint.schedule('fill');
-    } else if (ev.type === 'value' && ev.value !== undefined) {
-      setFaderValue(ev.controlId, ev.value);
-      const child = getChild(ev.controlId);
-      if (child) applyMapping(child.mapping, true, mappingCtx(ev.controlId, ev.value));
-      liveBus.dispatch('widget.slide', {
-        pageId: props.pageId, widgetId: props.widget.id, controlId: ev.controlId, value: ev.value,
-      });
-    }
-  });
-}
-function detachDriver() {
-  if (offDriverInput) { offDriverInput(); offDriverInput = null; }
-}
-
-/** LED writes already on the device (only recorded once really sent to a connected driver). */
-const ledCache = createLedFeedbackCache();
-
-/** Sends a pad's current LED state to the hardware (deduped; no-op unless connected). */
-function sendLedFeedback(controlId: string) {
-  const state = ledFeedbackState(pad.ledColorFor(controlId), padLevel(controlId), isPadActive(controlId));
-  ledCache.send(driver.value, controlId, state);
-}
-
 // ── Lifecycle ──────────────────────────────────────────────────────────────
-let offTwinState: (() => void) | null = null;
 onMounted(async () => {
-  attachDriver();
-  offTwinState = registerTwinState({
-    pageId: props.pageId,
-    widgetId: props.widget.id,
-    getPressed: () => Array.from(pressedControls.value),
-    getFaderValues: () => Array.from(faderValues.value.entries()),
-  });
-  // Rigs exist only after setup: then send every LED once (an already connected driver fires no status change).
+  // Rigs exist only after setup: then paint every pad once (state may predate the mount).
   await setup();
   repaint.schedule('fill');
 });
 onUnmounted(() => {
   teardown();
-  detachDriver();
-  offTwinState?.();
 });
 // New SVG → rewire, then repaint everything (fresh rigs have no label / fill cache).
 watch(() => definition.value?.svg, async () => {
   await setup();
   repaint.schedule('fill', 'label');
-});
-// Re-attach when the bound instance or its driver object changes.
-watch(driver, attachDriver);
-// Connected (first connect, reconnect, replug): the device's LEDs are unknown → resend all.
-watch(() => driver.value?.status.value, (status) => {
-  if (status !== 'connected') return;
-  ledCache.reset();
-  repaint.schedule('fill');
 });
 </script>
 

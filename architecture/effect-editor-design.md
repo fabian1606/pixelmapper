@@ -72,7 +72,7 @@ Der Segment-Schalter „Steps | Modifiers“ wird zu **Steps | Motion | Texture*
 
 **Texture**
 
-- Leer: „Füge Noise, Funkeln oder Strobe hinzu, um den Wert lebendig zu machen.“
+- Leer: „Füge Noise, Funkeln oder Wave hinzu, um den Wert lebendig zu machen.“
 - Ausgewählte Textur: Preset, Parameter der Textur (bei Noise: Frequency, Variation, Coherence, Sync, Hardness), Stärke, Verteilung, Kanäle. Neu gebaut, die bisherige Noise dient nur als inhaltliche Referenz.
 - Neu: Anker (am Verlauf, an der Front, im Raum) und ein Stärkeverlauf über die Dauer der Textur.
 
@@ -86,7 +86,7 @@ Der aktive Tab bestimmt, was auf dem Canvas anklickbar ist und welche Werkzeuge 
 | --- | --- | --- | --- |
 | Steps | Fixtures (Auswahl wie heute) | Auswahl, Füllen, Verlauf | Verlaufslinie mit Start- und Endpunkt |
 | Motion | Nur Motion-Elemente des aktuellen Effekts, Fixtures nicht | Pfeil (Wandern), Punkt (Ausbreiten), Rotieren, Pattern | Startpunkt, Pfeilspitze, Ring-Handle für Reichweite, Easing-Marken entlang des Pfeils |
-| Texture | Keine Fixtures, keine Positions-Handles | Noise, Funkeln, Strobe hinzufügen | Nur bei Anker „im Raum“: Bereich der Textur |
+| Texture | Keine Fixtures; Griffe nur an der gewählten Textur | Noise, Funkeln, Wave hinzufügen | Bei Anker „im Raum“: Bereich der Textur; Pfeil (Noise-Drift, Wave-Richtung) und Zellraster (Unit Cells) der gewählten Textur |
 
 Wireframe 3 (`3-toolbar-per-tab.png`): Toolbar und Klickziele pro Tab. Die Toolbar hat in jedem Tab dieselbe Position und Größe. Nur ihr Inhalt wechselt.
 
@@ -215,6 +215,26 @@ Laufen mehrere Motion-Segmente oder mehrere Texturen gleichzeitig, liegen sie wi
 - Das Panel zeigt „Blend“, sobald die Ebene ein zweites Element hat; läuft das gewählte nur nacheinander mit den anderen, sagt ein Hinweis, dass es in eine eigene Zeile gezogen werden muss.
 - Reihenfolge ändern: Element in der Timeline auf eine belegte Zeile ziehen. Nach unten gezogen landet es darunter, nach oben gezogen darüber.
 - Motion beginnt bei „kein Licht“, Texturen bei „keine Änderung“; ein Element außerhalb seines Zeitfensters wirkt nicht.
+
+## Motion-Erweiterungen
+
+Alles Räumliche (Richtung, Ursprünge, Radius, Zellgröße/-lage/-drehung) wird auf dem Canvas mit Griffen bearbeitet; Auswahl und Zahlen (Art, Pass, Arme, Anzahl, Formen) stehen in der Seitenleiste. Fehlt ein neues Feld, verhält sich ein Segment wie vorher.
+
+- **Pulse:** eigene Art ohne Raum. Alle Fixtures laufen gleichzeitig durch die Hüllkurve, `repeat`-mal im Segment. Werkzeug „Pulse“ in der Motion-Leiste: ein Klick legt einen Pulse über den ganzen Abschnitt oben auf den Stapel und wählt ihn; kein Glyph auf dem Canvas. Panel: Art, Stärke, Blend, Hüllkurve mit Wiederholung (Vorlagen Blink, Breathe, Flash); kein Easing.
+- **Pass** (Travel, Expand, Rotate): Through (wie bisher), Fill (was die Front erreicht, bleibt an bis zum Segmentende), Clear (alles an, die Front schaltet aus). Bei Fill/Clear zeigt die Hüllkurve nur noch die Kantenweichheit („Edge“ = Anteil des Attacks). Rotate mit Fill/Clear ist eine einzelne Umdrehung ab der Startrichtung.
+- **Easing-Kurve:** unter „More“ statt der Easing-Auswahl ein zeichenbarer Verlauf (x = Zeit im Segment, y = Lage der Front, nicht monoton: halten, hin und zurück, Stufen). Vorlagen Linear, Ease in/out/in-out, Hold, Ping-pong, Steps; nach Bearbeiten „Custom“.
+- **Rotate:** Arms (1–8 gleichmäßig verteilte Strahlen) und Twist (Krümmung mit dem Abstand zur Mitte: Propeller → Spirale), nur bei Pass Through.
+- **Expand mit mehreren Ursprüngen:** Alt-Klick auf den Canvas fügt dem gewählten Expand einen Ursprung hinzu, Alt-Klick auf einen Ursprung entfernt ihn, ein Ursprung lässt sich wählen und mit Backspace löschen, Ziehen verschiebt ihn; der Radius-Griff gilt für alle. „Sequence“: Together oder One after another (überlappende Zeitfenster in Erstellungsreihenfolge). „Origin: Random“ zieht pro Durchgang `Count` (1–5) Ursprünge zufällig in der Auswahl, zeitversetzt wie Tropfen; erneutes Wählen von Random mischt neu.
+- **Pattern-Formen Voronoi und Hex:** neben Stripes/Checker/Rings/Diamonds/Sectors; die Linie gibt Ursprung und Richtung, der quadratische Griff die Zellgröße. Voronoi hat ein festes, reproduzierbares Zellmuster; Hex nummeriert so, dass „Every 3rd“ die Waben dreifarbig färbt.
+
+## Texture-Erweiterungen
+
+Wie bei Motion: Alles Räumliche (Richtung, Größe, Lage/Größe/Drehung der Zellen) wird auf dem Canvas an der gewählten Textur mit Griffen bearbeitet; Auswahl und Zahlen (Unit, Zellform, Mode, Shape, Rate, Offset) stehen in der Seitenleiste. Fehlt ein neues Feld, verhält sich eine Textur wie vorher.
+
+- **Unit** (jede Art): was sich einen Wert teilt — Pixel (jeder Kopf, wie bisher), Fixture, Group (die Sidebar-Gruppe wie beim Pattern: ein Fixture zählt in seiner direkten Gruppe, ohne Gruppe ist es eine eigene Unit), All (der ganze Effekt, „alles gleichzeitig“), Cells (alle Köpfe einer Zelle; Zellform Squares · Voronoi · Hex in der Seitenleiste, das Raster wird blass gezeichnet: runder Griff verschiebt es, quadratischer Griff setzt Größe und Drehung).
+- **Noise:** ein Pfeil an der gewählten Noise (sobald Coherence > 0): seine Länge ist die Größe der Flecken, seine Richtung, wohin sie treiben; „Drift“ (unter More) ist die Geschwindigkeit. Neue Vorlagen Blobs, Fire (steigt nach oben), Mosaic (Cells).
+- **Sparkle:** Mode Flash (wie bisher) oder Dropout (Licht ist an und fällt kurz aus). Vorlagen Twinkle, Dropouts, Glitch, Cell flashes.
+- **Wave** (bisher Strobe; gespeichert bleibt `strobe`): Shape Hard (an/aus, Flash = Anteil an), Soft (Kosinus), Pump (voll auf dem Schlag, dann abklingend); Offset zwischen den Units None, Random (Amount), Alternate (Nachbarn gegenphasig: Quadrate schachbrettartig, Waben in drei Phasen, Fixtures/Köpfe/Gruppen nach gerader/ungerader Nummer, Voronoi per Zufall), Direction (Phase wächst entlang eines Pfeils: Richtung = wohin die Linien laufen, Länge = Abstand zweier Linien). Vorlagen Strobe, Tremolo, Beat pump, Checker, Scanlines.
 
 ## Nicht-Ziele
 

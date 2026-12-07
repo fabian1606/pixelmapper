@@ -2,15 +2,16 @@
  * Tools of the canvas toolbar per editor tab (approved toolbar 4A, plan
  * §4.5; Phase 5 TB-A, §4.6): icons only, Select first, then the tab's tools.
  * - Steps: Select | Gradient (Fill dropped, F-A).
- * - Motion: Select | Arrow · Point · Rotate · Pattern.
- * - Texture: Select | Noise · Sparkle · Strobe (one-shot: they add over the
+ * - Motion: Select | Arrow · Point · Rotate · Pattern · Pulse (one-shot:
+ *   adds a pulse over the whole section and selects it).
+ * - Texture: Select | Noise · Sparkle · Wave (stored kind `strobe`; one-shot: they add over the
  *   whole section and select the new texture).
  */
 import { h } from 'vue';
 import type { Component, FunctionalComponent } from 'vue';
 import type { EffectLayer, TextureKind } from '~/utils/effects/types';
 import type { LayerTools } from '~/utils/effects/editor-state';
-import { CircleDashed, Grid3x3, MousePointer2, MoveRight, RotateCw, Sparkle, Waves, Zap } from 'lucide-vue-next';
+import { Activity, CircleDashed, Grid3x3, MousePointer2, MoveRight, RotateCw, Sparkle, Waves, Zap } from 'lucide-vue-next';
 
 /**
  * Gradient tool icon of the approved mockup (two end dots and a dashed line;
@@ -66,22 +67,23 @@ export const TAB_TOOLS: { [L in EffectLayer]: ToolDef<L>[] } = {
   motion: [
     SELECT,
     { id: 'arrow', label: 'Arrow', tooltip: 'Arrow · drag to add Travel', icon: MoveRight },
-    { id: 'point', label: 'Point', tooltip: 'Point · click to add Expand', icon: CircleDashed },
+    { id: 'point', label: 'Point', tooltip: 'Point · click to add Expand · Alt-click adds an origin to the selected Expand, Alt-click an origin to remove it', icon: CircleDashed },
     { id: 'rotate', label: 'Rotate', tooltip: 'Rotate · click the center to add Rotate', icon: RotateCw },
     { id: 'pattern', label: 'Pattern', tooltip: 'Pattern · drag a line to set the order', icon: Grid3x3 },
+    { id: 'pulse', label: 'Pulse', tooltip: 'Pulse · click to add Pulse (everything at once)', icon: Activity, oneShot: true },
   ],
   texture: [
     SELECT,
     { id: 'noise', label: 'Noise', tooltip: 'Noise · click to add Noise', icon: Waves, oneShot: true },
     { id: 'sparkle', label: 'Sparkle', tooltip: 'Sparkle · click to add Sparkle', icon: Sparkle, oneShot: true },
-    { id: 'strobe', label: 'Strobe', tooltip: 'Strobe · click to add Strobe', icon: Zap, oneShot: true },
+    { id: 'strobe', label: 'Wave', tooltip: 'Wave · click to add Wave', icon: Zap, oneShot: true },
   ],
 };
 
 /**
  * Fixed toolbar width in px (4A / TB-A: the width never jumps between tabs,
- * content centered): the widest tab (Motion: 5 buttons + separator) in the
+ * content centered): the widest tab (Motion: 6 buttons + separator) in the
  * alignment toolbar's metrics — 28 px buttons, 4 px gaps, 4 px padding,
- * 9 px separator, border = 179 px.
+ * 9 px separator, border = 211 px.
  */
-export const TOOLBAR_WIDTH_PX = 5 * 28 + 5 * 4 + 9 + 2 * 4 + 2;
+export const TOOLBAR_WIDTH_PX = 6 * 28 + 6 * 4 + 9 + 2 * 4 + 2;

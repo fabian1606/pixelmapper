@@ -48,7 +48,8 @@ export const EFFECT_LAYERS: readonly EffectLayer[] = ['steps', 'motion', 'textur
 /** Tools available per layer; 'select' is the default of every layer. */
 export interface LayerTools {
   steps: 'select' | 'gradient';
-  motion: 'select' | 'arrow' | 'point' | 'rotate' | 'pattern';
+  /** `pulse` is one-shot (it adds a pulse over the whole section and never stays armed). */
+  motion: 'select' | 'arrow' | 'point' | 'rotate' | 'pattern' | 'pulse';
   /** Texture tools are one-shot (they add over the whole section and never stay armed). */
   texture: 'select' | 'noise' | 'sparkle' | 'strobe';
 }

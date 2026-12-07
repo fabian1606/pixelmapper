@@ -5,7 +5,7 @@
 //   0x14 TYPE_LAYOUT_BIN     fixtures, channels, heads (v2)
 //   0x15 TYPE_CHAN_BIN       chaser configs
 //   0x16 TYPE_MODIFIERS_BIN  modifier instances (replaces TYPE_FX_BIN)
-//   0x17 TYPE_EFFECTS_BIN    effect motion + texture layers (effect editor)
+//   0x17 TYPE_EFFECTS_BIN    effect motion + texture layers (effect editor, v8)
 //   0x18 TYPE_INTENSITY_BIN  intensity factors (master / group dimmers)
 //   0x19 TYPE_OVERRIDES_BIN  fader overrides (final output, ADR 0005 D1)
 //   0x1A TYPE_HIGHLIGHT_BIN  highlight blink slots (final output, ADR 0005 D1)
@@ -16,8 +16,11 @@ use crate::effects::{EffectDef, LayerTiming};
 use crate::engine::{ChannelEntry, EffectEngine, LayoutChannelEntry, LayoutEntry, ModifierInstance};
 use crate::output_layers::HighlightSlot;
 use crate::motion::{Easing, Envelope, Front, MotionKind, Segment};
+use crate::motion_front::{Pass, RandomOrigins, Sequence, MAX_ARMS, MAX_RANDOM_ORIGINS};
 use crate::signatures::Signature;
-use crate::texture::{Anchor, Texture, TextureKind, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
+use crate::texture::{Anchor, SparkleMode, Texture, TextureKind, STRENGTH_LUT_SIZE, TEXTURE_PARAM_COUNT};
+use crate::texture_units::{TextureUnit, TextureUnits};
+use crate::texture_wave::{WaveOffset, WaveShape};
 use crate::types::{BlendMode, ChaserConfig, EffectDirection, OutputMode, Playback, SpeedConfig, SpeedMode};
 use crate::view::ViewFace;
 
@@ -28,8 +31,10 @@ pub const MODIFIERS_BIN_VERSION_V2: u8 = 2;
 /// Legacy version byte (direction block); still parsed and mapped.
 pub const MODIFIERS_BIN_VERSION_V1: u8 = 1;
 /// Version byte of the effects packet (0x17; v5: view face byte per motion
-/// segment and per texture; v6: blend byte and timeline row per element).
-pub const EFFECTS_BIN_VERSION: u8 = 6;
+/// segment and per texture; v6: blend byte and timeline row per element;
+/// v7: motion features; v8: texture features — units, sparkle mode, wave
+/// shape / offset, arrow).
+pub const EFFECTS_BIN_VERSION: u8 = 8;
 /// Pattern rank entry head of packet 0x17 v3: the rank applies to every head.
 pub const ALL_HEADS: u16 = 0xFFFF;
 
@@ -376,22 +381,38 @@ pub fn parse_modifiers_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
 // ── Effects (0x17) ───────────────────────────────
 
 /// Parses effects (motion + texture layers of the effect editor):
-/// `u8 version(6); u16 count; { u32 key; u8 nTypes; u8[] types;
+/// `u8 version(8); u16 count; { u32 key; u8 nTypes; u8[] types;
 /// u16 maskBytes; u8[] mask; timing motion; timing texture;
 /// u16 nSegments; segment[]; u16 nTextures; texture[] }` with
 /// `timing = speed; u8 playback; f32 cycle`,
 /// `segment = f32 start, end; u8 view; u8 blend; u16 row; u8 kind; u8 front; f32 originX, originY,
 /// targetX, targetY, radius, width; f32 attack, hold, release, gap;
 /// u16 repeat; u8 easing; f32 strength; u8 order; u8 fold; u16 rankCount;
-/// u16 rankEntries; { u16 fixtureIndex; u16 head; u16 rank }` (ranks
+/// u16 rankEntries; { u16 fixtureIndex; u16 head; u16 rank }; u8 pass;
+/// u8 arms; f32 twist; u8 originMode; u8 sequence; u8 originCount;
+/// u32 originSeed; f32 boundsX0, boundsY0, boundsX1, boundsY1;
+/// u16 nOrigins; { f32 x, y }[]; u16 curveLen; u16[] curve` (ranks
 /// already resolved and folded in the host; head 0xFFFF = every head of
-/// the fixture) and `texture = f32 start, end; u8 view; u8 blend; u16 row; u8 kind;
+/// the fixture; v7 tail: pass 0 through / 1 fill / 2 clear, rotate arms
+/// and twist, expand origins mode 0 handles / 1 random with sequence
+/// 0 together / 1 chain, the extra origins after `origin`, the random
+/// count, seed and selection bounds, and the easing curve LUT as
+/// value × 65535, 0 entries = the easing enum) and `texture = f32 start, end; u8 view; u8 blend; u16 row; u8 kind;
 /// u8 anchor; f32 areaX, areaY, areaW, areaH; f32[32] strength LUT;
-/// f32[8] params`. `view` is the element's view face (`ViewFace::from_id`,
+/// f32[8] params; u8 unit; u8 sparkleMode; u8 waveShape; u8 waveOffset;
+/// u8 hasArrow; f32 fromX, fromY, toX, toY; u16 nUnits; { u32 id; f32 x;
+/// f32 y; f32 phase }[]; u16 nEntries; { u16 fixtureIndex; u16 head;
+/// u16 unit }[]` (v8 tail: unit 0 pixel / 1 fixture / 2 group / 3 all /
+/// 4 cells is informational, the unit table maps the heads; sparkleMode
+/// 0 flash / 1 dropout; waveShape 0 hard / 1 soft / 2 pump; waveOffset
+/// 0 none / 1 random / 2 alternate / 3 direction; the arrow is zeros when
+/// hasArrow = 0 and ignored when non-finite; entries map a fixture (head
+/// 0xFFFF = every head) or one head to a unit, entries past nUnits are
+/// ignored). `view` is the element's view face (`ViewFace::from_id`,
 /// unknown = top): a segment's origin / target / ranks and a texture's area
 /// are in that face's canvas coordinates. `blend` = `ElementBlend::from_id`,
-/// `row` = timeline row (0 = top); elements composite bottom → top. Only
-/// version 6 is accepted. See
+/// `row` = timeline row (0 = top); elements composite bottom → top. Kind
+/// 4 = pulse. Only version 8 is accepted. See
 /// architecture/binary-protocol.md.
 pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
     fn segment(c: &mut Cursor) -> Option<Segment> {
@@ -439,8 +460,34 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
                 heads[head as usize] = rank;
             }
         }
+        // v7: pass, rotate arms / twist, expand origins, easing curve.
+        let pass = Pass::from_id(c.u8()?);
+        let arms = (c.u8()? as u32).clamp(1, MAX_ARMS);
+        let twist = c.f32()?;
+        let twist = if twist.is_finite() { twist } else { 0.0 };
+        let origin_mode = c.u8()?;
+        let sequence = Sequence::from_id(c.u8()?);
+        let count = (c.u8()? as u32).clamp(1, MAX_RANDOM_ORIGINS);
+        let seed = c.u32()?;
+        let bounds = (c.f32()?, c.f32()?, c.f32()?, c.f32()?);
+        let n_origins = c.u16()? as usize;
+        let mut origins = Vec::with_capacity(n_origins);
+        for _ in 0..n_origins {
+            origins.push((c.f32()?, c.f32()?));
+        }
+        let curve_len = c.u16()? as usize;
+        let mut curve = Vec::with_capacity(curve_len);
+        for _ in 0..curve_len {
+            curve.push(c.u16()? as f32 / 65535.0);
+        }
+        // Random origins only for an expand; handles keep `origins`.
+        let random = (kind == MotionKind::Expand && origin_mode == 1).then_some(RandomOrigins { count, seed, bounds });
+        let origins = if kind == MotionKind::Expand && random.is_none() { origins } else { Vec::new() };
         let distribution = Segment::distribution_for(kind, origin, target, radius, ranks, rank_count);
-        Some(Segment { start, end, view, blend, row, kind, front, origin, target, radius, width, envelope, easing, strength, distribution, head_ranks })
+        Some(Segment {
+            start, end, view, blend, row, kind, front, origin, target, radius, width, envelope, easing, strength, distribution, head_ranks,
+            pass, arms, twist, origins, sequence, random, curve,
+        })
     }
     fn texture(c: &mut Cursor, key: u32) -> Option<Texture> {
         let start = c.f32()?;
@@ -461,7 +508,33 @@ pub fn parse_effects_bin(engine: &mut EffectEngine, data: &[u8]) -> i32 {
         for v in params.iter_mut() {
             *v = c.f32()?;
         }
-        Some(Texture { start, end, view, blend, row, kind, anchor, area, strength, params, key })
+        // v8: texture features.
+        let unit = TextureUnit::from_id(c.u8()?);
+        let sparkle_mode = SparkleMode::from_id(c.u8()?);
+        let wave_shape = WaveShape::from_id(c.u8()?);
+        let wave_offset = WaveOffset::from_id(c.u8()?);
+        let has_arrow = c.u8()? != 0;
+        let a = (c.f32()?, c.f32()?, c.f32()?, c.f32()?);
+        // A non-finite arrow counts as no arrow.
+        let finite = [a.0, a.1, a.2, a.3].iter().all(|v| v.is_finite());
+        let arrow = (has_arrow && finite).then_some(a);
+        let mut units = TextureUnits::default();
+        let n_units = c.u16()? as usize;
+        for _ in 0..n_units {
+            units.push_unit(c.u32()?, c.f32()?, c.f32()?, c.f32()?);
+        }
+        let n_entries = c.u16()? as usize;
+        for _ in 0..n_entries {
+            let index = c.u16()? as usize;
+            let head = c.u16()?;
+            let u = c.u16()? as usize;
+            let head = if head == ALL_HEADS { None } else { Some(head as usize) };
+            // Out-of-range unit indices are ignored by `set_entry`.
+            units.set_entry(index, head, u);
+        }
+        Some(Texture {
+            start, end, view, blend, row, kind, anchor, area, strength, params, key, unit, sparkle_mode, wave_shape, wave_offset, arrow, units,
+        })
     }
     fn parse(c: &mut Cursor) -> Option<Vec<EffectDef>> {
         if c.u8()? != EFFECTS_BIN_VERSION {

@@ -26,16 +26,35 @@ export function rgbToHex(c: { r: number; g: number; b: number }): string {
     .join('');
 }
 
+/** White, for assigned pads without any color information. */
+const LED_WHITE = { r: 255, g: 255, b: 255 };
+
 /**
- * LED state of a pad. `level` is the Appearance brightness (0–1), quantized
- * to quarters so blink / pulse don't flood the device; inactive pads are
- * scaled to ~57 % (LEDs read brighter than the screen).
+ * Brightness of inactive pads relative to their Appearance level: slightly
+ * below active, so "inactive · full" still reads different from active.
+ * (A "dim" pad ends at ~30 %, bright enough for the hue to survive on RGB LEDs.)
  */
-export function ledFeedbackState(color: string | null, level: number, active: boolean): ControlFeedbackState {
-  const q = Math.round(level * 4) / 4;
-  const rgb = color ? parseHexColor(color) : null;
-  if (!rgb) return q > 0 ? 'on' : 'off';
-  const f = active ? q : q * 0.57;
+const LED_INACTIVE_SCALE = 0.8;
+
+/**
+ * LED state of a pad.
+ * - `assigned = false` (no section slot, no actions, no own color): always
+ *   dark, so unused pads stay black on the hardware.
+ * - `level` is the Appearance brightness (0–1), quantized to eighths so
+ *   blink / pulse don't flood the device.
+ * - Without a parsable color an assigned pad shows white at that level.
+ */
+export function ledFeedbackState(
+  color: string | null,
+  level: number,
+  active: boolean,
+  assigned = true,
+): ControlFeedbackState {
+  if (!assigned) return 'off';
+  const q = Math.round(level * 8) / 8;
+  if (q <= 0) return 'off';
+  const rgb = (color ? parseHexColor(color) : null) ?? LED_WHITE;
+  const f = active ? q : q * LED_INACTIVE_SCALE;
   return { type: 'rgb', r: Math.round(rgb.r * f), g: Math.round(rgb.g * f), b: Math.round(rgb.b * f) };
 }
 

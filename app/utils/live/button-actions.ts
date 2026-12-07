@@ -58,15 +58,25 @@ export const INSTANT_GLOBAL_FUNCTIONS: ReadonlySet<GlobalFunctionType> = new Set
 
 /** Actions that happen once, instantly, and have nothing to end. */
 export function isInstantAction(m: LiveMapping): boolean {
-  if (m.type === 'page-switch' || m.type === 'position-recall') return true;
+  if (m.type === 'page-switch' || m.type === 'position-recall' || m.type === 'clear-selection') return true;
   return m.type === 'global-function' && !!m.globalFunction && INSTANT_GLOBAL_FUNCTIONS.has(m.globalFunction);
 }
 
-/** A preset that switches the base preset (not a flash / overwrite preset). */
+/** A preset that switches the base preset (not a flash / overwrite preset, not a layer preset). */
 export function isNormalPreset(m: LiveMapping, presets: Preset[]): boolean {
   if (m.type !== 'preset' || !m.presetId) return false;
   const p = presets.find(x => x.id === m.presetId);
+  if (p?.layer) return false;
   return !p?.type || p.type === 'normal';
+}
+
+/**
+ * A preset action whose preset is a layer preset (plan L3: `layer` set). It
+ * toggles the layer on its target instead of switching the active preset.
+ */
+export function isLayerPresetAction(m: LiveMapping, presets: Preset[]): boolean {
+  if (m.type !== 'preset' || !m.presetId) return false;
+  return !!presets.find(x => x.id === m.presetId)?.layer;
 }
 
 /**
@@ -85,6 +95,8 @@ export function defaultTriggerFor(m: LiveMapping, presets: Preset[]): ButtonTrig
     return p?.type === 'flash' || p?.type === 'overwrite' ? 'hold' : 'press';
   }
   if (m.type === 'channel' || m.type === 'dimmer-group') return 'hold';
+  // Selecting is a switch: first press adds the target, the next removes it.
+  if (m.type === 'select') return 'toggle';
   return 'press';
 }
 
@@ -194,6 +206,9 @@ export function actionName(m: LiveMapping, presets: Preset[]): string | null {
     }
     return GLOBAL_LABELS[m.globalFunction] ?? m.globalFunction;
   }
+  if (m.type === 'clear-selection') return 'Clear selection';
+  // Target names live in the scene tree, not in the presets; a generic name until the user labels it.
+  if (m.type === 'select') return 'Select';
   return null;
 }
 
@@ -211,7 +226,7 @@ export function autoColor(actions: ButtonAction[] | undefined, presets: Preset[]
   for (const a of actions ?? []) {
     if (a.action.type !== 'preset' || !a.action.presetId) continue;
     const p = presets.find(x => x.id === a.action.presetId);
-    if (p) return getPresetMainColor(p);
+    if (p) return getPresetMainColor(p, presets);
   }
   return null;
 }

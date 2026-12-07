@@ -19,6 +19,8 @@
  *   ribbon + stop handles; drag ends / stops, double-click adds a stop,
  *   Backspace deletes the selected stop. The Gradient tool drags the line.
  * - Texture areas (Texture tab): the rectangles of "In an area" textures.
+ * - Texture handles (Texture tab, selected texture, `use-texture-gizmos.ts`):
+ *   the drift / wave arrow and the cells grid; each drag is one undo step.
  * - Assign mode (timeline header button): a click on a fixture adds it to
  *   the assigned effect or removes it (`memberToggle`); the pointer gets a
  *   "+ Motion · Front" / "− Motion · Front" badge over fixtures
@@ -29,6 +31,11 @@
  *   Esc during a drag restores the drag-start state (rule 7).
  * - Gestures (rules 14–16): Arrow / Pattern drag, Point / Rotate click; the
  *   new segment is selected and the tool falls back to Select.
+ * - Expand origins (`use-expand-origins.ts`, handles mode only): Alt-click
+ *   on the canvas adds an origin to the selected Expand (before any tool
+ *   gesture or fixture click); Alt-click on an origin handle (the main one
+ *   too) removes it; a plain click selects an origin and Backspace / Delete
+ *   removes it; dragging an extra origin moves it (one undo step).
  *
  * - View faces (view per element): glyphs, handles, areas, the gradient and
  *   the pattern extras show only for elements bound to the current canvas
@@ -77,7 +84,13 @@ import { usePatternCanvas } from './use-pattern-canvas';
 import PatternCanvasExtras from './PatternCanvasExtras.vue';
 import { moveLinePatch } from './pattern-canvas';
 import GradientGlyph from './GradientGlyph.vue';
+import ExpandOriginHandles from './ExpandOriginHandles.vue';
+import { extraOriginHandles } from './expand-origins';
+import { useExpandOrigins } from './use-expand-origins';
 import AreaGlyph from './AreaGlyph.vue';
+import TextureArrowGlyph from './TextureArrowGlyph.vue';
+import { useTextureGizmos } from './use-texture-gizmos';
+import { CELLS_MOVE_TITLE, CELLS_SIZE_TITLE, textureGizmoLabel, textureGizmoPatch, type TextureGizmoDrag, type TextureGizmoRole } from './texture-gizmos';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import { fixtureFacePoint } from '~/utils/views/view-faces';
 import { isShownInFace } from '~/utils/views/bound-views';
@@ -312,9 +325,25 @@ const pattern = usePatternCanvas({
 });
 const { badges, ghosts: patternGhosts, grid: patternGrid, reassignHint, hint: repeatHint } = pattern;
 
-/** Rule 5: a click on a glyph selects its segment. */
+/** Several Expand origins: Alt-click add / remove, selection + Backspace, drag patches. */
+const origins = useExpandOrigins({
+  selectedSegment: computed(() => {
+    const seg = shown.value?.motion.items.find(s => s.id === selectedId.value);
+    return glyphsVisible.value && !reassign.value && seg && inFace(seg) ? seg : null;
+  }),
+  update: (mutator, label) => active.update(mutator, label),
+  face: () => canvasView.face,
+  worldAt: (e) => {
+    const p = viewportPoint(e);
+    return unproject(p.x, p.y);
+  },
+  root: rootEl,
+  isOnScreen: () => isOnScreen(),
+});
+
+/** Rule 5: a click on a glyph selects its segment (Alt adds an Expand origin instead). */
 function onGlyphDown(e: MouseEvent, id: string) {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || origins.addAt(e)) return;
   e.stopPropagation();
   e.preventDefault();
   editor.select('motion', id);
@@ -400,14 +429,30 @@ function onAreaBodyDown(e: MouseEvent, id: string) {
   if (id !== selectedTextureId.value) editor.select('texture', id);
 }
 
+/** Arrow and cells grid of the selected texture (texture package), drawn from the preview while dragged. */
+const textureGizmos = useTextureGizmos({
+  visible: () => showsTextureAreas(state.value),
+  textures: () => shownGroups('texture').flatMap(e => e.texture.items),
+  selectedId: () => selectedTextureId.value,
+  inFace,
+  points: fixturePoints,
+  project,
+  pxPerUnit: () => pxPerUnit.value,
+  viewport: () => ({ width: props.editorWidth, height: props.editorHeight }),
+  trackCamera,
+});
+const { arrow: textureArrow, grid: cellsGrid } = textureGizmos;
+
 // ── Drags (handles and gestures share one window-level capture) ──────────────
 
 /** A running motion handle drag. */
 interface HandleDrag {
   type: 'handle';
   id: string;
-  /** `width` = spot width (FR-C), `cell` = space cell size, `move` = shift the space line (SH-A). */
-  role: HandleRole | 'width' | 'cell' | 'move';
+  /** `width` = spot width (FR-C), `cell` = space cell size, `move` = shift the space line (SH-A), `expandOrigin` = a further Expand origin. */
+  role: HandleRole | 'width' | 'cell' | 'move' | 'expandOrigin';
+  /** `expandOrigin`: origin index (≥ 1). */
+  index?: number;
   /** `move`: pointer and line at drag start (normalized world). */
   grab?: Vec2;
   line?: { from: Vec2; to: Vec2 };
@@ -445,7 +490,7 @@ interface GestureDrag {
   shift: boolean;
 }
 
-type Drag = HandleDrag | GradientDrag | AreaDrag | GestureDrag;
+type Drag = HandleDrag | GradientDrag | AreaDrag | TextureGizmoDrag | GestureDrag;
 
 const drag = shallowRef<Drag | null>(null);
 
@@ -471,9 +516,15 @@ function startDrag(e: MouseEvent, d: Drag): void {
   listen();
 }
 
-/** Starts dragging a handle of the selected segment. */
+/** Starts dragging a handle of the selected segment (an Expand's main origin may be Alt-removed instead). */
 function onHandleDown(e: MouseEvent, id: string, role: HandleRole | 'width' | 'cell') {
+  if (role === 'origin' && origins.onOriginDown(e, id, 0) === 'done') return;
   startDrag(e, { type: 'handle', id, role });
+}
+
+/** Press on a further Expand origin: Alt removes it, else select + drag. */
+function onExpandOriginDown(e: MouseEvent, id: string, index: number) {
+  if (origins.onOriginDown(e, id, index) === 'drag') startDrag(e, { type: 'handle', id, role: 'expandOrigin', index });
 }
 
 /** Starts moving the selected space pattern's line and grid (keeps direction and cell). */
@@ -504,6 +555,13 @@ function onAreaHandleDown(e: MouseEvent, id: string, role: AreaRole) {
   startDrag(e, { type: 'area', id, role });
 }
 
+/** Starts dragging an arrow or cells handle of the selected texture (from its drag-start value). */
+function onTextureGizmoDown(e: MouseEvent, role: TextureGizmoRole) {
+  const p = viewportPoint(e);
+  const d = textureGizmos.dragStart(role, unproject(p.x, p.y));
+  if (d) startDrag(e, d);
+}
+
 /**
  * Press on the layer itself: start a gesture of the armed tool; with the
  * Select tool, clear the element selection (rule 6) and hand the click to
@@ -515,6 +573,8 @@ function onLayerDown(e: MouseEvent) {
   e.stopPropagation();
   e.preventDefault();
   if (e.button !== 0) return;
+  // Alt-click adds an origin to the selected Expand, before any tool or fixture click.
+  if (origins.addAt(e)) return;
   const p = viewportPoint(e);
   const start = unproject(p.x, p.y);
   const gesture = (tool: GestureTool): GestureDrag => ({ type: 'gesture', tool, startPx: p, start, end: start, dragPx: 0, shift: e.shiftKey });
@@ -557,7 +617,8 @@ function onWindowMove(e: MouseEvent) {
       const patch = d.role === 'width'
         ? widthDragPatch(seg, world, rig.value)
         : d.role === 'cell' ? pattern.cellPatch(effect0, seg, world)
-          : d.role === 'move' ? moveLinePatch(seg, d.line!, d.grab!, world) : handleDragPatch(seg, d.role, world, canvasView.face);
+          : d.role === 'move' ? moveLinePatch(seg, d.line!, d.grab!, world)
+            : d.role === 'expandOrigin' ? origins.dragPatch(seg, d.index!, world) : handleDragPatch(seg, d.role, world, canvasView.face);
       // A moved pattern line end re-detects "inside one fixture" live (S-A).
       const lineEnd = d.role === 'lineFrom' || d.role === 'lineTo';
       preview((effect) => {
@@ -571,6 +632,12 @@ function onWindowMove(e: MouseEvent) {
       if (!t) return;
       const area = areaDragPatch(textureArea(t), d.role, world, canvasView.face);
       preview(effect => updateTexture(effect, d.id, { area }));
+      return;
+    }
+    case 'texture-gizmo': {
+      // Always from the drag-start arrow / grid (one undo step on release).
+      const patch = textureGizmoPatch(d, world);
+      preview(effect => updateTexture(effect, d.id, patch));
       return;
     }
     default:
@@ -604,12 +671,16 @@ function onWindowUp() {
       if (d.role === 'lineFrom' || d.role === 'lineTo') flashRepeatChange(d.id);
       const label = d.role === 'width' ? 'Change Spot Width'
         : d.role === 'cell' ? 'Change Cell Size'
-          : d.role === 'move' ? 'Move Pattern' : handleDragLabel(d.role);
+          : d.role === 'move' ? 'Move Pattern'
+            : d.role === 'expandOrigin' ? origins.label : handleDragLabel(d.role);
       commitPreview(label);
       return;
     }
     case 'area':
       commitPreview(areaDragLabel(d.role));
+      return;
+    case 'texture-gizmo':
+      commitPreview(textureGizmoLabel(d.role));
       return;
     case 'gradient-end':
     case 'gradient-stop':
@@ -754,7 +825,7 @@ function onKeyDown(e: KeyboardEvent) {
   const d = drag.value;
   if (e.key === 'Escape' && d) {
     endDrag();
-    if (d.type === 'handle' || d.type === 'area' || d.type === 'gradient-end' || d.type === 'gradient-stop') cancelPreview();
+    if (d.type === 'handle' || d.type === 'area' || d.type === 'texture-gizmo' || d.type === 'gradient-end' || d.type === 'gradient-stop') cancelPreview();
     return;
   }
   if (reassign.value) {
@@ -807,7 +878,7 @@ onBeforeUnmount(() => {
     @mouseleave="onLayerLeave"
   >
     <svg
-      v-if="glyphs.length > 0 || draft || gradientView || areas.length > 0 || badges.items.length > 0 || patternGrid || patternGhosts.length > 0"
+      v-if="glyphs.length > 0 || draft || gradientView || areas.length > 0 || textureArrow || cellsGrid || badges.items.length > 0 || patternGrid || patternGhosts.length > 0"
       class="absolute inset-0 pointer-events-none"
       :width="editorWidth"
       :height="editorHeight"
@@ -828,6 +899,25 @@ onBeforeUnmount(() => {
         :texture-id="a.id"
         @body-down="onAreaBodyDown($event, a.id)"
         @handle-down="(ev: MouseEvent, role: AreaRole) => onAreaHandleDown(ev, a.id, role)"
+      />
+
+      <!-- Texture tab: cells grid of the selected texture (round = move, square = size + rotation) -->
+      <PatternCanvasExtras
+        v-if="cellsGrid"
+        data-texture-cells
+        :grid="cellsGrid"
+        :ghosts="[]"
+        :move-title="CELLS_MOVE_TITLE"
+        :cell-title="CELLS_SIZE_TITLE"
+        @move-down="ev => onTextureGizmoDown(ev, 'cellsMove')"
+        @cell-down="ev => onTextureGizmoDown(ev, 'cellsSize')"
+      />
+
+      <!-- Texture tab: drift / wave arrow of the selected texture -->
+      <TextureArrowGlyph
+        v-if="textureArrow"
+        :view="textureArrow"
+        @handle-down="(ev: MouseEvent, role: 'move' | 'tip') => onTextureGizmoDown(ev, role === 'move' ? 'arrowMove' : 'arrowTip')"
       />
 
       <!-- Steps tab: gradient of the selected step (O-B + O-C) -->
@@ -870,6 +960,11 @@ onBeforeUnmount(() => {
           <circle :cx="g.glyph.center.x" :cy="g.glyph.center.y" :r="g.glyph.r" fill="none" stroke="transparent" stroke-width="14" />
           <circle :cx="g.glyph.center.x" :cy="g.glyph.center.y" :r="g.glyph.r" fill="none" :stroke="g.selected ? FX_LIGHT : FX" stroke-width="2" stroke-dasharray="6 5" />
           <circle v-if="!g.selected" :cx="g.glyph.center.x" :cy="g.glyph.center.y" r="4" :fill="FX" />
+          <ExpandOriginHandles
+            :origins="extraOriginHandles(g.glyph)" :r="g.glyph.r" :selected="g.selected"
+            :selected-index="origins.selected.value?.segId === g.id ? origins.selected.value.index : null"
+            @origin-down="(ev: MouseEvent, i: number) => onExpandOriginDown(ev, g.id, i)"
+          />
         </template>
         <!-- Rotate: arc with head around the center -->
         <template v-else>
@@ -913,8 +1008,8 @@ onBeforeUnmount(() => {
           <circle
             v-else
             :cx="h.x" :cy="h.y" r="6.5"
-            :fill="HANDLE_FILL" :stroke="FX" stroke-width="2.5"
-            class="handle" :data-handle="h.role"
+            :fill="h.role === 'origin' && origins.isSelected(g.id, 0) ? FX : HANDLE_FILL" :stroke="FX" stroke-width="2.5"
+            class="handle" :data-handle="h.role" :data-selected-origin="(h.role === 'origin' && origins.isSelected(g.id, 0)) || undefined"
             @mousedown="onHandleDown($event, g.id, h.role)"
           />
         </template>

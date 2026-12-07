@@ -5,6 +5,7 @@ import { useLiveBusStore } from '~/stores/live-bus-store';
 import { useEngineStore } from '~/stores/engine-store';
 import { onWidgetTrigger } from '~/composables/live-ops/live-widget-ops';
 import { useSectionBinding } from '~/composables/live-ops/use-section-binding';
+import { selectFeedbackColor } from '~/composables/live-ops/selection-ops';
 import { hasPendingLongPress, isButtonActive, longPressProgress, pressButton, releaseButton } from '~/composables/live-ops/button-runtime';
 import { appearanceLevel, autoColor, autoLabel, isAnimatedLook, sectionTrigger, triggerBadge } from '~/utils/live/button-actions';
 import Replaceable from '~/components/extension-host/Replaceable.vue';
@@ -30,6 +31,8 @@ const displayLabel = computed(() =>
 );
 const baseColor = computed(() =>
   section.effectiveColor.value
+  // A select button turns red while its fixtures are selected.
+  ?? selectFeedbackColor(props.widget.actions)
   ?? (props.widget.color || autoColor(props.widget.actions, engineStore.savedPresets))
   ?? '#334155',
 );

@@ -46,6 +46,16 @@ function slice(k: number): VNode {
   return h('path', { d: `M12 12 L${p(a0)} A10 10 0 0 1 ${p(a1)} Z`, opacity: k % 2 ? DIM : 1 });
 }
 
+/** Pointy-top hexagon of width 9.4 around (cx, cy). */
+function hexagon(cx: number, cy: number, opacity: number): VNode {
+  const r = 5.4;
+  const pts = Array.from({ length: 6 }, (_, k) => {
+    const a = ((30 + 60 * k) * Math.PI) / 180;
+    return `${(cx + r * Math.cos(a)).toFixed(2)},${(cy + r * Math.sin(a)).toFixed(2)}`;
+  });
+  return h('polygon', { points: pts.join(' '), opacity });
+}
+
 /** Pictogram of each shape. */
 export const SHAPE_PICTOGRAMS: Record<PatternShape, Component> = {
   stripes: picto('ShapeStripes', () => [0, 1, 2, 3].map(i =>
@@ -62,6 +72,20 @@ export const SHAPE_PICTOGRAMS: Record<PatternShape, Component> = {
     h('polygon', { points: '12,7.5 16.5,12 12,16.5 7.5,12', opacity: DIM }),
   ]),
   sectors: picto('ShapeSectors', () => Array.from({ length: 8 }, (_, k) => slice(k))),
+  // Irregular cells: five polygons sharing their edges, every other one faint.
+  voronoi: picto('ShapeVoronoi', () => [
+    h('polygon', { points: '2,2 11,2 9.5,9 2,11' }),
+    h('polygon', { points: '11,2 22,2 22,8 14,11 9.5,9', opacity: DIM }),
+    h('polygon', { points: '2,11 9.5,9 14,11 12,17 2,22', opacity: DIM }),
+    h('polygon', { points: '14,11 22,8 22,22 16,22 12,17' }),
+    h('polygon', { points: '2,22 12,17 16,22', opacity: DIM }),
+  ]),
+  // Three pointy-top hexagons in a honeycomb, one per colour of the 3-colouring.
+  hex: picto('ShapeHex', () => [
+    hexagon(7, 7.5, 1),
+    hexagon(17, 7.5, DIM),
+    hexagon(12, 16.2, 0.6),
+  ]),
 };
 
 /** Pictogram of a fold. */

@@ -77,7 +77,7 @@ function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Textur
 /** Reader positioned at the first segment of a one-effect packet (1 type, 1 mask byte). */
 function atSegments(packet: Uint8Array): Reader {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(6); // packet version
+  expect(r.u8()).toBe(8); // packet version
   r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4)); // count, key, types, mask, timings
   return r;
 }
@@ -153,21 +153,21 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
     const texs = views.map(view => texture({ view }));
     const packet = buildEffectsBin([effect(fixtures, segs, texs)], fixtures);
     const r = atSegments(packet);
-    // Segments: 67 bytes each without ranks; the view byte follows start/end.
+    // Segments: 100 bytes each without ranks, origins or curve (67 + the 33-byte v7 tail); the view byte follows start/end.
     expect(r.u16()).toBe(4);
     const segIds = views.map(() => {
       r.skip(8);
       const id = r.u8();
-      r.skip(67 - 9);
+      r.skip(100 - 9);
       return id;
     });
     expect(segIds).toEqual([0, 2, 4, 0]);
-    // Textures: 190 bytes each.
+    // Textures: 215 bytes each (190 + the 25-byte v8 tail without units).
     expect(r.u16()).toBe(4);
     const texIds = views.map(() => {
       r.skip(8);
       const id = r.u8();
-      r.skip(190 - 9);
+      r.skip(215 - 9);
       return id;
     });
     expect(texIds).toEqual([0, 2, 4, 0]);
@@ -212,6 +212,7 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
         r.u16();
         ranks[index] = r.u16();
       }
+      r.skip(33); // v7 tail (no origins, no curve)
       return { view, ranks };
     };
     const r = atSegments(buildEffectsBin([effect(fixtures, [top, front])], fixtures));
@@ -238,7 +239,7 @@ describe('buildEffectsBin v6 element blend', () => {
     const segWire = segs.map(() => {
       r.skip(9);
       const wire = [r.u8(), r.u16()];
-      r.skip(67 - 12);
+      r.skip(100 - 12);
       return wire;
     });
     expect(segWire).toEqual([[1, 0], [0, 2]]);
@@ -246,7 +247,7 @@ describe('buildEffectsBin v6 element blend', () => {
     const texWire = texs.map(() => {
       r.skip(9);
       const wire = [r.u8(), r.u16()];
-      r.skip(190 - 12);
+      r.skip(215 - 12);
       return wire;
     });
     expect(texWire).toEqual([[5, 1], [1, 0]]);

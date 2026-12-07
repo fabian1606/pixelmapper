@@ -1,3 +1,5 @@
+import type { LayerSlot } from '~/utils/layers/types'
+
 /** Live widget types shipped by the core (ADR §5.7). `controller-twin` moves to the controller extensions in plan P6.4. */
 export type CoreLiveWidgetType = 'button' | 'slider' | 'xy' | 'color' | 'label' | 'beat' | 'fixture-preview' | 'controller-twin'
 
@@ -27,7 +29,13 @@ export interface LiveControllerInstance {
   definitionKey: string
 }
 
-export type LiveMappingType = 'preset' | 'channel' | 'effect-param' | 'page-switch' | 'global-function' | 'dimmer-group' | 'position-recall' | 'speed' | 'master-dimmer' | 'none'
+/**
+ * `select` (buttons): adds / removes a fixture or group (`groupId` /
+ * `fixtureId`, same target model as `dimmer-group`) to / from the canvas
+ * selection (per client, preset-layers plan L11). `clear-selection` is instant.
+ */
+export type LiveMappingType = 'preset' | 'channel' | 'effect-param' | 'page-switch' | 'global-function' | 'dimmer-group' | 'position-recall' | 'speed' | 'master-dimmer'
+  | 'select' | 'clear-selection' | 'none'
 
 /**
  * How a `speed` fader maps onto the speed multiplier (see utils/live/speed-fader.ts):
@@ -107,7 +115,7 @@ export interface LiveMapping {
   // global-function
   globalFunction?: GlobalFunctionType
   globalFunctionConfig?: GlobalFunctionConfig
-  // dimmer-group
+  // dimmer-group, select
   groupId?: string | number
   fixtureIds?: (string | number)[]
   // position-recall
@@ -223,7 +231,21 @@ export interface LiveWidget {
   extensionData?: Record<string, Record<string, unknown>>
 }
 
-export type SectionSource = 'all-presets' | 'selected-presets' | 'preset-variants' | 'color-variants'
+/**
+ * What fills a section. `layers` = the layer presets of one slot
+ * (`LiveSection.layerSlot`), led by a "Preset" slot that clears that slot's
+ * assignments (preset-layers plan §6).
+ */
+/**
+ * Slot of a 'layers' section: a layer kind and one category, or `all` for
+ * every layer of that kind whatever categories it holds (the default).
+ */
+export interface LayerSectionSlot {
+  layer: LayerSlot['layer']
+  category: LayerSlot['category'] | 'all'
+}
+
+export type SectionSource = 'all-presets' | 'selected-presets' | 'preset-variants' | 'color-variants' | 'layers' | 'layer-variants'
 /**
  * How a section button reacts. Exactly one member is active at a time,
  * because only one preset can be active:
@@ -239,8 +261,11 @@ export interface SectionMember {
   controlId?: string
 }
 
-/** A persisted color for a 'color-variants' section slot. `null` = use the active preset's natural color. */
-export type SectionColorEntry = { r: number; g: number; b: number } | null
+/**
+ * A persisted color of a 'color-variants' section. `null` = use the active
+ * preset's natural color. `hidden` entries stay in the list but get no button.
+ */
+export type SectionColorEntry = { r: number; g: number; b: number; hidden?: boolean } | null
 
 export interface LiveSection {
   id: string
@@ -260,11 +285,31 @@ export interface LiveSection {
    */
   selectedPresetIds?: string[]
   /**
-   * For source === 'color-variants': one entry per ordered member slot.
-   * Slot 0 is always `null` (mirrors the active preset's natural RGB).
-   * Other slots hold a fixed RGB chosen by auto-generation or user edit.
+   * For automatic preset lists ('all-presets', 'preset-variants', 'layers', 'layer-variants'):
+   * preset IDs the user arranged, in slot order. Presets not named here
+   * follow in their natural order, so new presets appear at the end.
+   */
+  presetOrder?: string[]
+  /** For every preset-listing source (incl. 'selected-presets'): preset IDs left out of the section. */
+  hiddenPresetIds?: string[]
+  /**
+   * For source === 'color-variants': the palette in slot order. Entry 0 is
+   * always `null` (mirrors the active preset's natural RGB). Other entries
+   * hold a fixed RGB chosen by auto-generation or user edit; entries marked
+   * `hidden` are skipped, so the list holds one visible entry per member.
    */
   colorVariants?: SectionColorEntry[]
+  /**
+   * For source === 'layers': 'choose' lists only the layers the user picked
+   * (`selectedLayerIds`, in that order) instead of every layer of the kind.
+   * Absent / 'all' = every layer. (For presets the same choice is the source:
+   * 'all-presets' vs 'selected-presets'.)
+   */
+  pick?: 'all' | 'choose'
+  /** For source === 'layers' with `pick: 'choose'`: the picked layer preset IDs, in slot order. */
+  selectedLayerIds?: string[]
+  /** For source === 'layers' / 'layer-variants': which layer kind and category (or all categories) the section lists. */
+  layerSlot?: LayerSectionSlot
 }
 
 export interface LivePage {

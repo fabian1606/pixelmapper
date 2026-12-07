@@ -23,15 +23,24 @@ function fakeDriver(status = 'connected') {
 const RED = { type: 'rgb', r: 255, g: 0, b: 0 } as const;
 
 describe('ledFeedbackState', () => {
-  it('scales the color by level, inactive pads to ~57 %', () => {
+  it('scales the color by level, inactive pads to 80 %', () => {
     expect(ledFeedbackState('#ff0000', 1, true)).toEqual(RED);
-    expect(ledFeedbackState('#ff0000', 1, false)).toEqual({ type: 'rgb', r: 145, g: 0, b: 0 });
-    // Quantized to quarters: 0.3 → 0.25.
+    expect(ledFeedbackState('#ff0000', 1, false)).toEqual({ type: 'rgb', r: 204, g: 0, b: 0 });
+    // Quantized to eighths: 0.3 → 0.25.
     expect(ledFeedbackState('#ff0000', 0.3, true)).toEqual({ type: 'rgb', r: 64, g: 0, b: 0 });
   });
-  it('falls back to on / off without a parsable color', () => {
-    expect(ledFeedbackState(null, 1, true)).toBe('on');
-    expect(ledFeedbackState('rgb(1, 2, 3)', 0.1, true)).toBe('off');
+  it('keeps a dimmed inactive pad bright enough to show its hue (~30 %)', () => {
+    // Appearance "dim" = 0.35 → 0.375 × 0.8 = 0.3.
+    expect(ledFeedbackState('#ff0000', 0.35, false)).toEqual({ type: 'rgb', r: 77, g: 0, b: 0 });
+  });
+  it('shows white at the level when there is no parsable color', () => {
+    expect(ledFeedbackState(null, 1, true)).toEqual({ type: 'rgb', r: 255, g: 255, b: 255 });
+    expect(ledFeedbackState('rgb(1, 2, 3)', 0.35, false)).toEqual({ type: 'rgb', r: 77, g: 77, b: 77 });
+    expect(ledFeedbackState(null, 0.05, true)).toBe('off');
+  });
+  it('keeps unassigned pads dark, even when pressed', () => {
+    expect(ledFeedbackState(null, 1, true, false)).toBe('off');
+    expect(ledFeedbackState('#ff0000', 0.35, false, false)).toBe('off');
   });
   it('formats overrides as hex', () => {
     expect(rgbToHex({ r: 255, g: 16.4, b: -3 })).toBe('#ff1000');

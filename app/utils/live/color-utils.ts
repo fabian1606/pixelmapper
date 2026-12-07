@@ -118,7 +118,8 @@ export function autoColorPalette(n: number, base?: RGB): RGB[] {
 }
 
 /** A stored color-variants entry: `null` = "use the active preset's natural RGB". */
-export type ColorEntry = RGB | null;
+/** A palette entry: a fixed color (optionally hidden from its section) or `null` = preset-natural. */
+export type ColorEntry = (RGB & { hidden?: boolean }) | null;
 
 /**
  * Pick the next color to append to a stored palette.
@@ -159,11 +160,13 @@ export function nextAutoColor(existing: ColorEntry[], baseRGB: RGB | null): RGB 
 }
 
 /**
- * Grow or trim a stored color-variants array to match a target slot count.
+ * Grow or trim a stored color-variants array to `targetLen` visible slots.
  * - Slot 0 is always `null` (preset-natural).
- * - Existing entries at indices 1..len-1 are preserved verbatim.
+ * - Existing entries from index 1 on are preserved verbatim, in order.
+ * - Hidden entries are kept but take no slot, so the list is longer than
+ *   `targetLen` by the hidden entries in front of the last visible one.
  * - Missing trailing slots are filled by repeatedly calling `nextAutoColor`.
- * - Extra trailing slots are dropped when shrinking.
+ * - Entries behind the last needed visible slot are dropped when shrinking.
  */
 export function growColorVariants(
   current: ColorEntry[] | undefined,
@@ -172,14 +175,23 @@ export function growColorVariants(
 ): ColorEntry[] {
   if (targetLen <= 0) return [];
   const out: ColorEntry[] = [null]; // slot 0 always preset-natural
-  // Copy through user-set / previously generated entries up to targetLen.
+  let visible = 1;
+  // Copy through user-set / previously generated entries until every slot is filled.
   if (current) {
-    for (let i = 1; i < Math.min(current.length, targetLen); i++) {
-      out.push(current[i] ?? null);
+    for (let i = 1; i < current.length && visible < targetLen; i++) {
+      const entry = current[i] ?? null;
+      out.push(entry);
+      if (!entry?.hidden) visible++;
     }
   }
-  while (out.length < targetLen) {
+  while (visible < targetLen) {
     out.push(nextAutoColor(out, baseRGB));
+    visible++;
   }
   return out;
+}
+
+/** The entries that take a slot (hidden ones left out), in slot order. */
+export function visibleColorVariants(entries: ColorEntry[]): ColorEntry[] {
+  return entries.filter(e => !e?.hidden);
 }

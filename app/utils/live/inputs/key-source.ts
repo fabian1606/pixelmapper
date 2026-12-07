@@ -17,6 +17,8 @@ export const keyInputSource: InputSource = {
   id: 'key',
   title: 'Key',
   learnHint: 'press a key',
+  // The editor needs the keyboard (typing, shortcuts): keys only press buttons on the live page.
+  scope: 'live-page',
   isAvailable: () => typeof window !== 'undefined',
   format: address => keyLabel(String(address)),
 

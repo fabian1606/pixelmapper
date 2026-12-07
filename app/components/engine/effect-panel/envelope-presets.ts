@@ -25,6 +25,10 @@ export const ENVELOPE_PRESETS: readonly EnvelopePreset[] = [
   { id: 'chase', label: 'Chase', parts: { attack: 0.05, hold: 0.15, release: 0.3, gap: 0.5 } },
   { id: 'pulse', label: 'Pulse', parts: { attack: 0.02, hold: 0.08, release: 0.1, gap: 0.8 } },
   { id: 'single-pass', label: 'Single Pass', parts: { attack: 0.25, hold: 0.25, release: 0.5, gap: 0 } },
+  // Shapes for the Pulse kind (every fixture at once, `repeat` times).
+  { id: 'blink', label: 'Blink', parts: { attack: 0, hold: 0.5, release: 0, gap: 0.5 } },
+  { id: 'breathe', label: 'Breathe', parts: { attack: 0.5, hold: 0, release: 0.5, gap: 0 } },
+  { id: 'flash', label: 'Flash', parts: { attack: 0, hold: 0.05, release: 0.35, gap: 0.6 } },
 ];
 
 /** Absolute tolerance used when comparing normalized parts against presets. */

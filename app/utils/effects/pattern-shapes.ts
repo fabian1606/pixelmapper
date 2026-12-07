@@ -3,7 +3,9 @@
  * gets the number of the shape cell it lies in. The line gives the origin
  * (its start), the direction (its angle) and, with `cell`, the cell size;
  * cells are counted from the origin and compacted to 0..n−1 before folding.
+ * `voronoi` and `hex` come from the shared cell module (`cells.ts`).
  */
+import { cellAt, hexAxial } from './cells';
 import type { PatternShape, Vec2 } from './types';
 
 /** Shape of a pattern without one. */
@@ -23,7 +25,15 @@ export function sectorCount(sectors: number | undefined): number {
 export const MIN_CELL = 0.002;
 
 /** Shape options in panel order. */
-export const PATTERN_SHAPES: readonly PatternShape[] = ['stripes', 'checker', 'rings', 'diamonds', 'sectors'];
+export const PATTERN_SHAPES: readonly PatternShape[] = ['stripes', 'checker', 'rings', 'diamonds', 'sectors', 'voronoi', 'hex'];
+
+/**
+ * Seed of the Voronoi layout of a pattern: fixed, so the cells never move
+ * when the fold's Random reshuffles (the layout is part of the shape).
+ */
+export const VORONOI_SEED = 0x5eed;
+/** Rows per column in the Voronoi raw index (cells keep a stable order along the line). */
+const VORONOI_ROWS = 4096;
 
 /** Unit direction of a line (+x when degenerate) and its length. */
 export function lineAxis(from: Vec2, to: Vec2): { ux: number; uy: number; length: number } {
@@ -54,9 +64,22 @@ export function cellFromHandle(from: Vec2, to: Vec2, p: Vec2): number {
 /**
  * Raw cell index of `p` (any integer; equal = same cell). `s` runs along
  * the line, `q` across it, both in cells; `sectors` = sector count.
+ * Hex: `q − r` in axial coordinates (neighbours differ, so "Every 3rd"
+ * colours the hexagons in three, like the checker in two). Voronoi: one
+ * index per cell, ordered along the line (column first).
  */
 export function shapeCell(shape: PatternShape, p: Vec2, from: Vec2, to: Vec2, cell: number, sectors = SECTOR_COUNT): number {
   const { ux, uy } = lineAxis(from, to);
+  if (shape === 'hex' || shape === 'voronoi') {
+    const grid = { origin: from, size: cell, angle: Math.atan2(uy, ux), seed: VORONOI_SEED };
+    const c = cellAt(shape, grid, p);
+    if (shape === 'hex') {
+      const { q, r } = hexAxial(c);
+      return q - r;
+    }
+    const row = Math.max(-VORONOI_ROWS / 2, Math.min(VORONOI_ROWS / 2 - 1, c.j));
+    return c.i * VORONOI_ROWS + row;
+  }
   const px = p.x - from.x;
   const py = p.y - from.y;
   const s = (px * ux + py * uy) / cell;

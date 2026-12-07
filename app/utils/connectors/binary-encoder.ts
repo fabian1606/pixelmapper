@@ -16,6 +16,12 @@ import { VIEW_FACE_ID, viewFaceOrDefault } from '~/utils/views/view-faces';
 import { ELEMENT_BLEND_ID, elementBlend } from '~/utils/effects/element-blend';
 import { rowOf } from '~/utils/effects/element-rows';
 import type { ViewFace } from '~/utils/views/view-faces';
+import { headsOf } from '~/utils/effects/pattern-units';
+import { pointBounds } from '~/utils/effects/motion-features';
+import { writeMotionTail } from './effects-motion-wire';
+import { writeTextureTail } from './effects-texture-wire';
+import { needsUnitTable, textureUnitTable } from '~/utils/effects/texture-units';
+import type { WireBounds } from './effects-motion-wire';
 
 // ── Packet type constants ─────────────────────────────────────────────────────
 
@@ -331,10 +337,10 @@ export function buildModifiersBin(
   return { packet: w.toPacket(TYPE_MODIFIERS_BIN), plugins };
 }
 
-// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 6) ─────────────────────────
+// ── Effects packet (TYPE_EFFECTS_BIN 0x17, version 8) ─────────────────────────
 // Motion and texture layers of the effect editor (plan §3.2). Payload (see
 // rs-engine/core/src/bin_protocol.rs `parse_effects_bin`):
-//   u8 version(6); u16 count; per effect:
+//   u8 version(8); u16 count; per effect:
 //   u32 key (FNV-1a of the id); u8 nTypes; u8[] channel types (category);
 //   u16 maskBytes; u8[] mask (bit i = fixture at layout index i);
 //   timing motion; timing texture   (timing = speed; u8 playback; f32 cycle)
@@ -345,16 +351,22 @@ export function buildModifiersBin(
 //     f32 attack, hold, release, gap; u16 repeat; u8 easing; f32 strength;
 //     u8 patternOrder; u8 patternFold; u16 rankCount; u16 rankEntries;
 //     { u16 fixtureIndex; u16 head; u16 rank }   (resolved + folded in effects/pattern.ts;
-//     head = beam index, ALL_HEADS 0xFFFF = the whole fixture)
+//     head = beam index, ALL_HEADS 0xFFFF = the whole fixture);
+//     v7 tail: pass, arms, twist, expand origins (handles / random with the
+//     selection bounds), easing curve LUT — see `effects-motion-wire.ts`
+//     (kind 4 = pulse)
 //   u16 nTextures; per texture:
 //     f32 start, end; u8 view (VIEW_FACE_ID, missing = top; area and front
 //     anchor in that face); u8 blend; u16 row; u8 kind; u8 anchor; f32 areaX, areaY, areaW, areaH;
-//     f32[32] strength LUT; f32[8] params
-// Size: 47 bytes per effect + types + mask, 67 per segment (+ 6 per rank),
-// 190 per texture.
+//     f32[32] strength LUT; f32[8] params;
+//     v8 tail: unit, sparkle mode, wave shape / offset, arrow, unit table —
+//     see `effects-texture-wire.ts`
+// Size: 47 bytes per effect + types + mask, 100 per segment (+ 6 per rank,
+// + 8 per extra expand origin, + 512 with an easing curve), 215 per texture
+// (+ 16 per unit, + 6 per unit entry).
 
 /** Version byte of the effects packet. */
-export const EFFECTS_BIN_VERSION = 6;
+export const EFFECTS_BIN_VERSION = 8;
 /** Entries of a texture's strength LUT (sampled at i / 31). */
 export const STRENGTH_LUT_SIZE = 32;
 /** Param slots per texture. */
@@ -370,9 +382,11 @@ export const NOISE_PARAMS: readonly { key: string; default: number }[] = [
   { key: 'sync', default: 0 },
   { key: 'hardness', default: 0.2 },
   { key: 'rate', default: 8 },
+  // Texture package: drift speed 0–1 along the arrow (0 = no drift, as before).
+  { key: 'drift', default: 0 },
 ];
 
-const MOTION_KIND_ID: Record<MotionSegment['kind'], number> = { travel: 0, expand: 1, rotate: 2, pattern: 3 };
+const MOTION_KIND_ID: Record<MotionSegment['kind'], number> = { travel: 0, expand: 1, rotate: 2, pattern: 3, pulse: 4 };
 const FRONT_ID: Record<MotionSegment['front'], number> = { band: 0, ring: 1, spot: 2 };
 const EASING_ID: Record<MotionSegment['easing'], number> = { 'linear': 0, 'ease-in': 1, 'ease-out': 2, 'ease-in-out': 3 };
 const PATTERN_ORDER_ID: Record<string, number> = { drawn: 0, patch: 1 };
@@ -467,12 +481,23 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
   fixtures.forEach((f, i) => indexById.set(f.id, i));
   const fixtureById = new Map(fixtures.map(f => [f.id, f] as const));
   const maskBytes = Math.max(1, Math.ceil(fixtures.length / 8));
-  // Heads are only needed by pattern segments; built once per packet and face.
+  // Heads are only needed by pattern segments and texture units / arrows; built once per packet and face.
   const heads = new Map<ViewFace, PatternFixture[]>();
   const pattern = (face: ViewFace) => {
     let list = heads.get(face);
     if (!list) heads.set(face, (list = patternFixtures(fixtures, face)));
     return list;
+  };
+  /** Bounds of an effect's heads in a face (random expand origins). */
+  const boundsOf = (effect: Effect, face: ViewFace): WireBounds => {
+    const ids = new Set(effect.fixtureIds.map(String));
+    return pointBounds(pattern(face).filter(f => ids.has(String(f.id))).flatMap(f => [...headsOf(f)]));
+  };
+
+  /** Heads of an effect in a face (default texture arrows). */
+  const headPoints = (effect: Effect, face: ViewFace) => {
+    const ids = new Set(effect.fixtureIds.map(String));
+    return pattern(face).filter(f => ids.has(String(f.id))).flatMap(f => [...headsOf(f)]);
   };
 
   const w = new BufWriter();
@@ -547,6 +572,9 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
         w.u16(head);
         w.u16(rank);
       }
+      // v7: pass, rotate arms / twist, expand origins, easing curve.
+      const random = s.kind === 'expand' && s.originMode === 'random';
+      writeMotionTail(w, s, random ? boundsOf(effect, face) : { x0: 0, y0: 0, x1: 1, y1: 1 });
     }
 
     // Textures.
@@ -568,6 +596,10 @@ export function buildEffectsBin(effects: Effect[], fixtures: Fixture[], groups: 
       w.f32(t.area?.size.y ?? 0);
       for (const v of strengthLut(t.strengthCurve)) w.f32(v);
       for (const v of textureParams(t)) w.f32(v);
+      // v8: unit table, sparkle mode, wave shape / offset, arrow (in the texture's face).
+      const face = viewFaceOrDefault(t.view);
+      const table = needsUnitTable(t) ? textureUnitTable(effect, t, pattern(face), groups) : null;
+      writeTextureTail(w, t, table, id => indexById.get(id) ?? indexById.get(String(id)), () => headPoints(effect, face));
     }
   }
 

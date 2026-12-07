@@ -30,7 +30,7 @@ The ESP32 firmware strips the header via a state-machine parser (`processByte` i
 | `TYPE_LAYOUT_BIN` | `0x14` | Fixtures, channels, heads (v3) |
 | `TYPE_CHAN_BIN` | `0x15` | Chaser configurations per DMX channel (v2, ABI 2) |
 | `TYPE_MODIFIERS_BIN` | `0x16` | Modifier instances (content plugins; v3 since ABI 7) |
-| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v6 since ABI 9) |
+| `TYPE_EFFECTS_BIN` | `0x17` | Effect motion + texture layers (effect editor; v8 since ABI 12) |
 | `TYPE_INTENSITY_BIN` | `0x18` | Intensity factors of master / group dimmers (ABI 4; moved from 0x17 in ABI 5) |
 | `TYPE_OVERRIDES_BIN` | `0x19` | Fader overrides on the final output (ABI 10, ADR 0005 D1) |
 | `TYPE_HIGHLIGHT_BIN` | `0x1A` | Highlight blink slots on the final output (ABI 10, ADR 0005 D1) |
@@ -190,10 +190,10 @@ Instances whose plugin manifest is unknown to the client are skipped until the p
 
 Motion and texture of the effect editor (plan §3.2); steps stay in 0x15 (step gradients are baked into the step values by the host, `app/utils/effects/gradient-bake.ts`). Built by `buildEffectsBin(effects, fixtures, groups)` (`groups` = `sidebarPatternGroups(sceneNodes)` for the pattern `group` unit and the "fixtures in each group" repeat).
 
-Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture; the engine accepts only version 6.
+Version 2 (ABI 3, Phase 5) added the segment `width` and `rank_count` and the texture `area`. Version 3 (ABI 6, pattern units, plan §4.7) adds a `head` to every rank entry, so a pattern can number single heads. Version 4 (ABI 7, view faces plan Phase 5) added one `view` byte per effect. Version 5 (ABI 8, per-element view faces) moves it to every motion segment and texture (the effect has none). Version 6 (ABI 9, element blend modes) adds a `blend` byte and the timeline `row` to every motion segment and texture. Version 7 (ABI 11, motion features) adds kind 4 = pulse and a tail after every segment's rank list: pass, rotate arms / twist, expand origins (handles or random) and the easing curve LUT (`app/utils/connectors/effects-motion-wire.ts`, `rs-engine/core/src/motion_front.rs`). Version 8 (ABI 12, texture features) adds the noise param slot 6 `drift` and a tail after every texture's params: unit, sparkle mode, wave shape / offset, the arrow and the resolved unit table (`app/utils/connectors/effects-texture-wire.ts`, `app/utils/effects/texture-units.ts`, `rs-engine/core/src/texture_units.rs` / `texture_wave.rs`); the engine accepts only version 8.
 
 ```
-[version: u8]              // 6
+[version: u8]              // 7
 [count: u16 LE]
 for each effect:
   [key: u32 LE]            // FNV-1a of the effect id (texture seeds)
@@ -209,7 +209,7 @@ for each effect:
     [view: u8]                           // v5: segment's view face (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right; unknown = top)
     [blend: u8]                          // v6: 0 add, 1 multiply (mask), 2 subtract (cut out), 3 max, 4 min, 5 override; unknown = add
     [row: u16 LE]                        // v6: timeline row (0 = top); the engine composites bottom → top
-    [kind: u8]                           // 0 travel, 1 expand, 2 rotate, 3 pattern
+    [kind: u8]                           // 0 travel, 1 expand, 2 rotate, 3 pattern, 4 pulse (v7)
     [front: u8]                          // 0 band, 1 ring, 2 spot (encoder: spot ⇔ width set on travel/rotate)
     [origin_x, origin_y, target_x, target_y: f32]   // canvas coordinates of the segment's view face; no target → origin
     [radius: f32]                        // expand; rotate spot: orbit radius (0 → |target − origin|, else 0.25)
@@ -225,6 +225,18 @@ for each effect:
                                          // v3: head = beam index (layout head index), 0xFFFF = every head
                                          //   of the fixture; a head rank wins over its fixture's rank;
                                          //   samples without a rank stay dark
+    [pass: u8]                           // v7: 0 through, 1 fill, 2 clear (travel / expand / rotate; others 0)
+    [arms: u8]                           // v7: rotate beams 1–8 (others 1)
+    [twist: f32]                         // v7: rotate, turns per world unit of distance from the origin (others 0)
+    [origin_mode: u8]                    // v7: expand 0 handles, 1 random
+    [sequence: u8]                       // v7: expand handles 0 together, 1 one after another
+    [origin_count: u8]                   // v7: random origins at once, 1–5
+    [origin_seed: u32 LE]                // v7: random seed
+    [bounds_x0, bounds_y0, bounds_x1, bounds_y1: f32] // v7: the effect's heads in the segment's face (random; else 0, 0, 1, 1)
+    [origin_count2: u16 LE]              // v7: further expand origins (handles mode only)
+    ([x: f32][y: f32]) × origin_count2
+    [curve_len: u16 LE]                  // v7: easing curve LUT entries (0 = the easing enum; encoder sends 128)
+    [curve: u16 LE] × curve_len          //   front position × 65535 at i / (curve_len − 1), linear between entries
   [texture_count: u16 LE]
   for each texture:
     [start: f32][end: f32]               // window on the texture progress (0–1)
@@ -235,12 +247,32 @@ for each effect:
     [anchor: u8]                         // 0 progress, 1 front (× summed motion mask), 2 space (× area weight)
     [area_x, area_y, area_w, area_h: f32] // v2: center + full size of the space anchor, texture's face (zeros otherwise)
     [strength: f32 LE] × 32              // strength curve sampled at i / 31 (empty curve = 1)
-    [param: f32 LE] × 8                  // noise: frequency, variation, coherence, sync, hardness, rate (steps per beat, default 8), 0, 0
+    [param: f32 LE] × 8                  // noise: frequency, variation, coherence, sync, hardness, rate (steps per beat, default 8), drift (v8, 0–1), 0
                                          // sparkle: density (0–1 per 1/8-beat slot), decay (0–1 → 0.05–2 beats), 0…
                                          // strobe: rate (period in beats, or Hz in a time-mode texture layer; 0 = 1/4 beat / 10 Hz), flash (on fraction), scatter (0–1), 0…
+    [unit: u8]                           // v8: 0 pixel, 1 fixture, 2 group, 3 all, 4 cells (informational; the table carries the units)
+    [sparkle_mode: u8]                   // v8: 0 flash, 1 dropout (other kinds 0)
+    [wave_shape: u8]                     // v8: strobe 0 hard, 1 soft, 2 pump (other kinds 0)
+    [wave_offset: u8]                    // v8: strobe 0 none, 1 random, 2 alternate, 3 direction (other kinds 0)
+    [has_arrow: u8]                      // v8: 1 = arrow below is set
+    [from_x, from_y, to_x, to_y: f32]    // v8: noise drift / wave direction arrow, texture's face (zeros without)
+    [unit_count: u16 LE]                 // v8: resolved units (0 = every head on its own)
+    for each unit:
+      [id: u32 LE]                       //   stable seed of the unit
+      [x, y: f32]                        //   representative position (fixture / group / rig / cell center), texture's face
+      [phase: f32]                       //   alternate phase 0–1
+    [entry_count: u16 LE]
+    for each entry:
+      [fixture_index: u16 LE]            //   layout index
+      [head: u16 LE]                     //   beam index, 0xFFFF = every head of the fixture
+      [unit: u16 LE]                     //   index into the units (≥ unit_count: ignored)
 ```
 
-Sizes: 47 bytes per effect + types + mask, 67 per segment (+ 6 per rank), 190 per texture.
+Sizes: 47 bytes per effect + types + mask, 100 per segment (+ 6 per rank, + 8 per further expand origin, + 256 with a drawn easing curve), 215 per texture (+ 16 per unit, + 6 per unit entry).
+
+**Texture features (v8):** defaults (unit pixel without a table, flash, hard, offset random with `scatter` — the encoder sends None when scatter is 0 —, no arrow, drift 0) reproduce v7 bit for bit. *Units*: a head with an entry (a head entry wins over a whole-fixture entry) uses the unit's seed (`unit_seed(id, texture key)`), position and phase; a head without one keeps its own per-head seed and position. Anchor weights (area, front) stay per head. The host sends a table for every unit but pixel, and for a pixel wave with the Alternate offset (per head, phase = (fixture index + head index) parity). *Noise arrow*: patch scale `1 / len` instead of `lerp(8, 2.5, coherence)` and patches sampled at `p − dir × drift × len × 2 × beat` (drift 1 = two patch lengths per beat); the host sends the default arrow (rig center, +x, length `1 / lerp(8, 2.5, coherence)`) when only `drift` is set. *Sparkle dropout*: n = 1 − flash level. *Wave*: `x = p + offset`, offset none 0, random `scatter × hash01(seed, 3)`, alternate = unit phase, direction `−(sample − from)·dir / len`; `f = frac(x)`, hard `f < flash`, soft `0.5 + 0.5 cos 2πf`, pump `(1 − f)^2.2`.
+
+**Motion features (v7):** defaults (through, 1 arm, twist 0, handles, no origins, no curve) reproduce v6. *Pulse*: s = 0 for every sample, `level = envelope(frac(local × repeat))` on the raw (uneased) progress. *Pass*: with fill / clear the level is `fill = 1 − smoothstep(f − w, f, s)`, `f = q × (1 + w)`, `w` = the envelope's attack share, s clamped to 0–1 (0 at q = 0, 1 at q = 1; clear = 1 − fill); hold / release / gap / repeat do not apply and a rotate makes one non-cyclic turn. *Easing curve*: `q = lut(local)` instead of the easing enum (any kind except pulse; not monotonic). *Arms / twist* (rotate, through): `s += twist × distance`, `phase = (q × repeat − s) × arms`. *Expand origins*: the level is the max over all origins of the per-origin level (s = distance / radius); one after another gives origin j the slot `j/(n+1) … (j+2)/(n+1)` of the progress; random draws `origin_count` origins per pass at `bounds` (hash of seed, pass, origin), offset by j / count and faded out over their pass; clear = 1 − the combined fill.
 
 **Element blend (v6):** the parser sorts segments and textures by `row`, highest first (stable; texture seeds keep the wire index), and composites them bottom → top (`rs-engine/core/src/blend.rs`). Motion starts at 0 and blends each active content segment's value `v` (strength × envelope × spot falloff; 0 where a pattern has no rank), then multiplies by every multiply (Intersect) segment's `v` and every subtract segment's `1 − v` whatever their row; textures start at 1 and blend each gain `1 − k × (1 − n)` (textures with `k` 0 at a sample are skipped), and the mask is scaled by the texture result. Inactive elements are transparent. The defaults (motion `add`, texture `multiply`) reproduce v5. 60 color effects with two segments and one noise each on 300 fixtures stay below 25 KB. The engine rejects other versions, truncated payloads and trailing bytes (-1).
 

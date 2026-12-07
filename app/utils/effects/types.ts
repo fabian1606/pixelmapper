@@ -47,8 +47,28 @@ export type Easing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
 
 // ── Motion ────────────────────────────────────────────────────────────────────
 
-/** Kind of movement; decides how the sample's spatial position is measured. */
-export type MotionKind = 'travel' | 'expand' | 'rotate' | 'pattern';
+/**
+ * Kind of movement; decides how the sample's spatial position is measured.
+ * `pulse` has no space: every sample runs the envelope at once, `repeat`
+ * times over the segment.
+ */
+export type MotionKind = 'travel' | 'expand' | 'rotate' | 'pattern' | 'pulse';
+
+/**
+ * What the front leaves behind (travel, expand, rotate): `through` = the
+ * envelope passes and the sample is dark again (absent = today), `fill` =
+ * a sample stays lit once the front reached it (all dark at the segment
+ * start, all lit at its end), `clear` = the inverse. With fill / clear only
+ * the envelope's attack share applies (edge softness); a rotate makes one
+ * non-cyclic turn from its direction.
+ */
+export type MotionPass = 'through' | 'fill' | 'clear';
+
+/** Expand: where the origins come from — the canvas handles, or random per pass. */
+export type OriginMode = 'handles' | 'random';
+
+/** Expand with several handle origins: all at once, or one after another (overlapping slots). */
+export type OriginSequence = 'together' | 'chain';
 
 /** Shape of the moving light. */
 export type MotionFront = 'band' | 'ring' | 'spot';
@@ -82,7 +102,7 @@ export type PatternUnit = 'group' | 'fixture' | 'head' | 'space';
 export type PatternRepeat = 'rig' | 'container';
 
 /** Cell shape of the `space` unit (approved UX SH-A). */
-export type PatternShape = 'stripes' | 'checker' | 'rings' | 'diamonds' | 'sectors';
+export type PatternShape = 'stripes' | 'checker' | 'rings' | 'diamonds' | 'sectors' | 'voronoi' | 'hex';
 
 /**
  * Where the order of a `pattern` segment comes from (approved UX PT-A):
@@ -166,14 +186,94 @@ export interface MotionSegment {
   width?: number;
   envelope: Envelope;
   easing: Easing;
+  /**
+   * Drawn easing curve (all kinds except pulse): `pos` = time within the
+   * segment 0–1, `value` = front position 0–1, linear between points and
+   * not required to be monotonic (hold, ping-pong, steps). Absent = `easing`.
+   */
+  curve?: CurvePoint[];
   pattern?: MotionPattern;
   /** 0–1. */
   strength: number;
+  /** Travel / expand / rotate: what the front leaves behind; absent = `through`. */
+  pass?: MotionPass;
+  /** Rotate: evenly spaced beams 1–8 (absent = 1; with pass `through`). */
+  arms?: number;
+  /**
+   * Rotate: turns added per normalized world unit of distance from the
+   * center, bending the beams into a spiral (absent = 0; with pass `through`).
+   */
+  twist?: number;
+  /** Expand: origins after `origin` (handles mode); absent = `origin` only. */
+  origins?: Vec2[];
+  /** Expand: how `origin` + `origins` fire; absent = `together`. */
+  sequence?: OriginSequence;
+  /** Expand: handles (absent) or random origins re-drawn per pass. */
+  originMode?: OriginMode;
+  /** Expand random: origins at once 1–5 (absent = 1). */
+  originCount?: number;
+  /** Expand random: seed of the positions (choosing Random again draws a new one). */
+  originSeed?: number;
 }
 
 // ── Texture ───────────────────────────────────────────────────────────────────
 
+/**
+ * Kind of a texture. `strobe` is shown as **Wave** (texture package
+ * 2026-12): the stored id stays `strobe` so old projects, presets and
+ * synced data keep loading; only labels changed.
+ */
 export type TextureKind = 'noise' | 'sparkle' | 'strobe';
+
+/**
+ * What shares one texture value (texture package, all kinds): `pixel` = each
+ * head on its own (absent = today), `fixture` = a whole fixture, `group` =
+ * a sidebar FixtureGroup (primary group, as the pattern `group` unit; a
+ * fixture in no group is a unit of its own), `all` = the whole effect,
+ * `cells` = the cells of `Texture.cells`.
+ */
+export type TextureUnit = 'pixel' | 'fixture' | 'group' | 'all' | 'cells';
+
+/** Cell shape of the `cells` unit (`app/utils/effects/cells.ts`). */
+export type TextureCellShape = 'squares' | 'voronoi' | 'hex';
+
+/**
+ * Cell grid of the `cells` unit (normalized world units of the texture's
+ * view face): `origin` = anchor handle (a cell corner for squares, a cell
+ * center for hex), `size` = cell size, `angle` = rotation in radians
+ * (screen, y down; absent = 0). Kept when the unit changes.
+ */
+export interface TextureCells {
+  shape: TextureCellShape;
+  origin: Vec2;
+  size: number;
+  angle?: number;
+}
+
+/**
+ * An arrow on the canvas (normalized world of the texture's face). Noise:
+ * direction = where the patches drift, length = patch size. Wave with the
+ * `direction` offset: direction = where the lines travel, length = one
+ * wavelength (distance between two lines).
+ */
+export interface TextureArrow {
+  from: Vec2;
+  to: Vec2;
+}
+
+/** Sparkle mode: `flash` = light flashes up (absent = today), `dropout` = light is on and drops out. */
+export type SparkleMode = 'flash' | 'dropout';
+
+/** Wave shape: `hard` = on/off with `flash` as on fraction (absent = today), `soft` = cosine, `pump` = full on the beat, then decays. */
+export type WaveShape = 'hard' | 'soft' | 'pump';
+
+/**
+ * Phase offset between the units of a wave: `none` = all together,
+ * `random` = `scatter` × a random phase per unit, `alternate` = neighbouring
+ * units in antiphase, `direction` = phase grows along `Texture.arrow`.
+ * Absent = `random` when `scatter` > 0, else `none` (today's behaviour).
+ */
+export type WaveOffset = 'none' | 'random' | 'alternate' | 'direction';
 
 /**
  * What a texture hangs on (approved UX A-A): `progress` = everywhere,
@@ -225,11 +325,24 @@ export interface Texture {
    * coherence, sync, hardness (0–1) and rate; sparkle density, decay (0–1);
    * strobe rate (period in beats, or Hz when the texture layer is in time
    * mode — stored in the layer's unit), flash (on fraction 0–1), scatter (0–1).
+   * Texture package: noise `drift` (0–1, drift speed along `arrow`; absent = 0).
    */
   params: Record<string, number>;
   /** Area of the `space` anchor (kept when the anchor changes). */
   area?: TextureArea;
   presetId?: string;
+  /** What shares one value; absent = `pixel` (each head). */
+  unit?: TextureUnit;
+  /** Grid of the `cells` unit (kept when the unit changes). */
+  cells?: TextureCells;
+  /** Noise drift / wave direction arrow; absent = noise as today, wave direction from the default arrow. */
+  arrow?: TextureArrow;
+  /** Sparkle: absent = `flash`. */
+  mode?: SparkleMode;
+  /** Wave (`strobe`): absent = `hard`. */
+  shape?: WaveShape;
+  /** Wave (`strobe`): absent = derived from `scatter` (see `WaveOffset`). */
+  offset?: WaveOffset;
 }
 
 // ── Step gradient ─────────────────────────────────────────────────────────────

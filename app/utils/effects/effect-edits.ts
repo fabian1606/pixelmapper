@@ -100,7 +100,10 @@ export function addMotionSegment(effect: Effect, segment: MotionSegment, options
   // The new row goes on top of the stack (row 0), like a new layer, so its
   // blend mode applies to the existing segments.
   const face = segment.view ?? 'top';
-  const faceRows = items.filter(it => (it.view ?? 'top') === face).map(rowOf);
+  // A pulse has no "where": a drawn segment never continues a pulse's row
+  // (it would cut the pulse in half and snap to its unused origin).
+  const pulseRows = new Set(items.filter(it => it.kind === 'pulse').map(rowOf));
+  const faceRows = items.filter(it => (it.view ?? 'top') === face).map(rowOf).filter(row => !pulseRows.has(row));
   if (faceRows.length === 0) {
     return { effect: withItems(effect, 'motion', [...shiftRowsDown(items), { ...segment, start: 0, end: 1, row: 0 }]), id: segment.id };
   }
@@ -121,6 +124,17 @@ export function addMotionSegment(effect: Effect, segment: MotionSegment, options
   const added: MotionSegment = { ...segment, origin, start: mid, end: prev.end, row: targetRow };
   const next = items.map(it => (it.id === prev.id ? { ...it, end: mid } : it));
   return { effect: withItems(effect, 'motion', [...next, added]), id: segment.id };
+}
+
+/**
+ * Adds a motion segment over the whole section on top of the stack (row 0,
+ * the other rows move down), so it runs at the same time as the existing
+ * segments and its blend mode applies to them: the one-shot Pulse tool.
+ */
+export function addSegmentOnTop(effect: Effect, segment: MotionSegment): AddResult {
+  const items = compactRows(effect.motion.items);
+  const added: MotionSegment = { ...segment, start: 0, end: 1, row: 0 };
+  return { effect: withItems(effect, 'motion', [...shiftRowsDown(items), added]), id: segment.id };
 }
 
 /**
@@ -296,17 +310,31 @@ function defaultFront(kind: MotionKind): MotionSegment['front'] {
  * travel → expand turns the arrow length into the radius, expand → travel
  * turns the radius into an arrow to the right (to the left when it would
  * leave the canvas). A front that was the old kind's default becomes the new
- * kind's default; fields of the old kind are dropped.
+ * kind's default; fields of the old kind are dropped (expand origins,
+ * rotate arms / twist, the pass of kinds without one, the easing curve of
+ * a pulse). Into and out of a pulse the envelope switches to the new
+ * kind's default when it still is the old kind's default.
  */
 export function changeSegmentKind(seg: MotionSegment, kind: MotionKind): MotionSegment {
   if (seg.kind === kind) return seg;
   const base = createMotionSegment(kind);
-  const { target: _t, radius: _r, pattern: _p, ...rest } = seg;
+  const {
+    target: _t, radius: _r, pattern: _p,
+    origins, sequence, originMode, originCount, originSeed, arms, twist, pass, curve,
+    ...rest
+  } = seg;
   const next: MotionSegment = {
     ...rest,
     kind,
     front: seg.front === defaultFront(seg.kind) ? base.front : seg.front,
   };
+  // Fields that still mean something in the new kind.
+  if (kind === 'expand') Object.assign(next, dropUndefined({ origins, sequence, originMode, originCount, originSeed }));
+  if (kind === 'rotate') Object.assign(next, dropUndefined({ arms, twist }));
+  if (pass !== undefined && (kind === 'travel' || kind === 'expand' || kind === 'rotate')) next.pass = pass;
+  if (curve !== undefined && kind !== 'pulse') next.curve = curve;
+  const oldDefault = createMotionSegment(seg.kind).envelope;
+  if ((kind === 'pulse' || seg.kind === 'pulse') && sameEnvelope(seg.envelope, oldDefault)) next.envelope = base.envelope;
   const reach = seg.kind === 'travel' && seg.target ? distance(seg.origin, seg.target) : seg.radius;
   if (kind === 'expand') next.radius = reach && reach > 0 ? reach : base.radius;
   if (kind === 'travel') {
@@ -316,6 +344,16 @@ export function changeSegmentKind(seg: MotionSegment, kind: MotionKind): MotionS
   }
   if (kind === 'pattern') next.pattern = seg.pattern ?? base.pattern;
   return next;
+}
+
+/** Copy of `o` without its undefined fields (keeps absent fields absent). */
+function dropUndefined<T extends object>(o: T): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/** True when two envelopes are equal part by part. */
+function sameEnvelope(a: MotionSegment['envelope'], b: MotionSegment['envelope']): boolean {
+  return a.attack === b.attack && a.hold === b.hold && a.release === b.release && a.gap === b.gap && a.repeat === b.repeat;
 }
 
 /** `changeSegmentKind` applied to a segment of the effect. */

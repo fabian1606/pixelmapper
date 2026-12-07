@@ -1,12 +1,14 @@
 /**
  * Option lists and pure helpers of the Texture tab (approved UX X-A / A-A,
- * plan §4.6): the faders per texture kind, the strobe rate dropdown (beats,
+ * plan §4.6): the faders per texture kind, the wave rate dropdown (beats,
  * or Hz when the texture layer is in time mode), the anchor dropdown, and
- * whether "More" must open by itself.
+ * whether "More" must open by itself. The stored kind id `strobe` is shown
+ * as Wave (texture package 2026-12).
  */
 import type { Component } from 'vue';
 import { Crosshair, Globe, SquareDashed } from 'lucide-vue-next';
 import { strobeRateDefault, TEXTURE_DEFAULT_PARAMS } from '~/utils/effects/defaults';
+import { usesArrow } from '~/utils/effects/texture-features';
 import type { Texture, TextureAnchor, TextureKind } from '~/utils/effects/types';
 import type { SpeedConfig } from '~/utils/engine/types';
 
@@ -19,9 +21,10 @@ export interface TextureFader {
 }
 
 /**
- * Faders per kind: `main` sits in the kind's first group (SPARKLE, STROBE)
+ * Faders per kind: `main` sits in the kind's first group (SPARKLE, WAVE)
  * or in SHAPE after STRENGTH (Noise, whose first group is the preset), `more`
- * under "More" next to the anchor.
+ * under "More" next to the anchor. The wave's Amount (`scatter`) sits next
+ * to its Offset (only for Random), the noise Drift is added by `moreFaders`.
  */
 export const TEXTURE_FADERS: Record<TextureKind, { main: TextureFader[]; more: TextureFader[] }> = {
   noise: {
@@ -44,16 +47,30 @@ export const TEXTURE_FADERS: Record<TextureKind, { main: TextureFader[]; more: T
   },
   strobe: {
     main: [{ key: 'flash', label: 'Flash' }],
-    more: [{ key: 'scatter', label: 'Scatter' }],
+    more: [],
   },
 };
+
+/** Drift fader of a noise (speed along the canvas arrow). */
+const DRIFT_FADER: TextureFader = { key: 'drift', label: 'Drift' };
+
+/**
+ * Faders under "More" of a texture: the kind's list, plus Drift right after
+ * Coherence when the noise has patches (the arrow does nothing without).
+ */
+export function moreFaders(texture: Texture): TextureFader[] {
+  const list = TEXTURE_FADERS[texture.kind].more;
+  if (texture.kind !== 'noise' || !usesArrow(texture)) return list;
+  const at = list.findIndex(f => f.key === 'coherence') + 1;
+  return [...list.slice(0, at), DRIFT_FADER, ...list.slice(at)];
+}
 
 /** Value of a param, falling back to the kind's default. */
 export function paramValue(texture: Texture, key: string): number {
   return texture.params[key] ?? TEXTURE_DEFAULT_PARAMS[texture.kind][key] ?? 0;
 }
 
-// ── Strobe rate ──────────────────────────────────────────────────────────────
+// ── Wave rate ────────────────────────────────────────────────────────────────
 
 /** One pickable strobe rate in the layer's unit. */
 export interface RateOption {
@@ -61,17 +78,19 @@ export interface RateOption {
   label: string;
 }
 
-/** Strobe periods in beats (beat mode), like the timing lengths. */
+/** Wave periods in beats (beat mode), like the timing lengths; 2 and 4 for slow soft waves. */
 export const STROBE_BEAT_RATES: RateOption[] = [
   { value: 1 / 16, label: '1/16' },
   { value: 1 / 8, label: '1/8' },
   { value: 1 / 4, label: '1/4' },
   { value: 1 / 2, label: '1/2' },
   { value: 1, label: '1' },
+  { value: 2, label: '2' },
+  { value: 4, label: '4' },
 ];
 
-/** Strobe frequencies in Hz (time mode; 10 Hz is the default). */
-export const STROBE_HZ_RATES: RateOption[] = [2, 4, 8, 10, 12, 16].map(v => ({ value: v, label: String(v) }));
+/** Wave frequencies in Hz (time mode; 10 Hz is the default, 0.5 and 1 for slow soft waves). */
+export const STROBE_HZ_RATES: RateOption[] = [0.5, 1, 2, 4, 8, 10, 12, 16].map(v => ({ value: v, label: String(v) }));
 
 /** Rate options of a texture layer's unit. */
 export function strobeRateOptions(mode: SpeedConfig['mode']): RateOption[] {
@@ -129,5 +148,5 @@ export function anchorOptions(hasMotion: boolean, current: TextureAnchor): Ancho
 export function moreDiffers(texture: Texture): boolean {
   if (texture.anchor !== 'progress') return true;
   const defaults = TEXTURE_DEFAULT_PARAMS[texture.kind];
-  return TEXTURE_FADERS[texture.kind].more.some(f => Math.abs(paramValue(texture, f.key) - (defaults[f.key] ?? 0)) > 1e-6);
+  return moreFaders(texture).some(f => Math.abs(paramValue(texture, f.key) - (defaults[f.key] ?? 0)) > 1e-6);
 }

@@ -70,20 +70,22 @@ describe('canvas gating (rules 5, 13)', () => {
 describe('toolbar content (4A)', () => {
   it('starts every tab with Select and hides tools that do nothing yet', () => {
     expect(TAB_TOOLS.steps.map(t => t.id)).toEqual(['select', 'gradient']);
-    expect(TAB_TOOLS.motion.map(t => t.id)).toEqual(['select', 'arrow', 'point', 'rotate', 'pattern']);
+    expect(TAB_TOOLS.motion.map(t => t.id)).toEqual(['select', 'arrow', 'point', 'rotate', 'pattern', 'pulse']);
+    // Pulse is the Motion tab's one-shot (no canvas gesture).
+    expect(TAB_TOOLS.motion.filter(t => t.oneShot).map(t => t.id)).toEqual(['pulse']);
     expect(TAB_TOOLS.texture.map(t => t.id)).toEqual(['select', 'noise', 'sparkle', 'strobe']);
     expect(TAB_TOOLS.texture.slice(1).every(t => t.oneShot)).toBe(true);
   });
 
-  it('has the fixed TB-A width of 179 px', () => {
-    expect(TOOLBAR_WIDTH_PX).toBe(179);
+  it('has the fixed TB-A width of 211 px (Motion: 6 tools)', () => {
+    expect(TOOLBAR_WIDTH_PX).toBe(211);
   });
 
   it('uses the approved Phase 5 tooltips', () => {
     expect(TAB_TOOLS.steps[1]!.tooltip).toBe('Gradient · drag to blend this step');
     expect(TAB_TOOLS.motion[4]!.tooltip).toBe('Pattern · drag a line to set the order');
     expect(TAB_TOOLS.texture[2]!.tooltip).toBe('Sparkle · click to add Sparkle');
-    expect(TAB_TOOLS.texture[3]!.tooltip).toBe('Strobe · click to add Strobe');
+    expect(TAB_TOOLS.texture[3]!.tooltip).toBe('Wave · click to add Wave');
   });
 
   it('names tool and gesture in the tooltip', () => {

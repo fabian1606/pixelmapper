@@ -18,6 +18,10 @@
 // blend into one mask. Element blend modes (ABI 9, `blend.rs`): segments
 // and textures arrive sorted bottom → top by timeline row; motion composites
 // from 0, texture gains from 1, and the mask is scaled by the texture result.
+// Texture units (ABI 12, packet 0x17 v8): a head the texture's unit table
+// maps to a unit samples with the unit's seed, position and phase, so every
+// head of a unit gets the same value; other heads keep the per-head seed at
+// their own position. The anchor weight always uses the head's own point.
 
 use std::collections::HashMap;
 
@@ -149,7 +153,9 @@ pub fn render_effects(effects: &[EffectDef], frame: &EffectsFrame, buf: &mut [f3
                     if k <= 0.0 {
                         continue; // no strength here: transparent
                     }
-                    let n = tex.value(seed_of(hash, t.head_index, tex.key), x, y, frame.beat_time, frame.time_ms, time_mode);
+                    // Seed / point / phase of the head's unit, or of the head itself.
+                    let s = tex.sample(t.group_index, t.head_index, x, y, || seed_of(hash, t.head_index, tex.key));
+                    let n = tex.value(&s, frame.beat_time, frame.time_ms, time_mode);
                     stack = tex.blend.apply(stack, gain(k, n));
                 }
                 factor = m * stack;

@@ -12,7 +12,7 @@
  * `rs-engine/core/src/lib.rs` (checked by `engine-abi.test.ts`). Bump both
  * on every incompatible change to the `WasmEngine` API or a packet format.
  */
-export const ENGINE_ABI_VERSION = 10;
+export const ENGINE_ABI_VERSION = 12;
 // 2: chaser packet 0x15 v2, effects packet 0x17 (TYPE_EFFECTS_BIN), `WasmEngine.beat_time`.
 // 3: effects packet 0x17 v2 (spot width, pattern rank count, texture area).
 // 4: intensity packet 0x18 (TYPE_INTENSITY_BIN), tempo layers (align_beat, base_beat_time, speed_time, request_speed, speed).
@@ -22,6 +22,8 @@ export const ENGINE_ABI_VERSION = 10;
 // 8: per-element view faces: effects packet 0x17 v5 (view byte per motion segment and texture).
 // 9: element blend modes: effects packet 0x17 v6 (blend byte + timeline row per motion segment and texture).
 // 10: final output in the engine (ADR 0005 D1): overrides packet 0x19, highlight packet 0x1A, `WasmEngine.set_wall_clock`.
+// 11: motion features: effects packet 0x17 v7 (pulse kind, pass, rotate arms/twist, expand origins, easing curve LUT).
+// 12: texture features: effects packet 0x17 v8 (texture units, sparkle mode, wave shape / offset, arrow).
 
 /** `WasmEngine` methods the worker and previews call. */
 export const REQUIRED_ENGINE_METHODS = [

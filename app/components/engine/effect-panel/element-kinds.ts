@@ -5,8 +5,8 @@
  * thing.
  */
 import type { Component } from 'vue';
-import { Boxes, CircleDashed, CircleDot, Columns4, Grid2x2, Grid3x3, MoveRight, RotateCw, Shuffle, Sparkle, Waves, Zap } from 'lucide-vue-next';
-import type { Easing, MotionKind, PatternFold, PatternOrder, PatternRepeat, PatternShape, PatternUnit, TextureKind } from '~/utils/effects/types';
+import { Activity, Boxes, CircleDashed, CircleDot, Columns4, Grid2x2, Grid3x3, MoveRight, RotateCw, Shuffle, Sparkle, Waves, Zap } from 'lucide-vue-next';
+import type { MotionKind, PatternFold, PatternOrder, PatternRepeat, PatternShape, PatternUnit, TextureKind } from '~/utils/effects/types';
 import { FOLD_PICTOGRAMS, SHAPE_PICTOGRAMS } from './pattern-pictograms';
 
 /** Motion kinds offered in the panel. */
@@ -15,6 +15,7 @@ export const MOTION_KINDS: { value: MotionKind; label: string; icon: Component }
   { value: 'expand', label: 'Expand', icon: CircleDashed },
   { value: 'rotate', label: 'Rotate', icon: RotateCw },
   { value: 'pattern', label: 'Pattern', icon: Grid3x3 },
+  { value: 'pulse', label: 'Pulse', icon: Activity },
 ];
 
 /** Icon of a motion kind (fallback: Travel). */
@@ -31,7 +32,8 @@ export function motionKindLabel(kind: MotionKind): string {
 export const TEXTURE_KINDS: Record<TextureKind, { label: string; icon: Component }> = {
   noise: { label: 'Noise', icon: Waves },
   sparkle: { label: 'Sparkle', icon: Sparkle },
-  strobe: { label: 'Strobe', icon: Zap },
+  // Stored kind id `strobe`, shown as Wave (texture package); Strobe is its Hard preset.
+  strobe: { label: 'Wave', icon: Zap },
 };
 
 /** One "Step by" choice: a unit with its repeat (approved UX U-A). */
@@ -77,20 +79,14 @@ export const PATTERN_SHAPE_OPTIONS: { value: PatternShape; label: string; icon: 
   { value: 'rings', label: 'Rings', icon: SHAPE_PICTOGRAMS.rings },
   { value: 'diamonds', label: 'Diamonds', icon: SHAPE_PICTOGRAMS.diamonds },
   { value: 'sectors', label: 'Sectors', icon: SHAPE_PICTOGRAMS.sectors },
+  { value: 'voronoi', label: 'Voronoi', icon: SHAPE_PICTOGRAMS.voronoi },
+  { value: 'hex', label: 'Hex', icon: SHAPE_PICTOGRAMS.hex },
 ];
 
 /** Order source of a pattern (under "More"; Random is a fold). */
 export const PATTERN_ORDERS: { value: PatternOrder; label: string }[] = [
   { value: 'drawn', label: 'Drawn' },
   { value: 'patch', label: 'Patch order' },
-];
-
-/** Easing options under "More". */
-export const EASINGS: { value: Easing; label: string }[] = [
-  { value: 'linear', label: 'Linear' },
-  { value: 'ease-in', label: 'Ease in' },
-  { value: 'ease-out', label: 'Ease out' },
-  { value: 'ease-in-out', label: 'Ease in-out' },
 ];
 
 /**

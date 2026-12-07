@@ -76,6 +76,12 @@ describe('suggestLayerName', () => {
     expect(suggestLayerName({ layer: 'texture', parts: [{ category: 'color', effect: createEffect('color', 'texture', [], 'x') }] }, [])).toBe('Texture');
   });
 
+  it('names the stored kind `strobe` "Wave"', () => {
+    const t = createEffect('intensity', 'texture', [], 'w');
+    t.texture.items = [createTexture('strobe')];
+    expect(suggestLayerName({ layer: 'texture', parts: [{ category: 'dimmer', effect: t }] }, [])).toBe('Wave');
+  });
+
   it('appends a number on collision', () => {
     expect(suggestLayerName(values([{ RED: 255 }]), ['red'])).toBe('Red 2');
     expect(suggestLayerName(values([{ RED: 255 }]), ['Red', 'Red 2'])).toBe('Red 3');

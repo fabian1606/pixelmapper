@@ -22,12 +22,28 @@ import {
  * LED feedback:
  *   Pads (RGB): sysex F0 47 7F 4F 24 00 08 <padFrom> <padTo>
  *                     <rMSB> <rLSB> <gMSB> <gLSB> <bMSB> <bLSB> F7
- *   Track / Scene (single-color): note_on on MIDI channel 6 (0x96) for 100%
- *   brightness; velocity is a palette index (0 = off, 3 = white, etc.).
- *   Channels 0..5 = dimmer brightness levels, 7..F = blink/pulse rates.
+ *   Track (red) / Scene (green) / Shift (single-color): note_on on MIDI
+ *   channel 1 (0x90); velocity 0 = off, 1 = on, 2 = blink. (The channel =
+ *   brightness / palette-velocity scheme only applies to the RGB pads; on
+ *   0x96 with velocity 3 these LEDs stayed dark.)
  */
 
 const VENDOR_REGEX = /APC mini mk2/i;
+
+/**
+ * A single-color LED is on when the host's color is at least this bright
+ * (0–255, brightest channel). Active pads come at full level, inactive
+ * "dim" ones at ~30 % (≈ 77): so the LED shows the active state, and
+ * blink / pulse looks still toggle it.
+ */
+const SINGLE_COLOR_ON_THRESHOLD = 128;
+
+/** Whether a single-color LED should be lit for a host feedback state. */
+function singleColorOn(state: ControlFeedback['state']): boolean {
+  if (state === 'off') return false;
+  if (state === 'on') return true;
+  return Math.max(state.r, state.g, state.b) >= SINGLE_COLOR_ON_THRESHOLD;
+}
 
 // Pad: row (0 = bottom) and col → MIDI note number 0..63
 function noteForPad(row: number, col: number): number {
@@ -44,6 +60,27 @@ const SHIFT_NOTE = 122;
 const FADER_CC_BASE = 48;
 const FADER_COUNT = 9;
 
+/**
+ * Wait after a hot-plug before connecting: the APC enumerates (MIDI ports
+ * appear) before its firmware takes LED messages, and input / output ports
+ * show up as separate events. LED writes sent earlier are lost silently.
+ */
+const HOTPLUG_SETTLE_MS = 600;
+
+/** Longest wait for MIDI access before the attempt counts as failed (a new one may start anytime). */
+const ACCESS_TIMEOUT_MS = 15000;
+
+/** Rejects with `message` when `promise` takes longer than `ms`. */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e: unknown) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
 export class APCMiniMk2Driver extends ControllerDriverBase {
   readonly definitionKey = 'akai-apc-mini-mk2';
 
@@ -54,85 +91,107 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
   private offStateChange: (() => void) | null = null;
   private offMidiMessage: (() => void) | null = null;
 
-  /**
-   * Diff cache so we don't spam the device with identical LED writes. Holds
-   * only writes that really reached an output; cleared whenever the device
-   * may have lost its LED state (connect, unplug, disconnect).
-   */
-  private lastFeedback = new Map<string, string>();
+  /** Pending auto-connect after a hot-plug (see `HOTPLUG_SETTLE_MS`). */
+  private hotplugTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /**
+   * Bumped by every connect() / disconnect(): a connect attempt that finds
+   * the counter changed after an `await` was superseded and drops its result.
+   * So a hung attempt (permission prompt, stuck native call) never blocks
+   * the next one.
+   */
+  private connectGen = 0;
+
+  /**
+   * (Re)connects. Always allowed — also while connected (the "Reconnect"
+   * button, a device that went stale after a replug) and while an earlier
+   * attempt still hangs: the old ports are released and the attempt starts
+   * over, so the controller never needs to be removed and re-added.
+   */
   async connect(): Promise<void> {
-    if (this.status.value === 'connected' || this.status.value === 'connecting') return;
+    const gen = ++this.connectGen;
+    if (this.hotplugTimer) { clearTimeout(this.hotplugTimer); this.hotplugTimer = null; }
+    // Start from a clean slate: the previous input listener / ports may belong to a vanished device.
+    this.releasePorts();
     this.status.value = 'connecting';
     this.errorMessage.value = null;
     const midi = getPlatform().midi;
     if (!midi) {
-      this.status.value = 'error';
-      this.errorMessage.value = 'MIDI needs Chrome/Edge/Firefox or the desktop app';
-      this.pushLog(this.errorMessage.value);
+      this.fail('MIDI needs Chrome/Edge/Firefox or the desktop app');
       return;
     }
+    let access: MidiAccessHandle;
     try {
       // Sysex required for RGB pad colors. Triggers the browser permission prompt
       // on first call per origin (must be invoked from a user gesture).
-      this.access = await midi.requestAccess({ sysex: true });
+      access = await withTimeout(midi.requestAccess({ sysex: true }), ACCESS_TIMEOUT_MS, 'MIDI access timed out — try again');
     } catch (err) {
-      this.status.value = 'error';
-      this.errorMessage.value = (err as Error).message ?? 'MIDI access denied';
-      this.pushLog(`MIDI access denied: ${this.errorMessage.value}`);
+      if (gen !== this.connectGen) return;
+      this.fail((err as Error).message || 'MIDI access denied');
       return;
     }
+    if (gen !== this.connectGen) return; // superseded by a newer connect() / disconnect()
+    this.access = access;
 
-    const input = this.findPort(this.access.inputs());
-    const output = this.findPort(this.access.outputs());
+    // Listen for hot-plug right away — also when the device is not there yet,
+    // so plugging it in later connects it (drop the previous access' listener first).
+    this.offStateChange?.();
+    this.offStateChange = access.onStateChange(change => this.handleStateChange(change));
 
+    const input = this.findPort(access.inputs());
+    const output = this.findPort(access.outputs());
     if (!input || !output) {
-      this.status.value = 'error';
-      this.errorMessage.value = 'APC Mini mk2 not found. Plug in the device and try again.';
-      this.pushLog(this.errorMessage.value);
+      this.fail('APC Mini mk2 not found. Plug in the device — it connects automatically.');
       return;
     }
 
     this.input = input;
     this.output = output;
     this.deviceLabel.value = input.name || 'APC Mini mk2';
-    // A (re)connected device starts with unknown / blank LEDs: nothing counts as sent.
-    this.lastFeedback.clear();
-
-    // A replug reconnect re-runs connect(): drop the listeners of the previous access first.
-    this.offMidiMessage?.();
-    this.offStateChange?.();
     this.offMidiMessage = input.onMessage(data => this.handleMidiMessage(data));
-    this.offStateChange = this.access.onStateChange(change => this.handleStateChange(change));
 
     this.status.value = 'connected';
     this.pushLog(`Connected to ${this.deviceLabel.value}`);
   }
 
   async disconnect(): Promise<void> {
-    this.offMidiMessage?.();
+    this.connectGen++;
+    if (this.hotplugTimer) { clearTimeout(this.hotplugTimer); this.hotplugTimer = null; }
+    this.releasePorts();
     this.offStateChange?.();
-    this.input = null;
-    this.output = null;
-    this.access = null;
-    this.offMidiMessage = null;
     this.offStateChange = null;
-    this.lastFeedback.clear();
+    this.access = null;
     this.status.value = 'disconnected';
     this.deviceLabel.value = null;
   }
 
-  sendFeedback(fb: ControlFeedback): void {
-    if (!this.output) return;
-
-    const cacheKey = this.feedbackKey(fb);
-    if (this.lastFeedback.get(fb.controlId) === cacheKey) return;
-
-    // Only remember the state once the message actually went out.
-    if (this.writeFeedback(fb)) this.lastFeedback.set(fb.controlId, cacheKey);
+  /** Drops the input listener and both ports (the hot-plug listener stays). */
+  private releasePorts() {
+    this.offMidiMessage?.();
+    this.offMidiMessage = null;
+    this.input = null;
+    this.output = null;
   }
 
-  /** Writes one control's LED; returns whether a MIDI message was sent. */
+  /** Ends a connect attempt with an error the connections page shows. */
+  private fail(message: string) {
+    this.status.value = 'error';
+    this.errorMessage.value = message;
+    this.pushLog(message);
+  }
+
+  /**
+   * Writes one control's LED. No dedup here: the host's LED cache
+   * (`createLedFeedbackCache`) already diffs, and a second cache in the
+   * driver could not be told when the device lost its LEDs. A failing port
+   * write throws, so the host does not count the LED as sent and retries.
+   */
+  sendFeedback(fb: ControlFeedback): void {
+    if (!this.output) throw new Error('APC Mini mk2: no output port');
+    this.writeFeedback(fb);
+  }
+
+  /** Writes one control's LED; returns whether the control has an LED (throws when the port write fails). */
   private writeFeedback(fb: ControlFeedback): boolean {
     if (fb.controlId.startsWith('pad-')) {
       const m = /^pad-(\d+)-(\d+)$/.exec(fb.controlId);
@@ -142,13 +201,13 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
     }
     if (fb.controlId.startsWith('track-')) {
       const i = parseInt(fb.controlId.slice('track-'.length), 10);
-      return Number.isFinite(i) && this.sendSingleColorNote(TRACK_NOTE_BASE + i, fb.state !== 'off');
+      return Number.isFinite(i) && this.sendSingleColorNote(TRACK_NOTE_BASE + i, singleColorOn(fb.state));
     }
     if (fb.controlId.startsWith('scene-')) {
       const i = parseInt(fb.controlId.slice('scene-'.length), 10);
-      return Number.isFinite(i) && this.sendSingleColorNote(SCENE_NOTE_BASE + i, fb.state !== 'off');
+      return Number.isFinite(i) && this.sendSingleColorNote(SCENE_NOTE_BASE + i, singleColorOn(fb.state));
     }
-    if (fb.controlId === 'shift') return this.sendSingleColorNote(SHIFT_NOTE, fb.state !== 'off');
+    if (fb.controlId === 'shift') return this.sendSingleColorNote(SHIFT_NOTE, singleColorOn(fb.state));
     return false;
   }
 
@@ -223,19 +282,16 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
       (b >> 7) & 0x7f, b & 0x7f,
       0xf7,
     ];
-    try { this.output.send(sysex); return true; } catch { return false; }
+    this.output.send(sysex);
+    return true;
   }
 
   /** Single-color LED (track / scene / shift) via note-on; returns whether it was sent. */
   private sendSingleColorNote(note: number, on: boolean): boolean {
     if (!this.output) return false;
-    // Channel 6 (0x96) = 100% brightness. Velocity 3 = white from the palette.
-    try { this.output.send([0x96, note, on ? 3 : 0]); return true; } catch { return false; }
-  }
-
-  private feedbackKey(fb: ControlFeedback): string {
-    if (fb.state === 'on' || fb.state === 'off') return fb.state;
-    return `rgb:${fb.state.r},${fb.state.g},${fb.state.b}`;
+    // Channel 1 note-on: velocity 1 = on, 0 = off (2 would blink on the device itself).
+    this.output.send([0x90, note, on ? 1 : 0]);
+    return true;
   }
 
   // ── Hot plug/unplug ──────────────────────────────────────────────────────
@@ -247,19 +303,19 @@ export class APCMiniMk2Driver extends ControllerDriverBase {
       this.pushLog(`Device disconnected: ${port.name}`);
       this.status.value = 'disconnected';
       // Drop the message listener of the vanished input; the state listener stays for replug.
-      this.offMidiMessage?.();
-      this.offMidiMessage = null;
-      this.input = null;
-      this.output = null;
-      // The replugged device comes back dark: forget every LED write.
-      this.lastFeedback.clear();
+      this.releasePorts();
       return;
     }
-    // Auto-reconnect on replug: if device shows up again while we're disconnected,
-    // re-acquire the input/output ports silently.
-    if (state === 'connected' && this.status.value === 'disconnected' && /apc.*mini/i.test(port.name)) {
-      this.pushLog(`Device re-detected: ${port.name} — auto-reconnecting`);
-      this.connect().catch(err => this.pushLog(`Auto-reconnect failed: ${String(err)}`));
+    // Auto-connect on plug-in / replug (also after "not found" at startup):
+    // wait until the device has booted and both ports are there, then
+    // connect once — the host resends every LED when status turns `connected`.
+    const idle = this.status.value === 'disconnected' || this.status.value === 'error';
+    if (state === 'connected' && idle && /apc.*mini/i.test(port.name) && !this.hotplugTimer) {
+      this.pushLog(`Device detected: ${port.name} — connecting`);
+      this.hotplugTimer = setTimeout(() => {
+        this.hotplugTimer = null;
+        this.connect().catch(err => this.pushLog(`Auto-connect failed: ${String(err)}`));
+      }, HOTPLUG_SETTLE_MS);
     }
   }
 

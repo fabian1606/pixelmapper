@@ -10,6 +10,9 @@ import type { InputBinding } from '~/utils/live/types';
 /** `learn`: the button panel waits for one input. `play`: inputs press buttons. */
 export type InputListenMode = 'learn' | 'play';
 
+/** Where a source is listened to in play mode (see `InputSource.scope`). */
+export type InputSourceScope = 'global' | 'live-page';
+
 /** One press or release coming from a source. */
 export interface InputSignal {
   binding: InputBinding;
@@ -37,6 +40,13 @@ export interface InputSource {
   learnHint: string;
   /** Whether the source works here (MIDI is missing in Safari). */
   isAvailable(): boolean;
+  /**
+   * Where play mode listens: `global` sources (devices such as MIDI) press
+   * buttons on every page of the project, `live-page` sources (the computer
+   * keyboard, which the editor needs for typing and shortcuts) only while
+   * the live page is open. Absent = `global`.
+   */
+  scope?: InputSourceScope;
   /** Readable address, e.g. "B" or "Note 36 · Ch 1". */
   format(address: unknown): string;
   /** Starts listening; returns the stop function. Opens devices lazily. */

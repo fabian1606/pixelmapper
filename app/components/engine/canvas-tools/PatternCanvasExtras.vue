@@ -2,7 +2,8 @@
 /**
  * Extras of the selected pattern on the canvas (approved UX S-A + SH-A):
  * the faint space grid around the drawn line (stripes, checker, rings,
- * diamonds or sectors), copies of the line in every other container
+ * diamonds, sectors; hexagon outlines for hex, the sites for
+ * voronoi), copies of the line in every other container
  * ("Heads · each fixture", "Fixtures · each group"), the square
  * cell-size handle on the line and the round move handle in its middle
  * (round = move, square = size, as for texture areas). Only the handles
@@ -11,10 +12,14 @@
 import type { ScreenPoint } from './glyph-geometry';
 import type { SpaceGridView } from './pattern-canvas';
 
-defineProps<{
+withDefaults(defineProps<{
   grid: SpaceGridView | null;
   ghosts: { start: ScreenPoint; end: ScreenPoint }[];
-}>();
+  /** Tooltip of the round move handle (texture cells: "Move cells"). */
+  moveTitle?: string;
+  /** Tooltip of the square cell handle (texture cells: "Cell size · rotation"). */
+  cellTitle?: string;
+}>(), { moveTitle: 'Move pattern', cellTitle: 'Cell size' });
 
 const emit = defineEmits<{ 'cell-down': [MouseEvent]; 'move-down': [MouseEvent] }>();
 
@@ -48,6 +53,12 @@ const HANDLE_FILL = '#fafafa';
           :points="`${k * grid.cell},0 0,${k * grid.cell} ${-k * grid.cell},0 0,${-k * grid.cell}`"
         />
       </template>
+      <template v-if="grid.shape === 'hex'">
+        <polygon v-for="(c, i) in grid.cells" :key="`x${i}`" :points="grid.hex" :transform="`translate(${c.x} ${c.y})`" />
+      </template>
+      <template v-if="grid.shape === 'voronoi'">
+        <circle v-for="(c, i) in grid.cells" :key="`o${i}`" :cx="c.x" :cy="c.y" r="1.5" :fill="FX_LIGHT" fill-opacity="0.35" stroke="none" />
+      </template>
       <template v-if="grid.shape === 'sectors'">
         <line
           v-for="a in grid.sectorAngles" :key="`s${a}`" x1="0" y1="0"
@@ -74,7 +85,7 @@ const HANDLE_FILL = '#fafafa';
         :d="`M${grid.move.x - 3.5} ${grid.move.y}h7M${grid.move.x} ${grid.move.y - 3.5}v7`"
         :stroke="FX" stroke-width="1.5" stroke-linecap="round" pointer-events="none"
       />
-      <title>Move pattern</title>
+      <title>{{ moveTitle }}</title>
     </g>
 
     <!-- Cell size: square handle on the line (drawn above the move handle) -->
@@ -87,7 +98,7 @@ const HANDLE_FILL = '#fafafa';
       style="pointer-events: visiblePainted; cursor: grab"
       @mousedown="emit('cell-down', $event)"
     >
-      <title>Cell size</title>
+      <title>{{ cellTitle }}</title>
     </rect>
   </g>
 </template>

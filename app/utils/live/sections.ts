@@ -2,7 +2,11 @@ import type { LivePage, LiveSection, LiveWidget, SectionColorEntry, SectionMembe
 import type { Preset } from '~/utils/engine/preset-types';
 import { getControllerDefinition } from '~/utils/controllers/catalog';
 import type { RecolorFixture } from '~/utils/live/preset-recolor';
-import { colorNameFor, getPresetNaturalRGB, growColorVariants, type RGB } from '~/utils/live/color-utils';
+import { colorNameFor, getPresetNaturalRGB, growColorVariants, visibleColorVariants, type RGB } from '~/utils/live/color-utils';
+import { isLayerPreset } from '~/utils/layers/slots';
+import type { LayerSectionSlot } from './types';
+import { resolveLayerSlots, resolveLayerVariantSlots } from './layer-section';
+import { arrangeSlots, isArrangeableSource } from './section-arrangement';
 
 export interface SectionResolveContext {
   savedPresets: Preset[];
@@ -15,6 +19,18 @@ export interface SectionResolveContext {
   storedColorVariants?: SectionColorEntry[];
   /** For 'selected-presets' sections, the section's ordered preset-ID list. */
   selectedPresetIds?: string[];
+  /** For 'layers' sections, the slot (layer kind × category) the section lists. */
+  layerSlot?: LayerSectionSlot;
+  /** For 'layers' sections: 'choose' lists `selectedLayerIds` instead of every layer of the kind. */
+  pick?: 'all' | 'choose';
+  /** For 'layers' sections with `pick: 'choose'`: the picked layer preset IDs, in order. */
+  selectedLayerIds?: string[];
+  /** For 'layer-variants' sections: ids of the layers that are active right now (lit state). */
+  activeLayerIds?: ReadonlySet<string>;
+  /** For arrangeable sources: preset IDs the user moved to the front, in order. */
+  presetOrder?: string[];
+  /** For arrangeable sources: preset IDs the user hid from the section. */
+  hiddenPresetIds?: string[];
 }
 
 /** One resolved slot: which preset it binds to, plus an optional color override + label. */
@@ -23,6 +39,12 @@ export interface ResolvedSlot {
   colorOverride?: RGB;
   /** When set, overrides the preset name as the button's displayed label. */
   label?: string;
+  /**
+   * 'layers' sections only, on the leading "Preset" slot: pressing it clears
+   * this slot's assignments (`preset` is then the active preset, or a
+   * placeholder, and only supplies the color).
+   */
+  clearsLayerSlot?: LayerSectionSlot;
 }
 
 /**
@@ -32,11 +54,25 @@ export interface ResolvedSlot {
 export function resolveSectionSource(source: SectionSource | string, ctx: SectionResolveContext): ResolvedSlot[] {
   // Backwards-compat: old projects may still carry the previous source name.
   const normalized: SectionSource = source === 'auto-color-variants' ? 'color-variants' : (source as SectionSource);
+  const slots = resolveNaturalSlots(normalized, ctx);
+  // Automatic lists can be reordered / pruned per section (section-arrangement.ts).
+  // A curated list (picked presets, picked layers) is used as picked: its own
+  // order, no hiding (an entry is left out by removing it). `hiddenPresetIds`
+  // belongs to the "All" list and stays for when the section switches back.
+  const curated = normalized === 'selected-presets' || (normalized === 'layers' && ctx.pick === 'choose');
+  if (curated) return slots;
+  if (isArrangeableSource(normalized)) return arrangeSlots(slots, ctx);
+  return slots;
+}
+
+/** The slots of a source in their natural order, before the section's own arrangement. */
+function resolveNaturalSlots(normalized: SectionSource, ctx: SectionResolveContext): ResolvedSlot[] {
   switch (normalized) {
     case 'all-presets':
       // Top-level presets only — variants are surfaced via 'preset-variants'.
       // Overwrite presets are excluded; they replace a global function button.
-      return ctx.savedPresets.filter(p => !p.basePresetId && p.type !== 'overwrite').map(preset => ({ preset }));
+      // Layer presets are listed by the 'layers' source (or picked by hand), not here.
+      return ctx.savedPresets.filter(p => !p.basePresetId && p.type !== 'overwrite' && !isLayerPreset(p)).map(preset => ({ preset }));
     case 'selected-presets': {
       // User-curated ordered list. Resolve each ID to a preset, dropping any
       // that no longer exist. Order is preserved as the user arranged it.
@@ -60,7 +96,7 @@ export function resolveSectionSource(source: SectionSource | string, ctx: Sectio
         if (!cur?.basePresetId) break;
         rootId = cur.basePresetId;
       }
-      const variants = ctx.savedPresets.filter(p => p.basePresetId === rootId && p.type !== 'overwrite');
+      const variants = ctx.savedPresets.filter(p => p.basePresetId === rootId && p.type !== 'overwrite' && !isLayerPreset(p));
       const root = byId.get(rootId);
       const list = root ? [root, ...variants] : variants;
       return list.map(preset => ({ preset }));
@@ -80,8 +116,9 @@ export function resolveSectionSource(source: SectionSource | string, ctx: Sectio
       const entries = ctx.storedColorVariants && ctx.storedColorVariants.length > 0
         ? growColorVariants(ctx.storedColorVariants, n, base)
         : growColorVariants(undefined, n, base);
-      return entries.map((entry, i) => {
-        const rgb = entry ?? base;
+      // Hidden colors stay in the stored list but take no slot.
+      return visibleColorVariants(entries).map((entry, i) => {
+        const rgb: RGB | null = entry ? { r: entry.r, g: entry.g, b: entry.b } : base;
         return {
           preset: active,
           colorOverride: rgb ?? undefined,
@@ -89,6 +126,10 @@ export function resolveSectionSource(source: SectionSource | string, ctx: Sectio
         };
       });
     }
+    case 'layers':
+      return resolveLayerSlots(ctx);
+    case 'layer-variants':
+      return resolveLayerVariantSlots(ctx);
   }
   return [];
 }
@@ -190,6 +231,18 @@ export const SECTION_SOURCE_LABELS: Record<SectionSource, string> = {
   'selected-presets': 'Presets',
   'preset-variants': 'Variants of Active Preset',
   'color-variants': 'Color Variants',
+  layers: 'Layers',
+  'layer-variants': 'Variants of Active Layer',
+};
+
+/** What a section's content list holds, per source (header of the list in the section editor). */
+export const SECTION_SOURCE_LIST_TITLES: Record<SectionSource, string> = {
+  'all-presets': 'Presets',
+  'selected-presets': 'Presets',
+  'preset-variants': 'Variants',
+  'color-variants': 'Colors',
+  layers: 'Layers',
+  'layer-variants': 'Variants',
 };
 
 /** Display name of a section: its user-given name, else its source label. */

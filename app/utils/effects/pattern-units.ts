@@ -216,8 +216,11 @@ function fixtureUnit(f: PatternFixture, frame: ContainerFrame | null): PatternUn
   return { key, x: p.x, y: p.y, targets: [{ fixtureId: f.id, head: null }], rankKeys: [key] };
 }
 
-/** Targeted fixtures split by sidebar group (fixtures in no group last, each on its own). */
-function byGroup(fixtures: readonly PatternFixture[], groups: readonly PatternGroup[]): PatternFixture[][] {
+/**
+ * Targeted fixtures split by sidebar group (fixtures in no group last, each
+ * on its own). Also the texture `group` unit (`texture-units.ts`).
+ */
+export function byGroup(fixtures: readonly PatternFixture[], groups: readonly PatternGroup[]): PatternFixture[][] {
   const byId = new Map(fixtures.map(f => [String(f.id), f] as const));
   const used = new Set<string>();
   const out: PatternFixture[][] = [];

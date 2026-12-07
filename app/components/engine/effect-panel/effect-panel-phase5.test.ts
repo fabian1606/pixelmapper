@@ -1,7 +1,7 @@
 /**
  * Phase 5 panel (plan §4.6): Motion PT-A (Pattern kind, ORDER group with
  * Reassign/Done and the fold (Random reshuffles, Lit at once), Order source under More, no
- * Front control), Texture X-A / A-A (Sparkle and Strobe groups, strobe rate
+ * Front control), Texture X-A / A-A (Sparkle and Wave groups, wave rate
  * in Hz in time mode, anchor options, "In an area" creates the area, More
  * opens by itself, empty-state text, a first texture adopts the longest
  * layer length) and the gradient stop bar (S-B).
@@ -152,21 +152,21 @@ describe('MotionTab · Pattern (PT-A)', () => {
 
 // ── Texture X-A / A-A ────────────────────────────────────────────────────────
 
-describe('TextureTab · Sparkle, Strobe, Anchor', () => {
+describe('TextureTab · Sparkle, Wave, Anchor', () => {
   it('empty state names all three textures; "Add Noise" adopts the motion length', async () => {
     const e = createEffect('color', 'motion', [1], 'e1');
     e.motion.items = [createMotionSegment('travel', { id: 'a' })];
     e.motion.timing.speed.beatValue = 32;
     show(e, 'texture');
     const w = mount(TextureTab);
-    expect(w.text()).toContain('Add Noise, Sparkle or Strobe to make the value come alive.');
+    expect(w.text()).toContain('Add Noise, Sparkle or Wave to make the value come alive.');
     await w.find('[data-empty-layer] button').trigger('click');
     const after = fake.state.effect.value!;
     expect(after.texture.items.map(t => t.kind)).toEqual(['noise']);
     expect(after.texture.timing.speed.beatValue).toBe(32);
   });
 
-  it('Sparkle: SPARKLE (Density, Decay) → STRENGTH → More (Anchor), no preset', () => {
+  it('Sparkle: SPARKLE (Preset, Mode, Density, Decay, Unit) → STRENGTH → More (Anchor)', () => {
     const e = createEffect('color', 'motion', [1], 'e1');
     e.texture.items = [createTexture('sparkle', { id: 's' })];
     show(e, 'texture', 's');
@@ -177,10 +177,11 @@ describe('TextureTab · Sparkle, Strobe, Anchor', () => {
     expect(sparkle).toContain('Density');
     expect(sparkle).toContain('Decay');
     expect(w.find('[aria-label="Noise preset"]').exists()).toBe(false);
+    expect(w.find('[aria-label="Sparkle preset"]').exists()).toBe(true);
     expect(w.find('[data-more-content]').exists()).toBe(false);
   });
 
-  it('Strobe: rate in beats, Hz in time mode; picking a rate stores it', () => {
+  it('Wave: rate in beats, Hz in time mode; picking a rate stores it', () => {
     const e = createEffect('color', 'motion', [1], 'e1');
     e.texture.items = [createTexture('strobe', { id: 's' })];
     show(e, 'texture', 's');

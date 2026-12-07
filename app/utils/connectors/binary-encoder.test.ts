@@ -149,11 +149,11 @@ describe('buildEffectsBin', () => {
     const bytes = payload(buildEffectsBin([fx], fixtures), TYPE_EFFECTS_BIN);
     const types = categoryChannelTypeIds('intensity');
     expect(types).toEqual([CHANNEL_TYPE_ID.DIMMER]);
-    // 3 header + 47 per effect + types + 2 mask bytes + 67 per segment + 190 per texture.
-    expect(bytes.length).toBe(3 + 47 + types.length + 2 + 67 + 190);
+    // 3 header + 47 per effect + types + 2 mask bytes + 100 per segment (67 + v7 tail 33) + 215 per texture (190 + v8 tail 25).
+    expect(bytes.length).toBe(3 + 47 + types.length + 2 + 100 + 215);
 
     const r = new Reader(bytes);
-    expect([r.u8(), r.u16()]).toEqual([6, 1]);
+    expect([r.u8(), r.u16()]).toEqual([8, 1]);
     expect(r.u32()).toBe(fixtureIdHash('fx-1'));
     expect(r.u8()).toBe(1);
     expect(r.u8()).toBe(13);
@@ -176,6 +176,9 @@ describe('buildEffectsBin', () => {
     expect([r.f32(), r.f32(), r.f32(), r.f32(), r.u16(), r.u8()]).toEqual([1, 2, 3, 4, 3, 2]);
     expect(r.f32()).toBeCloseTo(0.7);
     expect([r.u8(), r.u8(), r.u16(), r.u16()]).toEqual([0, 1, 0, 0]); // drawn order, fold 1, no ranks
+    // v7 tail: through, 1 arm, no twist, handles, together, count 1, seed 0, unit bounds, no origins, no curve.
+    expect([r.u8(), r.u8(), r.f32(), r.u8(), r.u8(), r.u8(), r.u32()]).toEqual([0, 1, 0, 0, 0, 1, 0]);
+    expect([r.f32(), r.f32(), r.f32(), r.f32(), r.u16(), r.u16()]).toEqual([0, 0, 1, 1, 0, 0]);
     // Texture.
     expect(r.u16()).toBe(1);
     expect([r.f32(), r.f32(), r.u8()]).toEqual([0.25, 0.75, 0]); // view top
@@ -190,6 +193,10 @@ describe('buildEffectsBin', () => {
     expect(params[2]).toBeCloseTo(0.8); // coherence
     expect(params[5]).toBe(4); // rate
     expect(params[0]).toBe(0.5); // frequency default
+    expect(params[6]).toBe(0); // drift default
+    // v8 tail: pixel, flash, hard, none, no arrow, no units, no entries.
+    expect([r.u8(), r.u8(), r.u8(), r.u8(), r.u8()]).toEqual([0, 0, 0, 0, 0]);
+    expect([r.f32(), r.f32(), r.f32(), r.f32(), r.u16(), r.u16()]).toEqual([0, 0, 0, 0, 0, 0]);
     expect(r.done).toBe(true);
   });
 

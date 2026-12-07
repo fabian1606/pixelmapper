@@ -68,8 +68,20 @@ describe('APCMiniMk2Driver', () => {
     await d.connect();
     d.sendFeedback({ controlId: 'scene-0', state: 'on' });
     d.sendFeedback({ controlId: 'pad-0-0', state: { type: 'rgb', r: 255, g: 0, b: 0 } });
-    expect(midi.sent[0]).toEqual([0x96, 112, 3]);
+    expect(midi.sent[0]).toEqual([0x90, 112, 1]);
     expect(midi.sent[1]!.slice(0, 11)).toEqual([0xf0, 0x47, 0x7f, 0x4f, 0x24, 0x00, 0x08, 0, 0, 1, 0x7f]);
+  });
+
+  it('lights single-color buttons (track / scene) on channel 1 only when active-bright', async () => {
+    const midi = fakeMidi();
+    stubPlatform(midi.api);
+    const d = new APCMiniMk2Driver('d2b');
+    await d.connect();
+    d.sendFeedback({ controlId: 'track-0', state: { type: 'rgb', r: 255, g: 0, b: 0 } }); // active
+    d.sendFeedback({ controlId: 'track-0', state: { type: 'rgb', r: 77, g: 0, b: 0 } }); // inactive "dim"
+    d.sendFeedback({ controlId: 'scene-7', state: { type: 'rgb', r: 0, g: 204, b: 0 } }); // inactive "full"
+    d.sendFeedback({ controlId: 'scene-7', state: 'off' });
+    expect(midi.sent).toEqual([[0x90, 100, 1], [0x90, 100, 0], [0x90, 119, 1], [0x90, 119, 0]]);
   });
 
   it('goes disconnected when its port is unplugged', async () => {
@@ -90,54 +102,123 @@ describe('APCMiniMk2Driver', () => {
     expect(d.errorMessage.value).toMatch(/desktop app/);
   });
 
-  // ── LED cache vs device state (ADR 0005 P0) ─────────────────────────────
+  // ── LED writes vs device state (ADR 0005 P0) ─────────────────────────────
   const PORT = { id: 'in', name: 'APC mini mk2 Control', manufacturer: 'AKAI' };
   const RED = { type: 'rgb', r: 255, g: 0, b: 0 } as const;
 
-  it('resends LEDs after unplug + replug (cache cleared on unplug and connect)', async () => {
+  it('writes every LED it is asked to (the host dedups, the driver must not)', async () => {
     const midi = fakeMidi();
     stubPlatform(midi.api);
     const d = new APCMiniMk2Driver('d5');
     await d.connect();
     d.sendFeedback({ controlId: 'pad-0-0', state: RED });
-    d.sendFeedback({ controlId: 'pad-0-0', state: RED }); // deduped
-    expect(midi.sent).toHaveLength(1);
-
-    // Unplug: the device goes dark; the cache must not keep believing the LED is lit.
-    midi.state({ port: PORT, direction: 'input', state: 'disconnected' });
-    d.sendFeedback({ controlId: 'pad-0-0', state: RED }); // no output → nothing sent, nothing cached
-    expect(midi.sent).toHaveLength(1);
-
-    // Replug → auto-reconnect; the same state is written again.
-    midi.state({ port: PORT, direction: 'input', state: 'connected' });
-    await vi.waitFor(() => expect(d.status.value).toBe('connected'));
+    // A host resend after the device lost its LEDs must reach the device.
     d.sendFeedback({ controlId: 'pad-0-0', state: RED });
     expect(midi.sent).toHaveLength(2);
   });
 
-  it('clears the cache on connect', async () => {
-    const midi = fakeMidi();
-    stubPlatform(midi.api);
-    const d = new APCMiniMk2Driver('d6');
-    await d.connect();
-    d.sendFeedback({ controlId: 'scene-1', state: 'on' });
-    // A failed state (e.g. after an error) lets connect() run again without disconnect().
-    d.status.value = 'error';
-    await d.connect();
-    d.sendFeedback({ controlId: 'scene-1', state: 'on' });
-    expect(midi.sent).toEqual([[0x96, 113, 3], [0x96, 113, 3]]);
+  it('reconnects after unplug + replug, once the device has settled', async () => {
+    vi.useFakeTimers();
+    try {
+      const midi = fakeMidi();
+      stubPlatform(midi.api);
+      const d = new APCMiniMk2Driver('d6');
+      await d.connect();
+      midi.state({ port: PORT, direction: 'input', state: 'disconnected' });
+      expect(d.status.value).toBe('disconnected');
+
+      // Input and output appear as two events: one delayed connect.
+      midi.state({ port: PORT, direction: 'input', state: 'connected' });
+      midi.state({ port: PORT, direction: 'output', state: 'connected' });
+      expect(d.status.value).toBe('disconnected');
+      await vi.advanceTimersByTimeAsync(600);
+      expect(d.status.value).toBe('connected');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('does not mark an LED as sent when the write fails or there is no output', async () => {
+  it('connects when the device is plugged in after "not found"', async () => {
+    vi.useFakeTimers();
+    try {
+      const midi = fakeMidi();
+      let present = false;
+      const api: typeof midi.api = {
+        requestAccess: async () => {
+          const access = await midi.api.requestAccess();
+          return { ...access, inputs: () => (present ? access.inputs() : []), outputs: () => (present ? access.outputs() : []) };
+        },
+      };
+      stubPlatform(api);
+      const d = new APCMiniMk2Driver('d7');
+      await d.connect();
+      expect(d.status.value).toBe('error');
+
+      present = true;
+      midi.state({ port: PORT, direction: 'input', state: 'connected' });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(d.status.value).toBe('connected');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconnects on demand while already connected (fresh input listener)', async () => {
     const midi = fakeMidi();
     stubPlatform(midi.api);
-    const d = new APCMiniMk2Driver('d7');
+    const d = new APCMiniMk2Driver('d9');
+    const events: unknown[] = [];
+    d.onInput(e => events.push(e));
+    await d.connect();
+    // "Reconnect" on a controller that believes it is connected used to do nothing.
+    const reconnecting = d.connect();
+    expect(d.status.value).toBe('connecting');
+    await reconnecting;
+    expect(d.status.value).toBe('connected');
+    midi.message(0x90, 0, 127);
+    expect(events).toEqual([{ controlId: 'pad-0-0', type: 'press', value: 1 }]);
+  });
+
+  it('a new connect supersedes a hung one', async () => {
+    const midi = fakeMidi();
+    let calls = 0;
+    const api: typeof midi.api = {
+      // First request never answers (stuck prompt / native call), the second works.
+      requestAccess: () => (++calls === 1 ? new Promise(() => {}) : midi.api.requestAccess()),
+    };
+    stubPlatform(api);
+    const d = new APCMiniMk2Driver('d10');
+    void d.connect();
+    expect(d.status.value).toBe('connecting');
+    await d.connect();
+    expect(d.status.value).toBe('connected');
+  });
+
+  it('a late answer of a superseded connect does not override disconnect()', async () => {
+    const midi = fakeMidi();
+    let release!: () => void;
+    const api: typeof midi.api = {
+      requestAccess: () => new Promise(res => { release = () => res(midi.api.requestAccess()); }),
+    };
+    stubPlatform(api);
+    const d = new APCMiniMk2Driver('d11');
+    const pending = d.connect();
+    await d.disconnect();
+    release();
+    await pending;
+    expect(d.status.value).toBe('disconnected');
+    expect(midi.listening).toBe(false);
+  });
+
+  it('throws when the write fails or there is no output, so the host retries', async () => {
+    const midi = fakeMidi();
+    stubPlatform(midi.api);
+    const d = new APCMiniMk2Driver('d8');
     // Not connected yet: no output.
-    d.sendFeedback({ controlId: 'pad-1-1', state: RED });
+    expect(() => d.sendFeedback({ controlId: 'pad-1-1', state: RED })).toThrow();
     await d.connect();
     midi.ctl.failSend = true;
-    d.sendFeedback({ controlId: 'pad-1-1', state: RED });
-    expect(midi.sent).toHaveLength(0);
+    expect(() => d.sendFeedback({ controlId: 'pad-1-1', state: RED })).toThrow();
     midi.ctl.failSend = false;
     d.sendFeedback({ controlId: 'pad-1-1', state: RED });
     expect(midi.sent).toHaveLength(1);

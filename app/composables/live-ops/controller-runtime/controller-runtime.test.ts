@@ -1,10 +1,11 @@
 /**
- * Controller twin widget (ADR 0005 P0), mounted with mocked stores and a
- * fake driver: LEDs are resent when the driver becomes `connected`, nothing
- * counts as sent while it is not, and one hardware press causes exactly one
- * coalesced repaint that resolves each section at most once.
+ * Controller runtime with mocked stores and a fake driver: the hardware
+ * works and its LEDs follow the twin's state without the twin component
+ * being mounted (any page of the project), LEDs are resent when the driver
+ * becomes `connected`, one press causes one coalesced LED pass, unassigned
+ * pads stay dark, and a device follows the active live page.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive, ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { LivePage } from '~/utils/live/types';
@@ -12,7 +13,7 @@ import type { Preset } from '~/utils/engine/preset-types';
 import type { ControlFeedback, ControlInputEvent } from '~/utils/controllers/types';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
-/** The fake APC with an SVG rect per button, so the widget wires real rigs. */
+/** The fake APC with an SVG rect per button, so a mounted twin wires real rigs. */
 vi.mock('~/utils/controllers/catalog', async () => {
   const f = await import('~/utils/live/twin-page.fixture');
   const controls = f.FAKE_APC.controls.map(c => (c.type === 'button' ? { ...c, svgId: `b-${c.id}` } : c));
@@ -21,7 +22,7 @@ vi.mock('~/utils/controllers/catalog', async () => {
   const def = { ...f.FAKE_APC, controls, svg: `<svg viewBox="0 0 100 120">${rects}</svg>` };
   return { getControllerDefinition: (key: string) => (key === f.FAKE_APC_KEY ? def : null) };
 });
-/** Counts the widget's coalesced repaint passes (it creates one flush). */
+/** Counts the LED passes of the runtime's sessions (each creates one coalesced flush). */
 const repaintRuns = { n: 0 };
 vi.mock('~/utils/live/led-feedback', async (importOriginal) => {
   const actual = await importOriginal<typeof import('~/utils/live/led-feedback')>();
@@ -53,11 +54,13 @@ const engineStore = reactive({
   speedMultiplier: 1,
   masterLevel: 1,
 });
-/** Like the real store: drivers in a reactive Map (the widget unwraps them with toRaw). */
+/** Like the real store: drivers in a reactive Map (the runtime unwraps them with toRaw). */
 const controllerStore = {
   drivers: reactive(new Map<string, FakeDriver>()),
   getBindingFor(id: string) { return controllerStore.drivers.get(id) ?? null; },
 };
+/** Section presses seen by the mocked section binding. */
+const sectionPresses: string[] = [];
 vi.mock('~/stores/live-mode-store', () => ({ useLiveModeStore: () => liveStore }));
 vi.mock('~/stores/engine-store', () => ({ useEngineStore: () => engineStore }));
 vi.mock('~/stores/live-bus-store', () => ({ useLiveBusStore: () => ({ dispatch: () => {} }) }));
@@ -77,6 +80,7 @@ vi.mock('~/composables/live-ops/button-runtime', () => ({
 /** Section press as the real one does for a 'press' section: latch the member, switch the preset. */
 vi.mock('~/composables/live-ops/use-section-binding', () => ({
   sectionPress: ({ widgetId, controlId }: { widgetId: string; controlId: string }) => {
+    sectionPresses.push(controlId);
     if (controlId !== 'pad-7-1') return false;
     liveStore.activeSectionMembers = new Map([['s-all', new Set([`${widgetId}::${controlId}`])]]);
     engineStore.selectedPresetId = 'p-blue';
@@ -93,24 +97,16 @@ class FakeDriver {
   sendFeedback(fb: ControlFeedback) { this.sent.push(fb); }
   onInput(cb: (e: ControlInputEvent) => void) { this.listeners.add(cb); return () => this.listeners.delete(cb); }
   emit(e: ControlInputEvent) { for (const cb of this.listeners) cb(e); }
+  /** Last LED state sent for a control. */
+  last(controlId: string) { return this.sent.filter(s => s.controlId === controlId).at(-1)?.state; }
 }
 
 const { resolveSectionSource } = await import('~/utils/live/sections');
 const { fixturePage, fixturePresets } = await import('~/utils/live/twin-page.fixture');
-const { default: LiveControllerTwinWidget } = await import('./LiveControllerTwinWidget.vue');
+const { startControllerRuntime, stopControllerRuntime, twinPressed } = await import('./index');
+const { default: LiveControllerTwinWidget } = await import('~/components/live/LiveControllerTwinWidget.vue');
 const resolveSpy = vi.mocked(resolveSectionSource);
 const BUTTON_COUNT = 72;
-
-/** Mounts the twin of the fixture page bound to `inst-1`. */
-async function mountTwin() {
-  const page = liveStore.activePage!;
-  const wrapper = mount(LiveControllerTwinWidget, {
-    props: { widget: page.widgets.find(w => w.id === 'twin')!, pageId: 'page-1', editMode: false },
-    attachTo: document.body,
-  });
-  await flushPromises();
-  return wrapper;
-}
 
 let driver: FakeDriver;
 beforeEach(() => {
@@ -124,24 +120,31 @@ beforeEach(() => {
   controllerStore.drivers.set('inst-1', driver as never);
   resolveSpy.mockClear();
   repaintRuns.n = 0;
+  sectionPresses.length = 0;
 });
+afterEach(() => stopControllerRuntime());
 
-describe('LiveControllerTwinWidget LED feedback', () => {
+/** Starts the runtime the way the project layout does — no twin component mounted. */
+async function start() {
+  startControllerRuntime();
+  await flushPromises();
+}
+
+describe('controller runtime LED feedback', () => {
   it('sends nothing while disconnected and every LED once connected', async () => {
-    const wrapper = await mountTwin();
+    await start();
     expect(driver.sent).toHaveLength(0);
 
     driver.status.value = 'connected';
     await flushPromises();
     expect(new Set(driver.sent.map(s => s.controlId)).size).toBe(BUTTON_COUNT);
     expect(driver.sent).toHaveLength(BUTTON_COUNT);
-    wrapper.unmount();
   });
 
   it('resends every LED after a reconnect (replug)', async () => {
     driver.status.value = 'connected';
-    const wrapper = await mountTwin();
-    // Already connected at mount → all LEDs sent once.
+    await start();
+    // Already connected at start → all LEDs sent once.
     expect(driver.sent).toHaveLength(BUTTON_COUNT);
 
     driver.status.value = 'disconnected';
@@ -149,12 +152,46 @@ describe('LiveControllerTwinWidget LED feedback', () => {
     driver.status.value = 'connected';
     await flushPromises();
     expect(driver.sent).toHaveLength(2 * BUTTON_COUNT);
-    wrapper.unmount();
   });
 
-  it('one hardware press → one repaint, each section resolved at most once, only changed LEDs sent', async () => {
+  it('resends every LED again once a freshly connected device has settled', async () => {
+    vi.useFakeTimers();
+    try {
+      await start();
+      driver.status.value = 'connected';
+      await vi.advanceTimersByTimeAsync(0);
+      expect(driver.sent).toHaveLength(BUTTON_COUNT);
+      // Writes may have been lost while the device booted / the port opened: two full resends.
+      await vi.advanceTimersByTimeAsync(400);
+      expect(driver.sent).toHaveLength(2 * BUTTON_COUNT);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(driver.sent).toHaveLength(3 * BUTTON_COUNT);
+      // Unplugged before a resend is due: nothing more goes out.
+      driver.status.value = 'disconnected';
+      await vi.advanceTimersByTimeAsync(0);
+      driver.status.value = 'connected';
+      await vi.advanceTimersByTimeAsync(0);
+      driver.status.value = 'disconnected';
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(driver.sent).toHaveLength(4 * BUTTON_COUNT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps unassigned pads black and shows assigned ones in their color', async () => {
     driver.status.value = 'connected';
-    const wrapper = await mountTwin();
+    await start();
+    // Row 1 has no child, no section: dark (was full white before).
+    expect(driver.last('pad-1-0')).toBe('off');
+    expect(driver.last('scene-0')).toBe('off');
+    // Own color, default "dim" look: green at ~30 %.
+    expect(driver.last('pad-0-0')).toEqual({ type: 'rgb', r: 0, g: 77, b: 0 });
+  });
+
+  it('one hardware press → one LED pass, each section resolved at most once, only changed LEDs sent', async () => {
+    driver.status.value = 'connected';
+    await start();
     driver.sent = [];
     resolveSpy.mockClear();
     repaintRuns.n = 0;
@@ -164,9 +201,64 @@ describe('LiveControllerTwinWidget LED feedback', () => {
 
     expect(repaintRuns.n).toBe(1);
     expect(resolveSpy.mock.calls.length).toBeLessThanOrEqual(liveStore.activePage!.sections!.length);
-    // The pressed pad lights up; the preset switch re-colors the variant row (s-var keeps its shared color).
     expect(driver.sent.some(s => s.controlId === 'pad-7-1')).toBe(true);
     expect(driver.sent.length).toBeLessThan(BUTTON_COUNT / 2);
+  });
+});
+
+describe('controller runtime independent of the twin component', () => {
+  it('presses run and the pressed state is shared with a twin mounted later', async () => {
+    driver.status.value = 'connected';
+    await start();
+
+    driver.emit({ controlId: 'pad-2-5', type: 'press', value: 1 });
+    await flushPromises();
+    expect(sectionPresses).toContain('pad-2-5');
+    expect(twinPressed('twin').has('pad-2-5')).toBe(true);
+
+    // The live page opens: the twin shows the held pad without having seen the press.
+    const wrapper = mount(LiveControllerTwinWidget, {
+      props: { widget: liveStore.activePage!.widgets.find(w => w.id === 'twin')!, pageId: 'page-1', editMode: false },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    driver.sent = [];
     wrapper.unmount();
+    await flushPromises();
+
+    // Twin gone (other page of the app): hardware still works, LEDs still update.
+    driver.emit({ controlId: 'pad-2-5', type: 'release', value: 0 });
+    driver.emit({ controlId: 'pad-7-1', type: 'press', value: 1 });
+    await flushPromises();
+    expect(twinPressed('twin').has('pad-2-5')).toBe(false);
+    expect(driver.sent.some(s => s.controlId === 'pad-7-1')).toBe(true);
+  });
+
+  it('follows the active live page: no twin there → inert, back → works again', async () => {
+    driver.status.value = 'connected';
+    await start();
+
+    driver.sent = [];
+    liveStore.activePage = { ...fixturePage(), id: 'page-2', widgets: [] };
+    await flushPromises();
+    // The device is blanked instead of showing the old page.
+    expect(driver.sent).toHaveLength(BUTTON_COUNT);
+    expect(driver.sent.every(s => s.state === 'off')).toBe(true);
+    driver.emit({ controlId: 'pad-2-5', type: 'press', value: 1 });
+    await flushPromises();
+    expect(sectionPresses).toHaveLength(0);
+
+    liveStore.activePage = fixturePage();
+    await flushPromises();
+    driver.emit({ controlId: 'pad-2-6', type: 'press', value: 1 });
+    await flushPromises();
+    expect(sectionPresses).toEqual(['pad-2-6']);
+  });
+
+  it('ignores a release whose press it never saw (e.g. pressed before a page switch)', async () => {
+    await start();
+    driver.emit({ controlId: 'pad-2-5', type: 'release', value: 0 });
+    await flushPromises();
+    expect(twinPressed('twin').size).toBe(0);
   });
 });

@@ -22,11 +22,12 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="flex flex-col gap-2">
+  <div class="flex flex-col gap-3">
+    <!-- The panel's "Section" heading labels this choice. -->
     <div class="flex flex-col gap-1">
-      <span class="text-[9px] uppercase tracking-wider text-muted-foreground/60">Section</span>
       <select
-        class="w-full text-xs bg-background border border-border rounded px-2 py-1.5"
+        class="w-full text-xs font-medium bg-background border border-border rounded px-2 py-1.5"
+        aria-label="Section of this button"
         :value="section?.id ?? ''"
         @change="(e) => {
           const v = (e.target as HTMLSelectElement).value;

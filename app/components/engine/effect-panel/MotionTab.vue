@@ -3,13 +3,17 @@
  * Motion tab (approved UX 2B, Phase 5 PT-A). Empty layer: E-B empty state
  * ("Draw Arrow" arms the Arrow tool). Otherwise: TIMING → SEGMENTS (chips;
  * "+" arms the Arrow tool) → for the selected segment SEGMENT (kind
- * dropdown incl. Pattern, Strength, Blend when another segment runs at the
- * same time in another timeline row) → ORDER (pattern only: Step by, then
- * Reassign or Shape + Fold, `PatternOrderGroup`) → ENVELOPE (preset +
- * repeat, curve) → More (Easing; pattern except Space: Order source Drawn ·
- * Patch order; Random is a fold in ORDER). No Front control (FR-C:
- * the spot width is a canvas handle); direction, start and reach are edited
- * on the canvas.
+ * dropdown incl. Pattern and Pulse, the kind's own rows — rotate Arms /
+ * Twist, expand Origin / Count / Sequence (`MotionShapeRows`) — Strength,
+ * Blend when another segment runs at the same time in another timeline
+ * row) → ORDER (pattern only: Step by, then Reassign or Shape + Fold,
+ * `PatternOrderGroup`) → ENVELOPE (Pass for travel / expand / rotate; the
+ * envelope editor, or only the edge for Fill / Clear,
+ * `MotionEnvelopeGroup`) → More (the easing curve, `EasingCurveEditor`;
+ * pattern except Space: Order source Drawn · Patch order; Random is a fold
+ * in ORDER). A pulse has no More (no easing, no space). No Front control
+ * (FR-C: the spot width is a canvas handle); direction, start, origins and
+ * reach are edited on the canvas.
  */
 import { computed } from 'vue';
 import { MoveRight } from 'lucide-vue-next';
@@ -17,20 +21,24 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/u
 import Replaceable from '~/components/extension-host/Replaceable.vue';
 import { setSegmentKind, updateSegment } from '~/utils/effects/effect-edits';
 import { ELEMENT_BLEND_OPTIONS, elementBlend, overlapsOtherRow } from '~/utils/effects/element-blend';
-import type { Easing, ElementBlend, Envelope, MotionKind, PatternOrder, Playback } from '~/utils/effects/types';
+import { hasEasing } from '~/utils/effects/motion-features';
+import type { ElementBlend, Envelope, MotionKind, PatternOrder, Playback } from '~/utils/effects/types';
 import type { SpeedConfig } from '~/utils/engine/types';
 import LayerTimingRow from './LayerTimingRow.vue';
 import ElementChips from './ElementChips.vue';
 import type { ElementChip } from './ElementChips.vue';
 import EmptyLayerState from './EmptyLayerState.vue';
-import EnvelopeEditor from './EnvelopeEditor.vue';
+import EasingCurveEditor from './EasingCurveEditor.vue';
+import MotionEnvelopeGroup from './MotionEnvelopeGroup.vue';
+import MotionShapeRows from './MotionShapeRows.vue';
 import PanelGroup from './PanelGroup.vue';
 import MoreSection from './MoreSection.vue';
 import PanelSelectRow from './PanelSelectRow.vue';
 import PatternOrderGroup from './PatternOrderGroup.vue';
-import { EASINGS, MOTION_KINDS, PANEL_FADER_FILL, PATTERN_ORDERS, motionKindIcon, motionKindLabel } from './element-kinds';
+import { MOTION_KINDS, PANEL_FADER_FILL, PATTERN_ORDERS, motionKindIcon, motionKindLabel } from './element-kinds';
 import { useEffectPanelActions } from './use-effect-panel-actions';
 import { usePatternPanel } from './use-pattern-panel';
+import { useMotionFeatureActions } from './use-motion-feature-actions';
 
 const emit = defineEmits<{ 'dropdown-open-change': [boolean] }>();
 
@@ -101,6 +109,10 @@ function previewEnvelope(envelope: Envelope) {
   const id = selected.value;
   if (id) active.preview(e => updateSegment(e, id, { envelope }));
 }
+
+// ── Pass, kind rows, easing curve ─────────────────────────────────────────
+
+const { setPass, setEdge, shapeFaderLabel, setShapeFader, setOrigin, setSequence, previewEasing, easingChanged } = useMotionFeatureActions(selected, segment, patch, { active, scrub });
 </script>
 
 <template>
@@ -157,6 +169,15 @@ function previewEnvelope(envelope: Envelope) {
               </SelectItem>
             </SelectContent>
           </Select>
+          <MotionShapeRows
+            :segment="segment"
+            @fader-start="scrub.start()"
+            @fader="setShapeFader"
+            @fader-end="f => scrub.end(shapeFaderLabel(f))"
+            @set-origin-mode="setOrigin"
+            @set-sequence="setSequence"
+            @dropdown-open-change="v => emit('dropdown-open-change', v)"
+          />
           <Replaceable
             name="pm.fader"
             :color="PANEL_FADER_FILL"
@@ -201,23 +222,26 @@ function previewEnvelope(envelope: Envelope) {
           @dropdown-open-change="v => emit('dropdown-open-change', v)"
         />
 
-        <PanelGroup title="Envelope">
-          <EnvelopeEditor
-            :model-value="segment.envelope"
-            @preview="previewEnvelope"
-            @commit="active.commitPreview('Change Envelope')"
-            @cancel="active.cancelPreview()"
-            @update="envelope => patch({ envelope }, 'Change Envelope')"
-            @dropdown-open-change="v => emit('dropdown-open-change', v)"
-          />
-        </PanelGroup>
+        <MotionEnvelopeGroup
+          :segment="segment"
+          @preview="previewEnvelope"
+          @commit="active.commitPreview('Change Envelope')"
+          @cancel="active.cancelPreview()"
+          @update="envelope => patch({ envelope }, 'Change Envelope')"
+          @set-pass="setPass"
+          @edge-start="scrub.start()"
+          @edge="setEdge"
+          @edge-end="scrub.end('Change Edge')"
+          @dropdown-open-change="v => emit('dropdown-open-change', v)"
+        />
 
-        <MoreSection>
-          <PanelSelectRow
-            label="Easing"
-            :model-value="segment.easing"
-            :options="EASINGS"
-            @update="v => patch({ easing: v as Easing }, 'Change Easing')"
+        <MoreSection v-if="hasEasing(segment.kind)" :auto-open="easingChanged">
+          <EasingCurveEditor
+            :segment="segment"
+            @preview="previewEasing"
+            @commit="active.commitPreview('Change Easing Curve')"
+            @cancel="active.cancelPreview()"
+            @update="(p, label) => patch(p, label)"
             @dropdown-open-change="v => emit('dropdown-open-change', v)"
           />
           <PanelSelectRow

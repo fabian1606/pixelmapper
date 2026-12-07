@@ -5,7 +5,20 @@
 import type { ControllerControlDef } from '@pixelmapper/extension-api';
 
 // ── SVG geometry (viewBox 0 0 433 372) ──────────────────────────────────────
-// All values measured from layout.svg paths.
+// All values measured from layout.svg paths. A button path starts at its
+// right edge one corner radius below the top (`M right,top l0,H …`), and the
+// rounded corners add one radius on every side: `W` / `H` / `*_RIGHTS` /
+// `*_TOPS` are the straight segments, `roundedRect` turns them into the full
+// box (otherwise labels sit one radius right of / below the pad's center).
+
+/** Full box of a rounded button path from its straight-segment geometry. */
+function roundedRect(right: number, top: number, w: number, h: number, radius: number) {
+  return { x: right - w - 2 * radius, y: top - radius, w: w + 2 * radius, h: h + 2 * radius };
+}
+
+/** Corner radius of the RGB pads / of the small round-cornered buttons. */
+const PAD_RADIUS = 2.39;
+const SMALL_RADIUS = 1.344;
 
 const PAD_W = 37.97;
 const PAD_H = 19.22;
@@ -46,7 +59,7 @@ for (let row = 0; row < 8; row++) {
       label: `Pad ${row},${col}`,
       svgId: hexId(note),
       input: { source: 'midi', address: { type: 'note', channel: 1, number: note } },
-      rect:  { x: PAD_COL_RIGHTS[col]! - PAD_W, y: PAD_ROW_TOPS[row]!, w: PAD_W, h: PAD_H },
+      rect:  roundedRect(PAD_COL_RIGHTS[col]!, PAD_ROW_TOPS[row]!, PAD_W, PAD_H, PAD_RADIUS),
     });
   }
 }
@@ -59,7 +72,7 @@ for (let i = 0; i < 8; i++) {
     label: `Track ${i + 1}`,
     svgId: hexId(TRACK_NOTE_BASE + i),
     input: { source: 'midi', address: { type: 'note', channel: 1, number: TRACK_NOTE_BASE + i } },
-    rect:  { x: TRACK_RIGHTS[i]! - TRACK_W, y: TRACK_Y, w: TRACK_W, h: TRACK_H },
+    rect:  roundedRect(TRACK_RIGHTS[i]!, TRACK_Y, TRACK_W, TRACK_H, SMALL_RADIUS),
   });
 }
 
@@ -71,7 +84,7 @@ for (let i = 0; i < 8; i++) {
     label: `Scene ${i + 1}`,
     svgId: hexId(SCENE_NOTE_BASE + i),
     input: { source: 'midi', address: { type: 'note', channel: 1, number: SCENE_NOTE_BASE + i } },
-    rect:  { x: SCENE_RIGHTS[i]! - SCENE_W, y: SCENE_YS[i]!, w: SCENE_W, h: SCENE_H },
+    rect:  roundedRect(SCENE_RIGHTS[i]!, SCENE_YS[i]!, SCENE_W, SCENE_H, SMALL_RADIUS),
   });
 }
 
@@ -82,7 +95,7 @@ controls.push({
   label: 'Shift',
   svgId: hexId(SHIFT_NOTE),
   input: { source: 'midi', address: { type: 'note', channel: 1, number: SHIFT_NOTE } },
-  rect:  { x: 406.225 - 10.811, y: 250.298, w: 10.811, h: 10.811 },
+  rect:  roundedRect(406.225, 250.298, 10.811, 10.811, SMALL_RADIUS),
 });
 
 // 9 faders (0–7 channel + 8 master)

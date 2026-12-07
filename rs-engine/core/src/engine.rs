@@ -116,8 +116,8 @@ fn channel_seed(type_id: u8) -> u32 {
     h
 }
 
-/// Murmur3 finalizer (seed mixing).
-fn fmix32(mut h: u32) -> u32 {
+/// Murmur3 finalizer (seed mixing; also the texture unit seeds).
+pub(crate) fn fmix32(mut h: u32) -> u32 {
     h ^= h >> 16;
     h = h.wrapping_mul(0x85eb_ca6b);
     h ^= h >> 13;

@@ -4,10 +4,13 @@
  * handle drag maps back onto the segment.
  *
  * - Travel: line from the start dot to an arrow tip; easing marks along the
- *   line only when easing ≠ linear (they sit where the front is at equal
- *   time steps). Handles: start (round, move), tip (the arrow head).
+ *   line only when easing ≠ linear or a curve is drawn (they sit where the
+ *   front is at equal time steps). Handles: start (round, move), tip (the
+ *   arrow head).
  * - Expand: center + dashed ring. Handles: center (round, move), radius
- *   (square on the ring, size).
+ *   (square on the ring, size). Further origins (handles mode) each get a
+ *   ring of the shared radius; their handles live in `expand-origins.ts`.
+ * - Pulse: no glyph (it has no space).
  * - Rotate: arc around the center starting at the start angle. Handles:
  *   center (round, move), start angle (square at the arc start).
  * - Pattern (Phase 5, N-A): its drawn order line, dashed, with a start dot
@@ -18,6 +21,7 @@
  * viewport px, `pxPerUnit` is the viewport px of one normalized world unit.
  */
 import type { Easing, MotionSegment, Vec2 } from '~/utils/effects/types';
+import { curveValue, expandOrigins, originModeOf, usesCurve } from '~/utils/effects/motion-features';
 import { setPatternLine } from '~/utils/effects/pattern';
 import { clampToWorld, MIN_EXPAND_RADIUS, ROTATE_DIRECTION_LENGTH } from './motion-gestures';
 import type { ViewFace } from '~/utils/views/view-faces';
@@ -80,6 +84,8 @@ export interface ExpandGlyph {
   center: ScreenPoint;
   /** Ring radius in px. */
   r: number;
+  /** Centers of the further origins (handles mode), each with a ring of `r`. */
+  extra: ScreenPoint[];
 }
 
 /** Rotate glyph: arc with an arrow head at its end. */
@@ -141,10 +147,12 @@ function arrowGlyph(seg: MotionSegment, from: Vec2, to: Vec2, project: (p: Vec2)
   const left = { x: base.x - uy * ARROW_HALF_WIDTH_PX, y: base.y + ux * ARROW_HALF_WIDTH_PX };
   const right = { x: base.x + uy * ARROW_HALF_WIDTH_PX, y: base.y - ux * ARROW_HALF_WIDTH_PX };
   const marks: ScreenLine[] = [];
-  if (seg.easing !== 'linear') {
+  const curve = usesCurve(seg) ? seg.curve! : null;
+  if (seg.easing !== 'linear' || curve) {
     // Front position at equal time steps: dense where the front is slow.
     for (let i = 1; i <= EASING_MARK_COUNT; i++) {
-      const d = easeProgress(seg.easing, i / (EASING_MARK_COUNT + 1)) * (len - headLen);
+      const t = i / (EASING_MARK_COUNT + 1);
+      const d = (curve ? curveValue(curve, t) : easeProgress(seg.easing, t)) * (len - headLen);
       const c = { x: start.x + ux * d, y: start.y + uy * d };
       marks.push({
         x1: n(c.x - uy * EASING_MARK_HALF_PX), y1: n(c.y + ux * EASING_MARK_HALF_PX),
@@ -201,14 +209,19 @@ function rotateGlyph(seg: MotionSegment, project: (p: Vec2) => ScreenPoint): Rot
 export function glyphFor(seg: MotionSegment, project: (p: Vec2) => ScreenPoint, pxPerUnit: number): Glyph | null {
   switch (seg.kind) {
     case 'travel': return arrowGlyph(seg, seg.origin, seg.target ?? seg.origin, project);
-    case 'expand': return { kind: 'expand', center: project(seg.origin), r: (seg.radius ?? 0) * pxPerUnit };
+    case 'expand': {
+      // Random origins move every pass: only the first origin shows (the radius preview).
+      const extra = originModeOf(seg) === 'random' ? [] : expandOrigins(seg).slice(1).map(project);
+      return { kind: 'expand', center: project(seg.origin), r: (seg.radius ?? 0) * pxPerUnit, extra };
+    }
     case 'rotate': return rotateGlyph(seg, project);
     case 'pattern': {
       const line = seg.pattern?.line;
       if (!line) return null;
-      const { marks: _m, ...arrow } = arrowGlyph({ ...seg, easing: 'linear' }, line.from, line.to, project);
+      const { marks: _m, ...arrow } = arrowGlyph({ ...seg, easing: 'linear', curve: undefined }, line.from, line.to, project);
       return { ...arrow, kind: 'pattern' };
     }
+    default: return null;
   }
 }
 

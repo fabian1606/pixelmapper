@@ -17,7 +17,13 @@
 //   rotate / pattern: span = repeat and the envelope is cyclic (one turn,
 //     or one round through the ranks, per repeat). Pattern: s = folded
 //     rank / rank count (ranks resolved and folded in the host, per fixture
-//     or per head); samples without a rank stay dark.
+//     or per head); samples without a rank stay dark. Rotate (v7): `arms`
+//     beams (phase × arms) and `twist` (s + twist × distance: a spiral);
+//   pulse (v7): no space (s = 0 everywhere), the envelope runs cyclically
+//     `repeat` times over the raw (uneased) segment progress.
+//
+// Pass (Fill / Clear), the easing curve and expand with several origins
+// live in `motion_front.rs`.
 //
 // `front: spot` (Phase 5): the band value is multiplied by a falloff
 // across the motion with `width` (world units): travel = distance from
@@ -28,6 +34,7 @@ use std::collections::HashMap;
 
 use crate::blend::ElementBlend;
 use crate::distribution::{Distribution, Mode};
+use crate::motion_front::{Pass, RandomOrigins, Sequence};
 use crate::timing::window;
 use crate::view::{FacePoints, ViewFace};
 
@@ -48,15 +55,18 @@ pub enum MotionKind {
     Rotate,
     /// Order by folded ranks (cyclic; fixtures without a rank stay dark).
     Pattern,
+    /// All samples at once, no space: the envelope cycles `repeat` times.
+    Pulse,
 }
 
 impl MotionKind {
-    /// Wire id → kind (0 travel, 1 expand, 2 rotate, 3 pattern).
+    /// Wire id → kind (0 travel, 1 expand, 2 rotate, 3 pattern, 4 pulse).
     pub fn from_id(id: u8) -> Self {
         match id {
             1 => MotionKind::Expand,
             2 => MotionKind::Rotate,
             3 => MotionKind::Pattern,
+            4 => MotionKind::Pulse,
             _ => MotionKind::Travel,
         }
     }
@@ -191,6 +201,20 @@ pub struct Segment {
     /// Pattern ranks per head, by fixture index then head index (−1 = none);
     /// they win over the fixture rank of `distribution` (units head / space).
     pub head_ranks: Vec<Vec<i32>>,
+    /// What the front leaves behind (v7; travel, expand, rotate).
+    pub pass: Pass,
+    /// Rotate: evenly spaced beams (≥ 1; v7, Through only).
+    pub arms: u32,
+    /// Rotate: turns added per world unit of distance from the origin (v7, Through only).
+    pub twist: f32,
+    /// Expand: origins after `origin` (handles mode, v7).
+    pub origins: Vec<(f32, f32)>,
+    /// Expand: how `origin` + `origins` fire (v7).
+    pub sequence: Sequence,
+    /// Expand: random origins instead of `origin` + `origins` (v7).
+    pub random: Option<RandomOrigins>,
+    /// Front position over the segment's time (LUT at i / (n − 1)); empty = `easing` (v7).
+    pub curve: Vec<f32>,
 }
 
 impl Segment {
@@ -206,6 +230,8 @@ impl Segment {
                 let end = if (target.0 - origin.0).abs() + (target.1 - origin.1).abs() > 1e-6 { target } else { (origin.0 + 1.0, origin.1) };
                 Distribution { mode: Mode::Conical, origin, end, ..Default::default() }
             }
+            // No space: every sample at s = 0.
+            MotionKind::Pulse => Distribution::default(),
             MotionKind::Pattern => {
                 let derived = ranks.iter().copied().max().map(|m| (m + 1).max(0) as u32).unwrap_or(0);
                 let rank_count = rank_count.max(derived);
@@ -233,7 +259,32 @@ impl Segment {
             }
             return Some(rank as f32 / count as f32);
         }
-        Some(self.distribution.sample(x, y, fixture, 0, 1, perms).spatial)
+        if self.kind == MotionKind::Pulse {
+            return Some(0.0);
+        }
+        let s = self.distribution.sample(x, y, fixture, 0, 1, perms).spatial;
+        // Twist: the beams bend with the distance from the center (a spiral).
+        if self.kind == MotionKind::Rotate && self.pass == Pass::Through && self.twist != 0.0 {
+            let r = ((x - self.origin.0).powi(2) + (y - self.origin.1).powi(2)).sqrt();
+            let t = s + self.twist * r;
+            return Some(t - t.floor());
+        }
+        Some(s)
+    }
+
+    /// Value of the sample at (x, y) at motion progress `p`: strength ×
+    /// level × spot falloff (0 outside the window or without a rank).
+    pub fn sample(&self, p: f32, x: f32, y: f32, fixture: usize, head: usize, perms: &mut HashMap<usize, Vec<u32>>) -> f32 {
+        if self.has_many_origins() {
+            return self.expand_many(p, x, y);
+        }
+        match self.spatial(x, y, fixture, head, perms) {
+            Some(s) => {
+                let v = self.value(p, s);
+                if v > 0.0 { v * self.spot_falloff(x, y) } else { 0.0 }
+            }
+            None => 0.0,
+        }
     }
 
     /// True when the segment is a spot (travel or rotate with a width).
@@ -274,19 +325,22 @@ impl Segment {
     /// (0 outside the segment window).
     pub fn value(&self, p: f32, s: f32) -> f32 {
         let Some(local) = window(self.start, self.end, p) else { return 0.0 };
-        let q = self.easing.apply(local);
         let repeat = self.envelope.repeat.max(1) as f32;
-        let level = if matches!(self.kind, MotionKind::Rotate | MotionKind::Pattern) {
-            // Cyclic: a turning front (or a round through the ranks).
-            let phase = q * repeat - s;
-            self.envelope.level(phase - phase.floor())
-        } else {
-            let phase = q * (repeat + 1.0) - s;
-            if phase < 0.0 || phase >= repeat {
-                0.0
-            } else {
+        let level = match self.kind {
+            // No easing: the envelope cycles `repeat` times over the segment.
+            MotionKind::Pulse => {
+                let phase = local * repeat;
                 self.envelope.level(phase - phase.floor())
             }
+            _ if self.fills() => self.pass_level(self.ease(local), s),
+            MotionKind::Rotate | MotionKind::Pattern => {
+                // Cyclic: a turning front (or a round through the ranks);
+                // rotate arms divide each turn into evenly spaced beams.
+                let arms = if self.kind == MotionKind::Rotate { self.arms.max(1) as f32 } else { 1.0 };
+                let phase = (self.ease(local) * repeat - s) * arms;
+                self.envelope.level(phase - phase.floor())
+            }
+            _ => self.through_level(self.ease(local), s, repeat),
         };
         self.strength.clamp(0.0, 1.0) * level
     }
@@ -317,13 +371,7 @@ pub fn mask(segments: &[Segment], p: f32, points: &FacePoints, fixture: usize, h
             continue; // inactive elements are transparent
         }
         let (x, y) = points.get(seg.view);
-        let v = match seg.spatial(x, y, fixture, head, perms) {
-            Some(s) => {
-                let v = seg.value(p, s);
-                if v > 0.0 { v * seg.spot_falloff(x, y) } else { 0.0 }
-            }
-            None => 0.0,
-        };
+        let v = seg.sample(p, x, y, fixture, head, perms);
         match seg.blend {
             ElementBlend::Multiply => {
                 masks *= v.clamp(0.0, 1.0);

@@ -2,14 +2,16 @@ import { computed } from 'vue';
 import type { ButtonAppearance, ControllerChildBinding, LiveWidget } from '~/utils/live/types';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { useEngineStore } from '~/stores/engine-store';
+import { selectFeedbackColor } from '~/composables/live-ops/selection-ops';
 import { usePageBindings } from '~/composables/live-ops/use-page-bindings';
 import { isButtonActive } from '~/composables/live-ops/button-runtime';
+import { layerSlotLit } from '~/composables/live-ops/layer-lit';
 import { appearanceLevel, autoColor, autoLabel, sectionTrigger } from '~/utils/live/button-actions';
-import { getPresetMainColor } from '~/utils/engine/preset-color';
+import { findPresetColor, getPresetMainColor } from '~/utils/engine/preset-color';
 import { memberKey } from '~/utils/live/sections';
 import { lookupBinding, type BoundSlot, type MemberBinding } from '~/utils/live/section-bindings';
-import { rgbToHex } from '~/utils/live/led-feedback';
-import type { ControllerControl, ControllerDefinition } from '~/utils/controllers/types';
+import { ledFeedbackState, rgbToHex } from '~/utils/live/led-feedback';
+import type { ControlFeedbackState, ControllerControl, ControllerDefinition } from '~/utils/controllers/types';
 
 /**
  * Derived look of every pad of a controller twin (ADR 0005 P0).
@@ -81,6 +83,9 @@ export function useTwinPadState(opts: {
   function isSectionActive(controlId: string): boolean {
     const bound = boundSlotFor(controlId);
     if (!bound) return false;
+    // Layer slots follow the active assignments (shared computed, one Set lookup).
+    const layerLit = layerSlotLit(bound);
+    if (layerLit !== null) return layerLit;
     const key = memberKey({ widgetId: opts.widget().id, controlId });
     return store.activeSectionMembers.get(bound.membership.section.id)?.has(key) ?? false;
   }
@@ -106,21 +111,52 @@ export function useTwinPadState(opts: {
       if (bound.membership.section.color) return bound.membership.section.color;
       const c = bound.colorOverride;
       if (c) return `rgb(${c.r}, ${c.g}, ${c.b})`;
-      return getPresetMainColor(bound.preset);
+      return getPresetMainColor(bound.preset, engineStore.savedPresets);
     }
     const child = getChild(controlId);
-    return child?.color || autoColor(child?.actions, engineStore.savedPresets);
+    // A select pad turns red while its fixtures are selected.
+    return selectFeedbackColor(child?.actions) || child?.color || autoColor(child?.actions, engineStore.savedPresets);
   }
 
-  /** Same precedence as `boundColorFor`, but overrides as hex so the LED path can parse it. */
+  /**
+   * Same precedence as `boundColorFor`, but overrides as hex so the LED path
+   * can parse it, and null (→ white LED) instead of the neutral gray when a
+   * preset carries no color at all — a gray LED reads as "broken".
+   */
   function ledColorFor(controlId: string): string | null {
     const bound = boundSlotFor(controlId);
     if (bound) {
       return bound.membership.section.color
-        || (bound.colorOverride ? rgbToHex(bound.colorOverride) : getPresetMainColor(bound.preset));
+        || (bound.colorOverride ? rgbToHex(bound.colorOverride) : findPresetColor(bound.preset, engineStore.savedPresets));
     }
     const child = getChild(controlId);
-    return child?.color || autoColor(child?.actions, engineStore.savedPresets);
+    const selectColor = selectFeedbackColor(child?.actions);
+    if (selectColor) return selectColor;
+    if (child?.color) return child.color;
+    for (const a of child?.actions ?? []) {
+      if (a.action.type !== 'preset' || !a.action.presetId) continue;
+      const p = engineStore.savedPresets.find(x => x.id === a.action.presetId);
+      if (p) return findPresetColor(p, engineStore.savedPresets);
+    }
+    return null;
+  }
+
+  /**
+   * Whether a pad does anything: a bound section slot, an action that is not
+   * "none", or an own color. Unassigned pads stay dark on the hardware.
+   */
+  function isPadAssigned(controlId: string): boolean {
+    if (boundSlotFor(controlId)) return true;
+    const child = getChild(controlId);
+    if (!child) return false;
+    if (child.color) return true;
+    return child.actions?.some(a => a.action.type !== 'none') ?? false;
+  }
+
+  /** LED state of a pad right now (color × level; dark when unassigned). */
+  function ledStateFor(controlId: string, nowMs = performance.now()): ControlFeedbackState {
+    if (!isPadAssigned(controlId)) return 'off';
+    return ledFeedbackState(ledColorFor(controlId), padLevel(controlId, nowMs), isPadActive(controlId));
   }
 
   /** Look of a pad: its section's shared one for members, its own otherwise. */
@@ -160,6 +196,8 @@ export function useTwinPadState(opts: {
     isFlashControl,
     boundColorFor,
     ledColorFor,
+    isPadAssigned,
+    ledStateFor,
     padAppearance,
     isPadActive,
     padLevel,

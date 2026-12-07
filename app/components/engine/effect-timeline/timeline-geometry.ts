@@ -125,9 +125,11 @@ export const KIND_NAMES: Record<string, string> = {
   expand: 'Expand',
   rotate: 'Rotate',
   pattern: 'Pattern',
+  pulse: 'Pulse',
   noise: 'Noise',
   sparkle: 'Sparkle',
-  strobe: 'Strobe',
+  // Stored kind id `strobe`, shown as Wave (texture package).
+  strobe: 'Wave',
 };
 
 // ── Shapes ───────────────────────────────────────────────────────────────────
