@@ -19,6 +19,7 @@ import type { ComputedRef, Ref } from 'vue';
 import { updateSegment } from '~/utils/effects/effect-edits';
 import type { Effect, MotionSegment, Vec2 } from '~/utils/effects/types';
 import type { ViewFace } from '~/utils/views/view-faces';
+import type { WorldBounds } from './motion-gestures';
 import { addOriginPatch, editsOrigins, isOriginDeleteKey, moveOriginPatch, ORIGIN_LABELS, originCount, removeOriginPatch } from './expand-origins';
 
 /** What the composable needs from the overlay. */
@@ -29,6 +30,8 @@ export interface ExpandOriginsDeps {
   update: (mutator: (e: Effect) => Effect, label: string) => void;
   /** Current canvas face (clamping). */
   face: () => ViewFace;
+  /** World the points are clamped into (room grown around the effect's fixtures); unit room when absent. */
+  bounds?: () => WorldBounds;
   /** Pointer event → normalized world. */
   worldAt: (e: MouseEvent) => Vec2;
   /** Overlay root (key target check) and whether it is on screen. */
@@ -92,7 +95,7 @@ export function useExpandOrigins(deps: ExpandOriginsDeps) {
     const seg = deps.selectedSegment.value;
     if (e.button !== 0 || !e.altKey || !editsOrigins(seg)) return false;
     consume(e);
-    const patch = addOriginPatch(seg, deps.worldAt(e), deps.face());
+    const patch = addOriginPatch(seg, deps.worldAt(e), deps.face(), deps.bounds?.());
     deps.update(effect => updateSegment(effect, seg.id, patch), ORIGIN_LABELS.add);
     picked.value = { segId: seg.id, index: patch.origins!.length };
     return true;
@@ -117,7 +120,7 @@ export function useExpandOrigins(deps: ExpandOriginsDeps) {
 
   /** Segment fields while origin `index` is dragged to `p` (normalized world). */
   function dragPatch(seg: MotionSegment, index: number, p: Vec2): Partial<MotionSegment> {
-    return moveOriginPatch(seg, index, p, deps.face());
+    return moveOriginPatch(seg, index, p, deps.face(), deps.bounds?.());
   }
 
   /** Backspace / Delete (document capture): removes the selected origin before the segment delete gate. */

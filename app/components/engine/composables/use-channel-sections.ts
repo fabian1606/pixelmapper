@@ -48,6 +48,11 @@ export function useChannelSections(
 
     for (const f of fixtures) {
       const usedKeysInFixture = new Set<string>();
+      // Last dedup index handed out per base key in this fixture: the search
+      // resumes there (keys are only added, so the first free index never
+      // moves back) instead of rescanning `::dedup1…` for every repeat —
+      // a 170-head strip repeats RED / GREEN / BLUE 170 times each.
+      const lastDedup = new Map<string, number>();
 
       for (let i = 0; i < f.channels.length; i++) {
         const ch = f.channels[i];
@@ -65,11 +70,13 @@ export function useChannelSections(
 
         const baseKey = `${ch.type}::${normalizedName}::${capSig}`;
 
-        let finalKey = baseKey;
-        let dedup = 1;
+        // Index 0 = the base key itself, n = `${baseKey}::dedup${n}`.
+        let dedup = lastDedup.get(baseKey) ?? 0;
+        let finalKey = dedup === 0 ? baseKey : `${baseKey}::dedup${dedup}`;
         while (usedKeysInFixture.has(finalKey)) {
-          finalKey = `${baseKey}::dedup${dedup++}`;
+          finalKey = `${baseKey}::dedup${++dedup}`;
         }
+        lastDedup.set(baseKey, dedup);
         usedKeysInFixture.add(finalKey);
 
         if (!allChannels.has(finalKey)) {

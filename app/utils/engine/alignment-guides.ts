@@ -194,7 +194,11 @@ export function resolveAlignmentContext(
   visibleFixtureIds: Set<string | number>,
 ): Array<{ id: string | number; fixtures: Fixture[] }> {
   const allFixtures: Fixture[] = [];
-  for (const node of sceneNodes) allFixtures.push(...nodeFixtures(node));
+  for (const node of sceneNodes) {
+    // A fixture stands for itself (no one-element array per node).
+    if (isGroup(node)) allFixtures.push(...nodeFixtures(node));
+    else allFixtures.push(node);
+  }
   const dragged = collectDraggedFixtureIds(allFixtures, selectedIds);
 
   const visibleOthers = allFixtures.filter(f => visibleFixtureIds.has(f.id) && !dragged.has(f.id));
@@ -209,6 +213,12 @@ export function resolveAlignmentContext(
 
     out = [];
     for (const sib of siblings) {
+      if (!isGroup(sib)) {
+        // A lone fixture: the same checks as below, its array only when it is a candidate.
+        if (dragged.has(sib.id) || !visibleFixtureIds.has(sib.id)) continue;
+        out.push({ id: sib.id, fixtures: [sib] });
+        continue;
+      }
       const fixtures = nodeFixtures(sib);
       // Skip nodes that move with the drag (selected, or cross-group
       // multi-select pulled one of their fixtures into the drag).
@@ -274,26 +284,45 @@ export function buildAlignmentSession(
   const targetCandidate: Int32Array[] = [];
   const targetKind: Int8Array[] = [];
   for (let a = 0; a < axisCount; a++) {
-    const entries: Array<{ v: number; c: number; k: number }> = [];
+    // Entries in insertion order (candidate order; center before its edges),
+    // in typed columns instead of one object per entry.
+    let n = 0;
+    for (let ci = 0; ci < candidates.length; ci++) n += candidates[ci]!.points.length > 1 ? 3 : 1;
+    const vals = new Float64Array(n);
+    const cand = new Int32Array(n);
+    const kind = new Int8Array(n);
+    let at = 0;
     for (let ci = 0; ci < candidates.length; ci++) {
-      const cand = candidates[ci]!;
-      entries.push({ v: cand.center[a]!, c: ci, k: 0 });
-      if (cand.points.length > 1) {
+      const c = candidates[ci]!;
+      vals[at] = c.center[a]!; cand[at] = ci; kind[at] = 0; at++;
+      if (c.points.length > 1) {
         let min = Infinity, max = -Infinity;
-        for (const p of cand.points) {
+        for (const p of c.points) {
           if (p[a]! < min) min = p[a]!;
           if (p[a]! > max) max = p[a]!;
         }
         if (max > min) {
-          entries.push({ v: min, c: ci, k: 1 });
-          entries.push({ v: max, c: ci, k: 1 });
+          vals[at] = min; cand[at] = ci; kind[at] = 1; at++;
+          vals[at] = max; cand[at] = ci; kind[at] = 1; at++;
         }
       }
     }
-    entries.sort((p, q) => p.v - q.v);
-    targetValues.push(Float64Array.from(entries, e => e.v));
-    targetCandidate.push(Int32Array.from(entries, e => e.c));
-    targetKind.push(Int8Array.from(entries, e => e.k));
+    // Stable sort by value (ties keep insertion order, as the former object sort).
+    const order = new Uint32Array(at);
+    for (let i = 0; i < at; i++) order[i] = i;
+    order.sort((p, q) => (vals[p]! - vals[q]!) || (p - q));
+    const sortedValues = new Float64Array(at);
+    const sortedCandidate = new Int32Array(at);
+    const sortedKind = new Int8Array(at);
+    for (let i = 0; i < at; i++) {
+      const e = order[i]!;
+      sortedValues[i] = vals[e]!;
+      sortedCandidate[i] = cand[e]!;
+      sortedKind[i] = kind[e]!;
+    }
+    targetValues.push(sortedValues);
+    targetCandidate.push(sortedCandidate);
+    targetKind.push(sortedKind);
   }
 
   const draggedOffsets: number[][] = [];
@@ -337,16 +366,84 @@ function nearestIndex(arr: Float64Array, x: number): number {
   return x - arr[i - 1]! <= arr[i]! - x ? i - 1 : i;
 }
 
-/** Appends points not already present (coordinate-wise within eps) — keeps rows/marks duplicate-free. */
-function pushUnique(arr: number[][], pts: number[][], eps: number): void {
+/** Arrays above this length get a cell index for `pushUnique` (below: the plain scan). */
+const UNIQUE_SCAN_MAX = 16;
+
+/** Cell index of a `pushUnique` array: cell size, points per cell key. */
+interface UniqueIndex {
+  cell: number;
+  cells: Map<string, number[][]>;
+}
+
+/** Cell indexes of the arrays `pushUnique` filled (rows of a long fixture line). */
+const uniqueIndexes = new WeakMap<number[][], UniqueIndex>();
+
+/** Cell key of a point (one cell per `cell` along every axis). */
+function cellKey(p: number[], cell: number, offsets?: number[]): string {
+  let key = '';
+  for (let i = 0; i < p.length; i++) key += `${Math.floor(p[i]! / cell) + (offsets ? offsets[i]! : 0)},`;
+  return key;
+}
+
+/** True when `p` and `q` are equal coordinate-wise within eps (the `pushUnique` rule). */
+function samePoint(p: number[], q: number[], eps: number): boolean {
+  for (let i = 0; i < p.length; i++) {
+    if (Math.abs(p[i]! - q[i]!) > eps + 1e-9) return false;
+  }
+  return true;
+}
+
+/** Neighbour offsets per dimension count (built once). */
+const offsetsByDims = new Map<number, number[][]>();
+
+/** All neighbour offsets (-1, 0, 1 per axis) for `dims` axes. */
+function neighbourOffsets(dims: number): number[][] {
+  let out = offsetsByDims.get(dims);
+  if (out) return out;
+  out = [[]];
+  for (let d = 0; d < dims; d++) out = out.flatMap(o => [[...o, -1], [...o, 0], [...o, 1]]);
+  offsetsByDims.set(dims, out);
+  return out;
+}
+
+/**
+ * Appends points not already present (coordinate-wise within eps) — keeps
+ * rows/marks duplicate-free. Long arrays (a row of hundreds of aligned
+ * fixtures) are indexed by cells of the tolerance, so a point is compared
+ * with the points of its neighbouring cells only: the same answer as the
+ * plain scan (every point within the tolerance lies in a neighbouring
+ * cell), without the quadratic cost per drag frame.
+ */
+export function pushUnique(arr: number[][], pts: number[][], eps: number): void {
+  // Twice the tolerance: points within it are never more than one cell apart, rounding included.
+  const cell = 2 * (eps + 1e-9);
+  let index = uniqueIndexes.get(arr);
   outer: for (const p of pts) {
-    for (const q of arr) {
-      let same = true;
-      for (let i = 0; i < p.length; i++) {
-        if (Math.abs(p[i]! - q[i]!) > eps + 1e-9) { same = false; break; }
+    if (!index && arr.length >= UNIQUE_SCAN_MAX && p.every(Number.isFinite) && arr.every(q => q.every(Number.isFinite))) {
+      index = { cell, cells: new Map() };
+      for (const q of arr) {
+        const key = cellKey(q, cell);
+        const at = index.cells.get(key);
+        if (at) at.push(q);
+        else index.cells.set(key, [q]);
       }
-      if (same) continue outer;
+      uniqueIndexes.set(arr, index);
     }
+    if (index && index.cell === cell && p.every(Number.isFinite)) {
+      for (const off of neighbourOffsets(p.length)) {
+        const near = index.cells.get(cellKey(p, cell, off));
+        if (near) for (const q of near) if (samePoint(p, q, eps)) continue outer;
+      }
+      arr.push(p);
+      const key = cellKey(p, cell);
+      const at = index.cells.get(key);
+      if (at) at.push(p);
+      else index.cells.set(key, [p]);
+      continue;
+    }
+    // Plain scan (short arrays, non-finite coordinates, another tolerance).
+    if (index) { uniqueIndexes.delete(arr); index = undefined; }
+    for (const q of arr) if (samePoint(p, q, eps)) continue outer;
     arr.push(p);
   }
 }

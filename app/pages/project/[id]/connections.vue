@@ -9,6 +9,7 @@ import { storeToRefs } from 'pinia';
 import type { Connector } from '@pixelmapper/extension-api';
 import { useConnectionsStore } from '~/stores/connections-store';
 import { useEngineStore } from '~/stores/engine-store';
+import { useUniverseOptions } from '~/composables/use-universe-options';
 import { useControllerStore } from '~/stores/controller-store';
 import { useLiveBusStore, TAB_SESSION_ID } from '~/stores/live-bus-store';
 import { listControllerDefinitions, getControllerDefinition } from '~/utils/controllers/catalog';
@@ -94,9 +95,12 @@ function addConnector(type: string) {
   store.add(reg.def.create(crypto.randomUUID()));
 }
 
+/** Used universes as a set (O(1) per overview chip). */
+const { usedUniverseSet } = useUniverseOptions();
+
 /** Check if a universe is used by any fixture. */
 function isUniverseUsed(u: number): boolean {
-  return usedUniverses.value.includes(u);
+  return usedUniverseSet.value.has(u);
 }
 </script>
 

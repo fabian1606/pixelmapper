@@ -1,7 +1,8 @@
 /**
  * Package pipeline: compile → instrument → transpile UI → hash.
  */
-import { ASC_VERSION, compile, type Diagnostic } from './compile';
+import { exportNeverAllocates } from './alloc-scan';
+import { ASC_VERSION, compile, type AscRuntime, type Diagnostic } from './compile';
 import { hashPackage } from './hash';
 import { instrument } from './instrument';
 import { validateManifest } from './manifest';
@@ -9,7 +10,7 @@ import { transpileUi } from './ui';
 import type { ContentPluginManifest, ContentPluginPackage } from './types';
 
 /** Version of this toolchain package. */
-export const TOOLCHAIN_VERSION = '1.0.0';
+export const TOOLCHAIN_VERSION = '1.1.0';
 
 /** Exact toolchain identity stored in packages; recompile-verification requires a match. */
 export const TOOLCHAIN_ID = `pm-toolchain@${TOOLCHAIN_VERSION}+asc@${ASC_VERSION}`;
@@ -20,6 +21,18 @@ export interface BuildResult {
   diagnostics: Diagnostic[];
 }
 
+/** `compile` + `instrument` with one runtime (`instrumented` null on errors). */
+async function compileInstrumented(files: Record<string, string>, runtime: AscRuntime): Promise<{ instrumented: Uint8Array | null; diagnostics: Diagnostic[] }> {
+  const { wasm, diagnostics } = await compile({ files, runtime });
+  if (!wasm) return { instrumented: null, diagnostics };
+  try {
+    return { instrumented: instrument(wasm).wasm, diagnostics };
+  }
+  catch (err) {
+    return { instrumented: null, diagnostics: [...diagnostics, { severity: 'error', message: `instrumentation failed: ${(err as Error).message}` }] };
+  }
+}
+
 /**
  * Builds a content-addressed package from a manifest and sources
  * (`modifier.ts`, optional `ui.ts` named by `manifest.ui.panel`).
@@ -28,16 +41,17 @@ export async function buildPackage(manifest: ContentPluginManifest, source: Reco
   const mv = validateManifest(manifest);
   if (!mv.ok) return { pkg: null, diagnostics: mv.errors.map(message => ({ severity: 'error', message: `manifest: ${message}` })) };
 
-  const { wasm, diagnostics } = await compile({ files: { 'modifier.ts': source['modifier.ts'] ?? '' } });
-  if (!wasm) return { pkg: null, diagnostics };
-
-  let instrumented: Uint8Array;
-  try {
-    instrumented = instrument(wasm).wasm;
+  // Runtime choice: `minimal` when neither `pm_render` nor `pm_prepare` can
+  // reach the allocator (then no managed object is created after start-up,
+  // no collection would ever run, and both runtimes behave the same), else
+  // `incremental` with automatic collection, exactly as before.
+  const files = { 'modifier.ts': source['modifier.ts'] ?? '' };
+  let built = await compileInstrumented(files, 'minimal');
+  if (!built.instrumented || !(exportNeverAllocates(built.instrumented, 'pm_render') && exportNeverAllocates(built.instrumented, 'pm_prepare'))) {
+    built = await compileInstrumented(files, 'incremental');
   }
-  catch (err) {
-    return { pkg: null, diagnostics: [...diagnostics, { severity: 'error', message: `instrumentation failed: ${(err as Error).message}` }] };
-  }
+  const { instrumented, diagnostics } = built;
+  if (!instrumented) return { pkg: null, diagnostics };
 
   let uiJs: string | undefined;
   if (manifest.ui) {

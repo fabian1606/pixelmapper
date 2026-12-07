@@ -1,6 +1,7 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { LocalProjectMeta, OutboxEntry, ProjectStore } from '~/utils/persistence/project-store';
-import { loadProject as loadRemoteProject, type RemoteChange, type RemoteClient, type RemoteError, type RemoteResult } from '~/utils/sync/remote-api';
+import { type RemoteChange, type RemoteClient, type RemoteError, type RemoteResult } from '~/utils/sync/remote-api';
+import { loadProjectDoc } from '~/utils/sync/remote-api-load';
 import type { BaseState } from '~/utils/sync/sync-context';
 import { SyncPosition, unpackSnapshot, type StoredSyncSnapshot } from '~/utils/sync/sync-position';
 import { pullAll } from '~/utils/sync/sync-transport';
@@ -17,7 +18,7 @@ import { pullAll } from '~/utils/sync/sync-transport';
 export interface LocalOpenData {
   meta: LocalProjectMeta | null;
   /** Snapshot to apply (working, else base). */
-  snapshot: ProjectSnapshot;
+  snapshot: SnapshotDoc;
   /** Server changes the snapshot reflects. */
   position: SyncPosition;
   /** Outbox rows the snapshot does not reflect yet (replay after apply). */
@@ -65,7 +66,8 @@ export async function readLocalProject(store: ProjectStore, projectId: string): 
 
 /** Server state needed to build the first local copy. */
 export interface DownloadedProject {
-  snapshot: ProjectSnapshot | null;
+  /** Server snapshot as a doc (read as a stream, one scene node at a time). */
+  doc: SnapshotDoc | null;
   snapshotSequence: number;
   /** Complete change tail after the snapshot (ascending). */
   tail: RemoteChange[];
@@ -79,9 +81,9 @@ export interface DownloadedProject {
  * empty (the old client read `snapshot.sequence_number`, which does not exist).
  */
 export async function downloadProject(client: RemoteClient, projectId: string): Promise<RemoteResult<DownloadedProject>> {
-  const res = await loadRemoteProject(client, projectId);
+  const res = await loadProjectDoc(client, projectId);
   if (!res.ok) return res;
-  const { snapshot, snapshotSequence, tail, tailTruncated } = res.data;
+  const { doc, snapshotSequence, tail, tailTruncated } = res.data;
   const all = [...tail];
   let cursor = tail.length > 0 ? tail[tail.length - 1]!.sequenceNumber : snapshotSequence;
   if (tailTruncated) {
@@ -91,7 +93,7 @@ export async function downloadProject(client: RemoteClient, projectId: string): 
     for (const c of more.data.changes) if (!c.changeId || !ids.has(c.changeId)) all.push(c);
     cursor = Math.max(cursor, more.data.nextAfterSequence);
   }
-  return { ok: true, data: { snapshot, snapshotSequence, tail: all, cursor } };
+  return { ok: true, data: { doc, snapshotSequence, tail: all, cursor } };
 }
 
 /** Position of a freshly downloaded project: snapshot floor + tail ids. */

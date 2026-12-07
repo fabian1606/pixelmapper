@@ -249,8 +249,28 @@ export class EffectEngine {
     this.host.canvas.post('canvas.resize', { viewportW: w, viewportH: h });
   }
 
-  public syncCanvasFixtures(json: string): void {
-    this.host.canvas.post('canvas.sync_fixtures', { json });
+  /**
+   * Fixture scene of the editor canvas: the complete payload of
+   * `canvas-scene-encoder.ts`. A payload with `references` (records the
+   * canvas holds) is not kept for respawns: a new canvas could not resolve them.
+   */
+  public syncCanvasScene(payload: Uint8Array, references = false): void {
+    if (references) this.host.canvas.send('canvas.sync_scene', { payload });
+    else this.host.canvas.post('canvas.sync_scene', { payload });
+  }
+
+  /** Position-only record changes of the editor canvas scene (`takeMoves`); not kept for respawns. */
+  public moveCanvasScene(payload: Uint8Array): void {
+    this.host.canvas.send('canvas.move_scene', { payload });
+  }
+
+  /**
+   * Changed records of the editor canvas scene (`canvas-scene-encoder.ts`
+   * `update`), applied on top of the last complete payload. Not kept for
+   * respawns: a new canvas gets the complete payload from the editor.
+   */
+  public patchCanvasScene(patch: Uint8Array): void {
+    this.host.canvas.send('canvas.patch_scene', { payload: patch });
   }
 
   public setCanvasCamera(x: number, y: number, scale: number): void {
@@ -276,8 +296,12 @@ export class EffectEngine {
     });
   }
 
-  public setCanvasSelected(ids: Array<string | number>): void {
-    this.host.canvas.post('canvas.set_selected', { ids });
+  /**
+   * Selection change of the editor canvas by record key (`selectionDelta`).
+   * Not kept for respawns: a new canvas gets the whole selection (`reset`).
+   */
+  public setCanvasSelectedKeys(added: Uint32Array, removed: Uint32Array, reset: boolean): void {
+    this.host.canvas.send('canvas.set_selected_keys', { added, removed, reset });
   }
 
   public setCanvasRemoteSelections(json: string): void {

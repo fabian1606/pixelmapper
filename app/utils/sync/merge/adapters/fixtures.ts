@@ -3,6 +3,7 @@ import type { EntityId, MergeConflict } from '../types';
 import { deepClone } from '../values';
 import { registerRebaseAdapter, type RebaseAdapter, type RebaseState } from './registry';
 import { findFixture, findWidgetAnywhere, mergeField, ok, skip } from './helpers';
+import { fixtureFromIndex, indexSceneNodes, lazyFindById } from './node-index';
 
 /**
  * Rebase adapters for per-fixture property commands (channel-level ones
@@ -52,11 +53,15 @@ function rebasePerFixture<T extends { id: EntityId }>(
   const conflicts: MergeConflict[] = [];
   const before: T[] = [];
   const after: T[] = [];
+  // Per-call indexes: one tree walk and one pass over `before` instead of a
+  // walk / scan per entry (first match wins, like `findNode` / `find`).
+  const nodes = indexSceneNodes(state.sceneNodes);
+  const baseOf = lazyFindById(payload.before);
   for (const entry of payload.after ?? []) {
-    const fixture = findFixture(state, entry.id);
+    const fixture = fixtureFromIndex(nodes, entry.id);
     if (!fixture) continue;
     // No recorded base → treat as added on both sides (local wins field-wise).
-    const base = payload.before?.find(b => b.id === entry.id);
+    const base = baseOf(entry.id);
     const remote = read(fixture, entry);
     before.push(remote);
     after.push(mergeField(base, entry, remote, entry.id, [entry.id], conflicts) as T);
@@ -114,7 +119,8 @@ export const setExtensionDataAdapter: RebaseAdapter = (payload, { current }) => 
 
 /** `fixture.drag` live-op: drop entries whose fixture is gone. */
 export const fixtureDragAdapter: RebaseAdapter = (payload: { fixtures: PositionEntry[] }, { current }) => {
-  const fixtures = (payload.fixtures ?? []).filter(e => findFixture(current, e.id));
+  const nodes = indexSceneNodes(current.sceneNodes);
+  const fixtures = (payload.fixtures ?? []).filter(e => fixtureFromIndex(nodes, e.id));
   return fixtures.length ? ok({ ...payload, fixtures }) : skip(payload, 'dragged fixtures no longer exist');
 };
 

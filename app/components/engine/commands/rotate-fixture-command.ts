@@ -1,6 +1,7 @@
 import type { Command } from '../composables/use-history';
 import type { Fixture } from '../../../utils/engine/core/fixture';
 import { type SerializableCommand, registerCommand } from './serializable-command';
+import { createIdLookup } from '~/utils/engine/id-index';
 
 export interface FixtureRotationSnapshot {
     id: string | number;
@@ -37,10 +38,22 @@ export class RotateFixtureCommand implements SerializableCommand {
         return { before: this.stateBefore, after: this.stateAfter };
     }
 
+    /** Fixtures changed by the last execute / undo. */
+    private rotated: Fixture[] = [];
+
+    /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+    touchedFixtures(): Fixture[] {
+        return this.rotated;
+    }
+
     private applyState(state: FixtureRotationSnapshot[]) {
+        // One id index per apply (was a fixture scan per snapshot).
+        const byId = createIdLookup(this.allFixtures, state.length);
+        this.rotated = [];
         for (const snapshot of state) {
-            const fixture = this.allFixtures.find(f => f.id === snapshot.id);
+            const fixture = byId(snapshot.id);
             if (fixture) {
+                this.rotated.push(fixture);
                 fixture.rotation = snapshot.rotation;
                 if (snapshot.tiltX !== undefined) fixture.tiltX = snapshot.tiltX;
                 if (snapshot.rollZ !== undefined) fixture.rollZ = snapshot.rollZ;
@@ -53,8 +66,7 @@ export class RotateFixtureCommand implements SerializableCommand {
 }
 
 registerCommand('RotateFixture', (payload, ctx) => {
-    const fixtures = ctx.flatFixtures.filter(f =>
-        payload.after.some((s: FixtureRotationSnapshot) => s.id === f.id)
-    );
+    const afterIds = new Set(payload.after.map((s: FixtureRotationSnapshot) => s.id));
+    const fixtures = ctx.flatFixtures.filter(f => afterIds.has(f.id));
     return new RotateFixtureCommand(fixtures, payload.before, payload.after);
 });

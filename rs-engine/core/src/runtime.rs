@@ -97,12 +97,49 @@ pub enum RuntimeError {
 /// Index into the plugin table of the current modifiers packet.
 pub type PluginRef = u32;
 
+/// The samples of one render call, produced on demand: a runtime asks for
+/// any sub-range, in any order and from several threads at once, and gets
+/// the complete samples (static and per-frame fields), so it can write them
+/// straight into plugin memory instead of copying a prepared buffer.
+pub trait SampleFill: Sync {
+    /// Number of samples of the call.
+    fn count(&self) -> usize;
+    /// Writes samples `start..start + dst.len()` into `dst`.
+    fn write(&self, start: usize, dst: &mut [Sample]);
+}
+
+/// A prepared sample buffer is a fill source too (tests, `render`).
+impl SampleFill for &[Sample] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn write(&self, start: usize, dst: &mut [Sample]) {
+        dst.copy_from_slice(&self[start..start + dst.len()]);
+    }
+}
+
 /// Executes modifier plugins.
 pub trait ModifierRuntime {
     /// (Re)binds `instance` to `plugin` with `params` (on load and param change).
     fn prepare(&mut self, instance: u32, plugin: PluginRef, params: &[f32]) -> Result<(), RuntimeError>;
     /// Renders `samples` into `out` (samples.len() × arity values).
     fn render(&mut self, instance: u32, ctx: &FrameCtx, samples: &[Sample], arity: usize, out: &mut [f32]) -> Result<(), RuntimeError>;
+    /// Renders the samples of `fill` into `out` (count × arity values), the
+    /// engine's per-frame entry point. `parallel`: the engine renders on the
+    /// native thread pool, so the runtime may spread the call over it; the
+    /// result must equal the serial call bit for bit. `None` = not
+    /// supported: the engine then fills a sample buffer itself and calls
+    /// `render` (the default; the browser runtime and test runtimes).
+    fn render_fill(&mut self, _instance: u32, _ctx: &FrameCtx, _fill: &dyn SampleFill, _arity: usize, _out: &mut [f32], _parallel: bool) -> Option<Result<(), RuntimeError>> {
+        None
+    }
+    /// True when every successful `render_fill` writes all count × arity
+    /// output values: the engine then hands it the output buffer without
+    /// zeroing it first (a runtime that may leave values unwritten keeps
+    /// the zeroed buffer, the default).
+    fn fill_writes_every_output(&self) -> bool {
+        false
+    }
     /// Frees an instance that is no longer used.
     fn release(&mut self, _instance: u32) {}
 }

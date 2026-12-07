@@ -1,7 +1,8 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { ProjectStore } from '~/utils/persistence/project-store';
 import type { OutboxAccess } from '~/utils/sync/sync-context';
 import { packSnapshot, type SyncPosition } from '~/utils/sync/sync-position';
+import { runSliced } from '~/utils/sync/snapshot-doc/yield-task';
 
 /**
  * Debounced writer of the working snapshot (ADR 0004 §3.1: base + pending
@@ -13,6 +14,11 @@ import { packSnapshot, type SyncPosition } from '~/utils/sync/sync-position';
  * capturing, all queued outbox rows are written: a row that is not in the
  * store yet would otherwise get an `order` above the recorded one and be
  * applied twice on the next open.
+ *
+ * At scale (1M channels) the capture is a `SnapshotDoc` built from cached
+ * per-fixture fragments: stale fragments are rebuilt beforehand in short
+ * slices (`prewarm`), so the synchronous capture only re-serializes what
+ * changed meanwhile, and the store writes only the changed chunks.
  */
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -20,8 +26,15 @@ import { packSnapshot, type SyncPosition } from '~/utils/sync/sync-position';
 export interface WorkingWriterDeps {
   projectId: string;
   store: ProjectStore;
-  /** Plain snapshot of the live state. */
-  capture(): ProjectSnapshot;
+  /** Doc of the live state (synchronous). */
+  capture(): SnapshotDoc;
+  /**
+   * Rebuilds stale fixture fragments until `deadline` (`performance.now()`
+   * value); true when nothing is stale. Called in slices before `capture`.
+   */
+  prewarm?(deadline: number): boolean;
+  /** Re-verifies fragments until `deadline` (changes made without a hint). */
+  scrub?(deadline: number): void;
   /** Live sync position (null for local-only projects). */
   position(): SyncPosition | null;
   /** Highest outbox order reflected by the live state. */
@@ -46,6 +59,11 @@ export interface WorkingSnapshotWriter {
 /** Writes per project are serialized across writer instances. */
 let writeChain: Promise<void> = Promise.resolve();
 
+/** Budget of the scrub per write (ms). */
+const SCRUB_MS = 2;
+
+
+
 // ── Factory ──────────────────────────────────────────────────────────────────
 
 export function createWorkingSnapshotWriter(deps: WorkingWriterDeps): WorkingSnapshotWriter {
@@ -65,11 +83,15 @@ export function createWorkingSnapshotWriter(deps: WorkingWriterDeps): WorkingSna
   /** Capture and store; never throws. */
   async function write(touchMeta: boolean): Promise<void> {
     try {
+      // Rebuild stale fragments in slices first (a full revalidation after an
+      // unknown change is ~1 s at 1M channels; never in one piece).
+      if (deps.prewarm) await runSliced(deps.prewarm, () => disposed);
       // Make queued outbox rows durable so their orders are known.
       if (deps.outbox) {
         for (let i = 0; i < 10 && deps.outbox.unconfirmed().length > 0; i++) await deps.outbox.flush();
       }
       // Synchronous from here until the snapshot is captured.
+      deps.scrub?.(performance.now() + SCRUB_MS);
       const snapshot = deps.capture();
       const stored = packSnapshot(snapshot, deps.position(), deps.outboxOrder());
       await deps.store.putWorkingSnapshot(deps.projectId, stored);

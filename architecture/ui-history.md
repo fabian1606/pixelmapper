@@ -35,6 +35,35 @@ All user actions that mutate fixture data go through a `Command` pushed to `useH
 | `RemoveLinkCommand` | "Remove from Group" on a sidebar link row |
 | `MakePrimaryCommand` | "Make Primary Group" on a link row: swaps the fixture node and the link |
 
+### Scaling rules for commands (1M channels / ~333k fixtures)
+
+Commands and gesture handlers must stay linear in the size of the edit:
+
+- Resolve ids through one index per operation (`~/utils/engine/id-index.ts`:
+  `indexById` = first match like `find`, `indexPositions` = like `indexOf`,
+  `createIdLookup` = plain `find` for a handful of lookups). Never `find`
+  over all fixtures per snapshot / changed channel.
+- UI, gesture and live-op code that looks up fixtures of the store's live
+  list uses the engine store's index (`getFixtureById`, `fixtureIndexOf`,
+  `usedUniverseSet`) through `~/utils/engine/live-fixture-lookup.ts`
+  (`createFixtureListLookup`, `createLiveIdLookup`, `liveFixtureByStringId`
+  for `String(id)` matches): the store index when the list IS the live
+  `flatFixtures`, the plain scan / per-call index otherwise (replay
+  contexts, snapshots, tests). Commands keep `id-index.ts` (their list is
+  the replay context's). Sidebar shift-range selection reads a cached
+  visible-row index (`visible-row-order.ts`, rebuilt per tree change /
+  `groupExpandVersion`).
+- Edit sibling lists in bulk (`~/utils/engine/scene-tree-batch.ts`:
+  `positionsInContainers`, `removeFromContainers`, `insertAscending`) and
+  links via `FixtureGroup.addLinks` / `removeLinks` / `insertLinksAt` /
+  `removeChildren`, `nonMembers`, `indexNodesById`. They give the same end
+  state as the per-node sequence and replay that sequence for odd inputs.
+- Per-channel snapshot copies use `jsonRoundTrip` (`~/utils/json-clone.ts`),
+  the JSON round trip without the string.
+- Scaling tests (`*-scaling.test.ts`, `*-equivalence.test.ts`) keep the old
+  per-item code as reference and assert time budgets from
+  `linearBudgetMs` (`~/utils/engine/perf-test-helpers.ts`).
+
 ### SetChannelValuesCommand Flow
 
 1. On `mousedown`: take a deep snapshot of the affected channel's `ChaserConfig`.

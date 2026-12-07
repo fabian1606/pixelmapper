@@ -16,6 +16,14 @@ export const SAMPLE_FIELDS = 20;
 export const ABI_VERSION = 103;
 /** Maximum memory pages of a plugin (16 MiB). */
 export const MAX_PAGES = 256;
+/**
+ * Samples per `pm_render` call. A frame with more samples is rendered in
+ * consecutive chunks (same ctx, one budget for the whole frame), so the
+ * host buffers in plugin memory stay ~1.3 MB at any sample count. Safe
+ * because `pm_render` is a per-sample loop over a pure `Modifier.render`
+ * (ADR §6.6). Mirrored by `RuntimeConfig::chunk_samples` (wasmtime).
+ */
+export const RENDER_CHUNK_SAMPLES = 16_384;
 /** Imports a plugin module may declare. */
 export const ALLOWED_IMPORTS: readonly string[] = ['env.abort', 'env.memory', 'pm.budget', 'pm.log'];
 
@@ -55,6 +63,8 @@ export interface PluginRuntimeOptions {
   budgetBase?: number;
   /** Additional budget per sample (default 2 000). */
   budgetPerSample?: number;
+  /** Samples per `pm_render` call (default `RENDER_CHUNK_SAMPLES`; tests use small chunks). */
+  chunkSamples?: number;
   /** Receives `pm.log` messages (rate-limited by the caller); omitted = ignored. */
   log?: (message: string) => void;
 }
@@ -100,7 +110,7 @@ export class PluginInstance {
     private readonly exports: AbiExports,
     private readonly memory: WebAssembly.Memory,
     private readonly budget: BudgetState,
-    private readonly opts: Required<Pick<PluginRuntimeOptions, 'budgetBase' | 'budgetPerSample'>>,
+    private readonly opts: Required<Pick<PluginRuntimeOptions, 'budgetBase' | 'budgetPerSample' | 'chunkSamples'>>,
   ) {}
 
   /** Builds the import object and the budget/abort hooks. */
@@ -178,7 +188,11 @@ export class PluginInstance {
 
   /** Budget limits with defaults. */
   private static limits(opts: PluginRuntimeOptions) {
-    return { budgetBase: opts.budgetBase ?? 50_000, budgetPerSample: opts.budgetPerSample ?? 2_000 };
+    return {
+      budgetBase: opts.budgetBase ?? 50_000,
+      budgetPerSample: opts.budgetPerSample ?? 2_000,
+      chunkSamples: Math.max(1, Math.floor(opts.chunkSamples ?? RENDER_CHUNK_SAMPLES)),
+    };
   }
 
   /** Runs `fn` translating wasm errors into `PluginTrap` (static variant). */
@@ -223,24 +237,36 @@ export class PluginInstance {
   }
 
   /**
-   * Renders `count` samples. `ctx` = 16 f32 (arity at index 4), `samples` =
-   * count × 16 f32. Writes count × arity f32 into `out` (allocated if omitted).
+   * Renders `count` samples (one frame). `ctx` = CTX_FIELDS f32 (arity at
+   * index 4), `samples` = count × SAMPLE_FIELDS f32. Writes count × arity f32
+   * into `out` (allocated if omitted).
+   *
+   * Calls `pm_render` once per chunk of at most `chunkSamples` samples (the
+   * ctx rewritten before each), so the buffers in plugin memory stay small
+   * at any sample count. The budget is one per frame, `budgetBase +
+   * budgetPerSample × count`, shared by the chunks (not reset per call).
    */
   render(ctx: Float32Array, samples: Float32Array, count: number, out?: Float32Array): Float32Array {
     const arity = Math.max(1, Math.round(ctx[CTX.arity] ?? 1));
     const result = out ?? new Float32Array(count * arity);
     if (count === 0) return result;
     return this.guard(() => {
+      const chunk = Math.min(count, this.opts.chunkSamples);
       this.ctxRegion = this.ensure(this.ctxRegion, CTX_FIELDS);
-      this.sampleRegion = this.ensure(this.sampleRegion, count * SAMPLE_FIELDS);
-      this.outRegion = this.ensure(this.outRegion, count * arity);
-      const buf = this.memory.buffer;
-      new Float32Array(buf, this.ctxRegion.ptr, CTX_FIELDS).set(ctx.subarray(0, CTX_FIELDS));
-      new Float32Array(buf, this.sampleRegion.ptr, count * SAMPLE_FIELDS).set(samples.subarray(0, count * SAMPLE_FIELDS));
+      this.sampleRegion = this.ensure(this.sampleRegion, chunk * SAMPLE_FIELDS);
+      this.outRegion = this.ensure(this.outRegion, chunk * arity);
+      const { ctxRegion, sampleRegion, outRegion } = this;
+      // After the allocations (they run with an unlimited budget).
       this.budget.left = this.opts.budgetBase + this.opts.budgetPerSample * count;
-      this.exports.pm_render(this.ctxRegion.ptr, this.sampleRegion.ptr, count, this.outRegion.ptr);
-      // Re-read the buffer: the plugin may have grown its memory.
-      result.set(new Float32Array(this.memory.buffer, this.outRegion.ptr, count * arity));
+      for (let start = 0; start < count; start += chunk) {
+        const n = Math.min(chunk, count - start);
+        // Views per chunk: the plugin may have grown (detached) its memory.
+        const buf = this.memory.buffer;
+        new Float32Array(buf, ctxRegion.ptr, CTX_FIELDS).set(ctx.subarray(0, CTX_FIELDS));
+        new Float32Array(buf, sampleRegion.ptr, n * SAMPLE_FIELDS).set(samples.subarray(start * SAMPLE_FIELDS, (start + n) * SAMPLE_FIELDS));
+        this.exports.pm_render(ctxRegion.ptr, sampleRegion.ptr, n, outRegion.ptr);
+        result.set(new Float32Array(this.memory.buffer, outRegion.ptr, n * arity), start * arity);
+      }
       return result;
     });
   }

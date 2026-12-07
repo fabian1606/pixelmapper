@@ -30,12 +30,12 @@ fn head_z(k: usize) -> f32 {
 /// dmx index = bar × HEADS + head.
 fn rig(pos: impl Fn(usize, usize) -> (f32, f32, f32)) -> Vec<u8> {
     let mut w = W::default();
-    w.f32(12.0).u16(BARS as u16);
+    w.f32(12.0).u32(BARS as u32);
     for b in 0..BARS {
-        w.u16(b as u16).u32(2000 + b as u32).u16(HEADS as u16);
+        w.u32(b as u32).u32(2000 + b as u32).u32(HEADS as u32);
         for k in 0..HEADS {
             let (x, y, z) = pos(b, k);
-            w.u16((b * HEADS + k) as u16).u8(DIMMER).f32(x).f32(y).f32(z).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(k as u16);
+            w.u32((b * HEADS + k) as u32).u8(DIMMER).f32(x).f32(y).f32(z).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(k as u32);
         }
     }
     w.0
@@ -54,23 +54,23 @@ fn flat_front() -> Vec<u8> {
 
 /// Every channel at 200.
 fn all_200() -> Vec<u8> {
-    let values: Vec<(u16, f32)> = (0..BARS * HEADS).map(|i| (i as u16, 200.0)).collect();
+    let values: Vec<(u32, f32)> = (0..BARS * HEADS).map(|i| (i as u32, 200.0)).collect();
     channels(&values)
 }
 
 // ── Packets ──────────────────────────────────────
 
-/// Modifiers packet v3 with one scalar instance: linear distribution from
+/// Modifiers packet v4 with one scalar instance: linear distribution from
 /// `origin` to `end` in the canvas coordinates of face `view`.
-fn modifier_v3(view: u8, origin: (f32, f32), end: (f32, f32)) -> Vec<u8> {
+fn modifier_v4(view: u8, origin: (f32, f32), end: (f32, f32)) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(3).u16(1);
+    w.u8(4).u32(1);
     w.u32(7).u8(view).u16(0).u8(0).u8(2).u8(0).f32(1.0); // key, view, plugin 0, scalar, scale, add
     w.u8(1).f32(0.0).f32(2.0).f32(0.0); // speed: beat 2
     w.u8(0).u8(1).f32(origin.0).f32(origin.1).f32(end.0).f32(end.1).u8(0); // across, linear
     w.u8(0).u8(1).u32(1).u8(0); // no grouping
-    w.u16(0); // no ranks
-    w.u8(0).u16(0).u16(1).f32(0.5); // all types, all fixtures, one param
+    w.u32(0); // no ranks
+    w.u8(0).u32(0).u16(1).f32(0.5); // all types, all fixtures, one param
     w.0
 }
 
@@ -102,15 +102,16 @@ fn pattern_per_bar(strength: f32) -> Seg {
     Seg { view: 0, kind: 3, origin: (0.0, 0.0), target: (0.0, 0.0), env: [0.0, 1.0, 0.0, 5.0], strength, rank_count: BARS as u16, ranks }
 }
 
-/// Effects packet v5 with one effect on all fixtures and types: `segs`
+/// Effects packet v9 with one effect on all fixtures and types: `segs`
 /// (each with its own view face byte), beat 4 layers, no textures.
 fn effect_v5(segs: &[Seg]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(8).u16(1); // current version (v8; no textures, so no texture tail)
-    w.u32(0xbeef).u8(0).u16(0); // key, all types, all fixtures
+    w.u8(9).u32(1); // current version (v9; no textures, so no texture tail)
+    w.u32(0xbeef).u8(0).u32(0); // key, all types, all fixtures
     for _ in 0..2 {
         w.u8(1).f32(500.0).f32(4.0).f32(0.0).u8(0).f32(0.0); // beat 4, loop, no cycle
     }
+    w.u8(0).f32(0.0).f32(0.0); // v8: no chaser cycles
     w.u16(segs.len() as u16);
     for s in segs {
         w.f32(0.0).f32(1.0).u8(s.view).u8(0).u16(0).u8(s.kind).u8(0); // start, end, view, blend add, row 0, kind, band
@@ -119,9 +120,9 @@ fn effect_v5(segs: &[Seg]) -> Vec<u8> {
             w.f32(v);
         }
         w.u16(1).u8(0).f32(s.strength); // repeat 1, linear
-        w.u8(0).u8(1).u16(s.rank_count).u16(s.ranks.len() as u16); // order, fold, ranks
+        w.u8(0).u8(1).u32(s.rank_count.into()).u32(s.ranks.len() as u32); // order, fold, ranks
         for &(f, r) in &s.ranks {
-            w.u16(f).u16(0xFFFF).u16(r);
+            w.u32(f.into()).u32(NF).u32(r.into());
         }
         // v7: through, 1 arm, no twist, handles, no origins, no curve.
         w.u8(0).u8(1).f32(0.0).u8(0).u8(0).u8(1).u32(0).f32(0.0).f32(0.0).f32(1.0).f32(1.0).u16(0).u16(0);
@@ -154,7 +155,7 @@ fn front_modifier_runs_top_to_bottom_along_upright_bars_in_sync() {
     let (mut e, state) = engine(vec![1.0]);
     e.dispatch_bin(0x14, &upright());
     e.dispatch_bin(0x15, &all_200());
-    assert_eq!(e.dispatch_bin(0x16, &modifier_v3(FRONT, TOP_OF_BARS, FLOOR)), 1);
+    assert_eq!(e.dispatch_bin(0x16, &modifier_v4(FRONT, TOP_OF_BARS, FLOOR)), 1);
     assert_eq!(e.instances[0].view, ViewFace::Front);
     e.render(0.0, 16.0);
     assert!(e.views.is_cached(ViewFace::Front));
@@ -185,7 +186,7 @@ fn top_modifier_sees_each_upright_bar_as_one_point() {
     e.dispatch_bin(0x14, &upright());
     e.dispatch_bin(0x15, &all_200());
     // View 0 (top): left → right across the bars.
-    e.dispatch_bin(0x16, &modifier_v3(0, (0.1, 0.5), (0.85, 0.5)));
+    e.dispatch_bin(0x16, &modifier_v4(0, (0.1, 0.5), (0.85, 0.5)));
     e.render(0.0, 16.0);
     assert!(!e.views.is_cached(ViewFace::Top), "top reads the world coordinates");
     let st = state.borrow();
@@ -199,7 +200,7 @@ fn top_modifier_sees_each_upright_bar_as_one_point() {
 fn view_cache_follows_layout_changes() {
     let (mut e, state) = engine(vec![1.0]);
     e.dispatch_bin(0x14, &upright());
-    e.dispatch_bin(0x16, &modifier_v3(FRONT, TOP_OF_BARS, FLOOR));
+    e.dispatch_bin(0x16, &modifier_v4(FRONT, TOP_OF_BARS, FLOOR));
     e.render(0.0, 16.0);
     // Lift the whole rig by 0.2: the front face sees it 0.2 higher.
     e.dispatch_bin(0x14, &rig(|b, k| (bar_x(b), 0.5, head_z(k) + 0.2)));
@@ -207,14 +208,6 @@ fn view_cache_follows_layout_changes() {
     e.render(0.0, 16.0);
     let st = state.borrow();
     assert!((st.last_samples[0].0[sample::Y] + 0.2).abs() < 1e-6);
-}
-
-#[test]
-fn v2_modifier_packets_compute_in_top() {
-    let (mut e, _) = engine(vec![1.0]);
-    e.dispatch_bin(0x14, &upright());
-    assert_eq!(e.dispatch_bin(0x16, &modifiers_v2(&[], 0, false)), 1);
-    assert_eq!(e.instances[0].view, ViewFace::Top);
 }
 
 // ── Effects ──────────────────────────────────────

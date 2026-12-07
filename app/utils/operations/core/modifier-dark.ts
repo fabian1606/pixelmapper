@@ -43,9 +43,14 @@ function drives(m: ModifierInstance, kind: 'DIMMER' | 'color'): boolean {
   return m.signature === 'scalar' && m.targetChannels.includes('DIMMER');
 }
 
-/** True when `m` targets fixture `id`. */
-function targetsFixture(m: ModifierInstance, id: string | number): boolean {
-  return !m.targetFixtureIds || m.targetFixtureIds.some(t => String(t) === String(id));
+/**
+ * Predicate "`m` targets fixture `id`" (all fixtures without explicit ids).
+ * The id strings are collected once so a check per fixture is O(1).
+ */
+function targetsFixtureFn(m: ModifierInstance): (id: string | number) => boolean {
+  if (!m.targetFixtureIds) return () => true;
+  const ids = new Set(m.targetFixtureIds.map(String));
+  return id => ids.has(String(id));
 }
 
 /** Short id list for messages. */
@@ -69,9 +74,12 @@ export function darkTargetFindings(read: CoreReadApi, m: ModifierInstance, stack
   const manifest = getManifest(m.plugin);
   if (!manifest || m.signature === 'panTilt') return [];
   const below = stack.slice(0, Math.max(0, stack.findIndex(x => x.id === m.id)));
+  // Target predicates of the layers below, built on first use (one id set
+  // per layer instead of a scan of its target list per fixture).
+  let belowTargets: Array<(id: string | number) => boolean> | undefined;
   /** `kind` is lit by `m` itself or an absolute layer below for fixture `id`. */
   const litByLayer = (id: string | number, kind: 'DIMMER' | 'color') =>
-    (drives(m, kind) && setsOwnValue(m)) || below.some(x => targetsFixture(x, id) && drives(x, kind) && setsOwnValue(x));
+    (drives(m, kind) && setsOwnValue(m)) || below.some((x, i) => (belowTargets ??= below.map(targetsFixtureFn))[i]!(id) && drives(x, kind) && setsOwnValue(x));
 
   const dimmerZero: string[] = [];
   const colorBlack: string[] = [];

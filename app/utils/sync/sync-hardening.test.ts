@@ -12,7 +12,7 @@ import { SyncEngine, type RemoteInsert } from '~/utils/sync/sync-engine';
 import { packSnapshot, SyncPosition } from '~/utils/sync/sync-position';
 import { checkpointBase } from '~/utils/sync/sync-push';
 import { makeState } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, cloudMeta, FakePort, makeDeps, readWorking, seedBase } from '~/utils/sync/sync-test-kit';
+import { appendRow, cloudMeta, FakePort, makeDeps, readWorking, seedBase, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /**
@@ -40,7 +40,7 @@ beforeEach(() => {
   setOutboxStoreForTests(store);
   port = new FakePort(makeState({ globalBpm: 100 }));
   engine = new SyncEngine(makeDeps(server, store, port, PID), {
-    base: { snapshot: makeState({ globalBpm: 100 }), position: SyncPosition.at(0) },
+    base: { snapshot: docOf(makeState({ globalBpm: 100 })), position: SyncPosition.at(0) },
     live: SyncPosition.at(0),
     backlog: false,
   });
@@ -122,7 +122,7 @@ describe('pushHeadless', () => {
     const r1 = await appendRow(store, PID, 'r1', 'engine.bpm', { bpm: 110 }, 'live-op');
     await appendRow(store, PID, 'r2', 'engine.bpm', { bpm: 120 }, 'live-op');
     // The working snapshot reflects r1 only (tab killed during the debounce).
-    await store.putWorkingSnapshot(PID, packSnapshot(makeState({ globalBpm: 110 }), SyncPosition.at(0), r1.order));
+    await store.putWorkingSnapshot(PID, packSnapshot(docOf(makeState({ globalBpm: 110 })), SyncPosition.at(0), r1.order));
 
     expect(await pushHeadless(store, server.client, PID)).toBe(0);
 

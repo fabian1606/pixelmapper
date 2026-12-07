@@ -141,8 +141,12 @@ pub const PREVIEW_HEADER_BYTES: usize = 56;
 /// 56  f32 × n  signature values
 /// 56 + 4n  u8 × m  final DMX
 /// ```
-pub fn encode_preview(seq: u32, frame: &Frame) -> Vec<u8> {
-    let sig: &[f32] = frame.signatures.as_deref().unwrap_or(&[]);
+///
+/// The result is the only copy of the DMX per sent preview: the Tauri
+/// channel takes an owned body (`InvokeResponseBody::Raw`), so it is
+/// allocated once at its exact size; frames that are not previewed cost nothing.
+pub fn encode_preview(seq: u32, frame: &Frame<'_>) -> Vec<u8> {
+    let sig: &[f32] = frame.signatures.unwrap_or(&[]);
     let mut out = Vec::with_capacity(PREVIEW_HEADER_BYTES + sig.len() * 4 + frame.dmx.len());
     let flags = if frame.signatures.is_some() { PREVIEW_FLAG_SIGNATURES } else { 0 };
     out.push(PREVIEW_KIND);
@@ -162,7 +166,8 @@ pub fn encode_preview(seq: u32, frame: &Frame) -> Vec<u8> {
     for v in sig {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    out.extend_from_slice(&frame.dmx);
+    out.extend_from_slice(frame.dmx);
+    debug_assert_eq!(out.len(), out.capacity());
     out
 }
 
@@ -228,12 +233,12 @@ mod tests {
     #[test]
     fn preview_layout_matches_the_documented_offsets() {
         let frame = Frame {
-            dmx: vec![1, 2, 3, 255],
+            dmx: &[1, 2, 3, 255],
             elapsed_ms: 1234.5,
             wall_ms: 1_700_000_000_123.0,
             clock: FrameClock { beat_time: 2.5, base_beat: 2.0, speed_time_ms: 99.0, speed: 1.25 },
             signature_generation: 9,
-            signatures: Some(vec![0.5, f32::NAN, 1.0]),
+            signatures: Some(&[0.5, f32::NAN, 1.0]),
         };
         let b = encode_preview(42, &frame);
         let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
@@ -251,7 +256,7 @@ mod tests {
         assert_eq!(f32_at(64), 1.0);
         assert_eq!(&b[68..], &[1, 2, 3, 255]);
 
-        let plain = encode_preview(1, &Frame { dmx: vec![7; 512], ..Frame::default() });
+        let plain = encode_preview(1, &Frame { dmx: &[7; 512], ..Frame::default() });
         assert_eq!(u16::from_le_bytes([plain[2], plain[3]]), 0);
         assert_eq!(plain.len(), PREVIEW_HEADER_BYTES + 512);
     }

@@ -51,7 +51,8 @@ fn events(ch: &RecordingChannel) -> Vec<Value> {
 
 /// A renderer that echoes the clock and panics on request.
 struct FakeRenderer {
-    frame: Frame,
+    /// DMX every frame carries.
+    dmx: Vec<u8>,
     panic_ticks: Arc<AtomicU32>,
     panic_rebuild: Arc<AtomicBool>,
     rebuilds: Arc<AtomicU32>,
@@ -68,15 +69,12 @@ impl Renderer for FakeRenderer {
         }
         self.applied.fetch_add(1, Ordering::SeqCst);
     }
-    fn tick(&mut self, now_ms: f64) -> &Frame {
+    fn tick(&mut self, now_ms: f64) -> Frame<'_> {
         if self.panic_ticks.load(Ordering::SeqCst) > 0 {
             self.panic_ticks.fetch_sub(1, Ordering::SeqCst);
             panic!("boom at {now_ms}");
         }
-        self.frame.elapsed_ms = now_ms;
-        self.frame.wall_ms = now_ms;
-        self.frame.dmx = vec![1; 512];
-        &self.frame
+        Frame { dmx: &self.dmx, elapsed_ms: now_ms, wall_ms: now_ms, ..Frame::default() }
     }
     fn rebuild(&mut self, _now_ms: f64) {
         self.rebuilds.fetch_add(1, Ordering::SeqCst);
@@ -105,7 +103,7 @@ fn fake(config: RunnerConfig) -> Fake {
     let applied = Arc::new(AtomicU32::new(0));
     let apply_cost_us = Arc::new(AtomicU64::new(0));
     let r = FakeRenderer {
-        frame: Frame::default(),
+        dmx: vec![1; 512],
         panic_ticks: panic_ticks.clone(),
         panic_rebuild: panic_rebuild.clone(),
         rebuilds: rebuilds.clone(),
@@ -286,10 +284,94 @@ fn engine_thread_renders_fixture_frames() {
         *got.lock().unwrap() = found.clone();
         found.is_some()
     });
-    // A few frames later, all queued commands are applied: compare the newest frame at `t`.
-    std::thread::sleep(Duration::from_millis(100));
-    let newest = channel.previews.lock().unwrap().iter().rev().map(|p| decode(p)).find(|p| p.elapsed_ms == t).unwrap().dmx;
-    assert_eq!(newest, expected, "{}: frame at t = {t} ms", fx.name);
+    // Once all queued commands are applied (plugin compiles can take a while
+    // on a loaded machine), the newest frame at `t` is the fixture frame.
+    let newest = || channel.previews.lock().unwrap().iter().rev().map(|p| decode(p)).find(|p| p.elapsed_ms == t).unwrap().dmx;
+    let end = Instant::now() + Duration::from_secs(10);
+    while newest() != expected && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(newest(), expected, "{}: frame at t = {t} ms", fx.name);
     assert!(events(&channel).iter().all(|e| e["type"] != "engine.failed" && e["type"] != "plugin-error"), "{:?}", events(&channel));
+    handle.shutdown();
+}
+
+// ── Layout jobs ──────────────────────────────────────
+
+/// Layout 0x14 payload: `strips` RGB strips of 170 pixels (one universe each), at height `z`.
+fn big_layout(strips: u32, z: f32) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(12.0f32.to_le_bytes());
+    b.extend(strips.to_le_bytes());
+    for g in 0..strips {
+        b.extend([g, 0x1000 + g, 510].iter().flat_map(|v| v.to_le_bytes()));
+        for c in 0..510u32 {
+            b.extend((g * 512 + c).to_le_bytes());
+            b.push((c % 3) as u8);
+            for v in [(c / 3) as f32 / 170.0, g as f32 / strips as f32, z] {
+                b.extend(v.to_le_bytes());
+            }
+            b.push(1);
+            b.extend(u32::MAX.to_le_bytes());
+            b.extend(u32::MAX.to_le_bytes());
+            b.extend([0u8, 255]);
+            b.extend((c / 3).to_le_bytes());
+        }
+    }
+    b
+}
+
+/// Channels 0x15 payload: universe `g` of `strips` at a static `value(g)`.
+fn strip_values(strips: u32, value: impl Fn(u32) -> f32) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(strips.to_le_bytes());
+    for g in 0..strips {
+        b.extend(510u32.to_le_bytes());
+        b.extend((0..510u32).flat_map(|c| (g * 512 + c).to_le_bytes()));
+        // 1 step, active 0, not playing, two time speeds, the value, loop, no cycle, no lengths.
+        b.extend([1u8, 0, 0]);
+        for _ in 0..2 {
+            b.push(0);
+            b.extend([500.0f32, 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()));
+        }
+        b.extend(value(g).to_le_bytes());
+        b.push(0);
+        b.extend(0.0f32.to_le_bytes());
+        b.push(0);
+        // v4 (ABI 13): the chaser's own steps section (0 = none).
+        b.extend(0.0f32.to_le_bytes());
+    }
+    b
+}
+
+/// A large layout goes through a layout job: the commands behind it apply
+/// after its install, in order, and the output matches the direct engine.
+#[test]
+fn a_large_layout_is_built_off_the_engine_thread_in_order() {
+    const STRIPS: u32 = 80; // 40,800 channels, ~1.3 MB layout packet
+    let layout = big_layout(STRIPS, 0.0);
+    assert!(layout.len() >= crate::engine::core::LAYOUT_JOB_MIN_BYTES);
+    let clock = ManualClock::new(0.0);
+    let handle = EngineHandle::spawn(RunnerConfig { clock: Arc::new(clock.clone()), preview_gate: PreviewGate::new(Duration::ZERO, 1_000_000, Duration::from_secs(10)), ..RunnerConfig::default() }).expect("engine");
+    let channel = Arc::new(RecordingChannel::default());
+    handle.send(EngineCommand::Subscribe(channel.clone())).unwrap();
+    // Layout (job), values, a second layout (job again: moved up), new values.
+    handle.send(EngineCommand::Dispatch { packet_type: 0x14, data: layout }).unwrap();
+    handle.send(EngineCommand::Dispatch { packet_type: 0x15, data: strip_values(STRIPS, |g| (g % 200) as f32 + 10.0) }).unwrap();
+    handle.send(EngineCommand::Dispatch { packet_type: 0x14, data: big_layout(STRIPS, 0.5) }).unwrap();
+    handle.send(EngineCommand::Dispatch { packet_type: 0x1B, data: strip_values(1, |_| 7.0) }).unwrap();
+    // Expected: the direct engine with the same packets.
+    let mut direct = crate::engine::core::EngineCore::new(rs_engine_core::runtime_wasmtime::WasmtimeRuntime::new().unwrap(), 0.0);
+    let mut ev = Vec::new();
+    for (t, d) in [(0x14, big_layout(STRIPS, 0.0)), (0x15, strip_values(STRIPS, |g| (g % 200) as f32 + 10.0)), (0x14, big_layout(STRIPS, 0.5)), (0x1B, strip_values(1, |_| 7.0))] {
+        direct.apply(EngineCommand::Dispatch { packet_type: t, data: d }, 0.0, &mut ev);
+    }
+    assert!(ev.is_empty());
+    let expected = direct.tick(100.0).dmx.to_vec();
+    assert_eq!(expected[0], 7, "the last channel delta");
+    assert_eq!(expected[512 * 5], 15);
+    clock.set(100.0);
+    eventually(10, "the frame after both jobs", || channel.previews.lock().unwrap().iter().rev().take(1).any(|p| decode(p).dmx == expected));
+    assert!(events(&channel).iter().all(|e| e["type"] != "engine.failed"), "{:?}", events(&channel));
     handle.shutdown();
 }

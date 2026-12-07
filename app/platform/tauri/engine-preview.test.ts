@@ -64,6 +64,14 @@ describe('native engine previews', () => {
     expect(d.preview.signatures!.values[0]).toBe(0.25);
   });
 
+  it('uses the DMX of an ArrayBuffer message in place (no 1 MB copy per preview)', () => {
+    const buffer = nativeLayout(6, [0.5], [1, 2, 3]);
+    const d = decodePreview(buffer)!;
+    expect(d.preview.dmx.buffer).toBe(buffer);
+    expect([...d.preview.dmx]).toEqual([1, 2, 3]);
+    expect(d.preview.signatures!.values.buffer).not.toBe(buffer);
+  });
+
   it('rejects other kinds, versions and truncated messages', () => {
     const good = nativeLayout(1, [1], [1, 2]);
     const kind = new Uint8Array(good.slice(0));
@@ -88,5 +96,27 @@ describe('native engine previews', () => {
     expect(isPreviewMessage(new ArrayBuffer(1))).toBe(true);
     expect(isPreviewMessage(new Uint8Array(1))).toBe(true);
     expect(isPreviewMessage({ type: 'sink.stats' })).toBe(false);
+  });
+});
+
+describe('recycled preview buffers (desktop)', () => {
+  const clock = { beatTime: 0, baseBeat: 0, speedTimeMs: 0, speed: 1 };
+  it('decodes into two buffers in turn; the latest preview is never overwritten by the next', async () => {
+    const { PreviewDoubleBuffer } = await import('./engine-preview');
+    const buffers = new PreviewDoubleBuffer();
+    const frame = (v: number, n = 1024) => encodePreview({ seq: v, elapsedMs: 0, wallMs: 0, clock, dmx: new Uint8Array(n).fill(v) });
+    const a = decodePreview(frame(1), n => buffers.take(n))!.preview.dmx;
+    const b = decodePreview(frame(2), n => buffers.take(n))!.preview.dmx;
+    expect(a[0]).toBe(1);
+    expect(b[0]).toBe(2);
+    const c = decodePreview(frame(3), n => buffers.take(n))!.preview.dmx;
+    // The third frame reuses the first frame's buffer; the second (held by consumers until now) stays intact.
+    expect(c.buffer).toBe(a.buffer);
+    expect(b[0]).toBe(2);
+    expect(c[0]).toBe(3);
+    // A resized patch gets a buffer of the new length.
+    const d = decodePreview(frame(4, 2048), n => buffers.take(n))!.preview.dmx;
+    expect(d.length).toBe(2048);
+    expect(d[2047]).toBe(4);
   });
 });

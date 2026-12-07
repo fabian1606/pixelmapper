@@ -1,4 +1,5 @@
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { NewOutboxEntry, OutboxEntry, ProjectStore } from '~/utils/persistence/project-store';
 import type { RemoteClient, RemoteError } from '~/utils/sync/remote-api';
 import type { ProjectStatePort } from '~/utils/sync/project-state-port';
@@ -52,7 +53,8 @@ export interface SyncDeps {
 
 /** Base snapshot (server state at its position, nothing pending). */
 export interface BaseState {
-  snapshot: ProjectSnapshot;
+  /** Immutable doc (fragments shared with the live capture). */
+  snapshot: SnapshotDoc;
   position: SyncPosition;
 }
 
@@ -70,13 +72,21 @@ export interface SyncState {
   /** Sequence numbers of acknowledged own changes (persist-queue results). */
   ackedSeq: Map<string, number>;
   /** `before offline sync` snapshot still to save before the next push (D5). */
-  safety: { snapshot: ProjectSnapshot; seq: number } | null;
+  safety: { snapshot: SnapshotDoc; seq: number } | null;
   /** Id of the last saved `before offline sync` snapshot. */
   safetySnapshotId: string | null;
-  /** Conflicts of the last rebase, reported after its push succeeded. */
+  /**
+   * Conflicts of the last rebase, reported after its push succeeded. `state`
+   * is a read-only view of the rebased state (scene parsed on first access).
+   */
   conflicts: { items: SyncConflictItem[]; state: ProjectSnapshot } | null;
   /** Error of the last remote call, null after a success. */
   lastError: RemoteError | null;
+  /**
+   * A server snapshot (autosave or `before offline sync`) the server cannot
+   * take (`too-large`): shown as the sync error until a snapshot is saved.
+   */
+  snapshotError?: RemoteError | null;
   lastSyncedAt: number | null;
 }
 

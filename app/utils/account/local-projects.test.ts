@@ -9,7 +9,8 @@ import {
   listUploadCandidates,
   renameLocalProject,
 } from './local-projects';
-import { cloudMeta, meta, outboxEntry, snapshot } from './test-helpers';
+import { cloudMeta, meta, outboxEntry, snapshot, storedSnapshot } from './test-helpers';
+import { docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 let store: InMemoryProjectStore;
 beforeEach(() => { store = new InMemoryProjectStore(); });
@@ -19,11 +20,11 @@ beforeEach(() => { store = new InMemoryProjectStore(); });
 describe('createLocalProject', () => {
   it('creates a local-only project with a UUID and the snapshot as working snapshot', async () => {
     const snap = snapshot('import');
-    const m = await createLocalProject(store, { name: '  Show  ', description: 'd', snapshot: snap });
+    const m = await createLocalProject(store, { name: '  Show  ', description: 'd', snapshot: { doc: docFromSnapshot(snap) } });
     expect(m.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(m).toMatchObject({ name: 'Show', description: 'd', origin: 'local', ownerUserId: null, serverCursor: 0, lastSyncedAt: null });
     expect(await store.getProject(m.id)).toEqual(m);
-    expect(await store.getWorkingSnapshot(m.id)).toEqual(snap);
+    expect(await store.getWorkingSnapshot(m.id)).toEqual({ doc: docFromSnapshot(snap) });
     expect(await store.getBaseSnapshot(m.id)).toBeNull();
     expect(await store.countPending(m.id)).toBe(0);
   });
@@ -55,7 +56,7 @@ describe('renameLocalProject / deleteLocalProject', () => {
 
   it('deletes meta, snapshots and outbox', async () => {
     await store.putProject(cloudMeta('a', 'u1'));
-    await store.putWorkingSnapshot('a', snapshot());
+    await store.putWorkingSnapshot('a', storedSnapshot());
     await store.appendOutbox(outboxEntry('a'));
     await deleteLocalProject(store, 'a');
     expect(await store.getProject('a')).toBeNull();
@@ -69,15 +70,15 @@ describe('renameLocalProject / deleteLocalProject', () => {
 describe('detachAsLocalCopy', () => {
   it('copies the working snapshot into a new local project without outbox', async () => {
     await store.putProject(cloudMeta('src', 'u1', { name: 'Show', description: 'd', serverCursor: 7 }));
-    await store.putBaseSnapshot('src', snapshot('base'), 7);
-    await store.putWorkingSnapshot('src', snapshot('working'));
+    await store.putBaseSnapshot('src', storedSnapshot('base'), 7);
+    await store.putWorkingSnapshot('src', storedSnapshot('working'));
     await store.appendOutbox(outboxEntry('src'));
 
     const copy = await detachAsLocalCopy(store, 'src');
     expect(copy).not.toBeNull();
     expect(copy!.id).not.toBe('src');
     expect(copy).toMatchObject({ name: 'Show (local copy)', description: 'd', origin: 'local', ownerUserId: null, serverCursor: 0 });
-    expect(await store.getWorkingSnapshot(copy!.id)).toEqual(snapshot('working'));
+    expect(await store.getWorkingSnapshot(copy!.id)).toEqual(storedSnapshot('working'));
     expect(await store.countPending(copy!.id)).toBe(0);
     // Source untouched.
     expect(await store.countPending('src')).toBe(1);
@@ -86,9 +87,9 @@ describe('detachAsLocalCopy', () => {
 
   it('falls back to the base snapshot; unknown source → null', async () => {
     await store.putProject(cloudMeta('src', 'u1'));
-    await store.putBaseSnapshot('src', snapshot('base'), 3);
+    await store.putBaseSnapshot('src', storedSnapshot('base'), 3);
     const copy = await detachAsLocalCopy(store, 'src');
-    expect(await store.getWorkingSnapshot(copy!.id)).toEqual(snapshot('base'));
+    expect(await store.getWorkingSnapshot(copy!.id)).toEqual(storedSnapshot('base'));
     expect(await detachAsLocalCopy(store, 'missing')).toBeNull();
   });
 });

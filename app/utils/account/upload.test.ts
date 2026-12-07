@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IndexedDbProjectStore, InMemoryProjectStore, type ProjectStore } from '~/utils/persistence/project-store';
 import { reportNetworkSuccess } from '~/utils/sync/connectivity';
 import { uploadLocalProject, uploadLocalProjects } from './upload';
-import { cloudMeta, fetchError, httpError, meta, mockClient, snapshot, type InvokeHandler } from './test-helpers';
+import { cloudMeta, fetchError, httpError, meta, mockClient, snapshot, storedSnapshot, type InvokeHandler } from './test-helpers';
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -30,7 +30,7 @@ beforeEach(async () => {
   reportNetworkSuccess();
   store = new InMemoryProjectStore();
   await store.putProject(meta('p1', { name: 'Show', description: 'd' }));
-  await store.putWorkingSnapshot('p1', snapshot('working'));
+  await store.putWorkingSnapshot('p1', storedSnapshot('working'));
 });
 
 // ── uploadLocalProject ───────────────────────────────────────────────────────
@@ -40,14 +40,17 @@ describe('uploadLocalProject', () => {
     const { client, invoke } = mockClient(createOk(4));
     const res = await uploadLocalProject(client, store, 'p1', 'u1');
 
+    // The snapshot travels as prebuilt JSON text (built from the doc's fragments).
     expect(invoke).toHaveBeenCalledWith('create-project', {
-      body: { id: 'p1', name: 'Show', description: 'd', snapshot: snapshot('working') },
+      body: expect.any(String),
+      headers: { 'Content-Type': 'application/json' },
     });
+    expect(JSON.parse(invoke.mock.calls[0]![1]!.body as unknown as string)).toEqual({ id: 'p1', name: 'Show', description: 'd', snapshot: snapshot('working') });
     expect(res.ok).toBe(true);
     const after = await store.getProject('p1');
     expect(after).toMatchObject({ origin: 'cloud', ownerUserId: 'u1', role: 'owner', serverCursor: 4, remoteDeletedAt: null });
     expect(after!.lastSyncedAt).not.toBeNull();
-    expect(await store.getBaseSnapshot('p1')).toEqual(snapshot('working'));
+    expect(await store.getBaseSnapshot('p1')).toEqual(storedSnapshot('working'));
     expect(await store.countPending('p1')).toBe(0);
   });
 
@@ -112,11 +115,11 @@ describe('uploadLocalProject', () => {
   it('works with the IndexedDB store', async () => {
     const idb = new IndexedDbProjectStore({ factory: new IDBFactory() });
     await idb.putProject(meta('p1', { name: 'Show' }));
-    await idb.putWorkingSnapshot('p1', snapshot('w'));
+    await idb.putWorkingSnapshot('p1', storedSnapshot('w'));
     const { client } = mockClient(createOk(2));
     expect((await uploadLocalProject(client, idb, 'p1', 'u1')).ok).toBe(true);
     expect(await idb.getProject('p1')).toMatchObject({ origin: 'cloud', ownerUserId: 'u1', serverCursor: 2 });
-    expect(await idb.getBaseSnapshot('p1')).toEqual(snapshot('w'));
+    expect(await idb.getBaseSnapshot('p1')).toEqual(storedSnapshot('w'));
     idb.close();
   });
 });

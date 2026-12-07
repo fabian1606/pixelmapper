@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, watchEffect, inject, nextTick } from 'vue';
+import { ref, computed, watch, watchEffect, inject, nextTick, toRaw } from 'vue';
 import { onClickOutside } from '@vueuse/core';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { OctagonX, ListOrdered } from 'lucide-vue-next';
@@ -227,14 +227,50 @@ function handleBeforeChange(fixtures: Fixture[]) {
 
 // Helpers ------------------------------------------------------------------
 
+/**
+ * Selected fixtures (directly, through an ancestor group or a group they are
+ * linked into), in scene order. One computed for every reader below, so
+ * the tree is scanned once per change instead of once per reader.
+ */
+const selectedFixtures = computed<Fixture[]>((previous) => {
+  const selectedIds = props.selectedIds;
+  let next: Fixture[];
+  if (toRaw(props.nodes) === toRaw(engineStore.sceneNodes)) {
+    // The store's tree: the store's cover of the selection (its flat list
+    // order; tracks every tree trigger like the flat list did).
+    next = selectedIds.size === 0 ? [] : engineStore.coveredBy(selectedIds);
+  }
+  else {
+    // Another tree: track scene changes explicitly (mutated in place, so
+    // `props.nodes` keeps its identity).
+    void modelTick.value;
+    next = selectedIds.size === 0 ? [] : collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, selectedIds));
+  }
+  return previous && sameFixtures(previous, next) ? previous : next;
+});
+
+/** True when both lists hold the same fixtures in the same order. */
+function sameFixtures(a: readonly Fixture[], b: readonly Fixture[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** The selected fixtures; readers depend on the model tick as before (they read fixture contents). */
 function getSelectedFixtures(): Fixture[] {
-  // Track selection and scene changes explicitly: the scene array is mutated
-  // in place (shallowRef + triggerRef), so `props.nodes` keeps its identity
-  // and an empty traversal would otherwise never read `selectedIds`.
   void modelTick.value;
-  void props.selectedIds;
-  // Selected directly, through an ancestor group or a group it is linked into.
-  return collectFixtures(props.nodes).filter(f => isCoveredBySelection(f, props.selectedIds));
+  return selectedFixtures.value;
+}
+
+/**
+ * The selected fixtures for readers of their channel lists only (category
+ * tabs and markers): those change with the patch / channel lists
+ * (`patchRevision`) or the tree, not with every drag frame's positions.
+ */
+function getSelectedChannelFixtures(): Fixture[] {
+  if (toRaw(props.nodes) === toRaw(engineStore.sceneNodes)) void engineStore.patchRevision;
+  else void modelTick.value;
+  return selectedFixtures.value;
 }
 
 
@@ -242,7 +278,7 @@ function getSelectedFixtures(): Fixture[] {
 // Computed tabs visibility -------------------------------------------------
 
 const availableTabs = computed(() => {
-  return getAvailableCategories(getSelectedFixtures());
+  return getAvailableCategories(getSelectedChannelFixtures());
 });
 
 // Extension scope: in the position section, `signature` is the pan/tilt target
@@ -285,7 +321,9 @@ const activeTabFixtureCount = computed(() => {
 
 // Calculate which categories have any modified values (programmed) or active modifiers
 const modifiedCategories = computed<Set<ChannelCategoryKey>>(() => {
-  const fixtures = getSelectedFixtures();
+  // Chaser configs are plain objects: re-check on every channel value change.
+  void engineStore.channelValuesTick;
+  const fixtures = getSelectedChannelFixtures();
   // Channel values and motion / texture effects (shared with the timeline).
   const modified = programmedCategories(fixtures, engineStore.effects);
 

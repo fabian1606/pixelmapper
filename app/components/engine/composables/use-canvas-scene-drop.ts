@@ -2,6 +2,8 @@ import { computed } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Point } from './use-camera';
 import { useSceneDragStore } from '~/stores/scene-drag-store';
+import { useEngineStore } from '~/stores/engine-store';
+import { createFixtureListLookup } from '~/utils/engine/live-fixture-lookup';
 import { fixtureCenterWorld, fixtureFootprint } from '~/utils/engine/swap-positions';
 import type { ViewFace } from '~/utils/views/view-faces';
 
@@ -39,13 +41,15 @@ export interface CanvasSceneDropOptions {
  */
 export function useCanvasSceneDrop(opts: CanvasSceneDropOptions) {
   const drag = useSceneDragStore();
+  /** Hit ids → fixtures (the store's fixture index for the live list; a scan otherwise). */
+  const fixtureLookup = createFixtureListLookup(opts.getFixtures, useEngineStore());
 
   /** Group of the fixture under the pointer (innermost group), or null. */
   function groupAt(e: DragEvent) {
     const r = opts.rect();
     const id = opts.hitTest(e.clientX - r.left, e.clientY - r.top);
     if (id === null) return null;
-    const fixture = opts.getFixtures().find(f => String(f.id) === id);
+    const fixture = fixtureLookup.byStringId(id);
     return fixture?.parent ?? null;
   }
 

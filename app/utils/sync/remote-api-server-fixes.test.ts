@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { reportNetworkSuccess } from '~/utils/sync/connectivity';
 import { createProject, pushChanges, saveSnapshot, type RemoteClient } from '~/utils/sync/remote-api';
 import { restoreSnapshot } from '~/utils/sync/remote-api-restore';
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
  * Wrapper behaviour for the server fixes of migration 009 (push RPC,
@@ -105,7 +105,7 @@ describe('status codes', () => {
 
   it('save-snapshot beyond the latest change → bad-request, not retried', async () => {
     const { client } = mockClient({ data: null, error: httpError(400, 'sequenceNumber 99 is beyond the latest change (5)') });
-    const res = await saveSnapshot(client, { projectId: PID, snapshot: {} as ProjectSnapshot, sequenceNumber: 99 });
+    const res = await saveSnapshot(client, { projectId: PID, snapshot: { head: {} as SnapshotDoc['head'], nodes: [] }, sequenceNumber: 99 });
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.error).toMatchObject({ kind: 'bad-request', retryable: false });

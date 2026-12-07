@@ -27,6 +27,7 @@ class Reader {
 
   u8(): number { return this.dv.getUint8(this.pos++); }
   u16(): number { const v = this.dv.getUint16(this.pos, true); this.pos += 2; return v; }
+  u32(): number { const v = this.dv.getUint32(this.pos, true); this.pos += 4; return v; }
   f32(): number { const v = this.dv.getFloat32(this.pos, true); this.pos += 4; return v; }
   skip(n: number): void { this.pos += n; }
 }
@@ -77,8 +78,8 @@ function effect(fixtures: Fixture[], segments: MotionSegment[], textures: Textur
 /** Reader positioned at the first segment of a one-effect packet (1 type, 1 mask byte). */
 function atSegments(packet: Uint8Array): Reader {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(8); // packet version
-  r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4)); // count, key, types, mask, timings
+  expect(r.u8()).toBe(9); // packet version
+  r.skip(4 + 4 + 1 + 1 + 4 + 1 + 2 * (13 + 1 + 4) + 9); // count, key, types, mask, timings, chaser cycles
   return r;
 }
 
@@ -99,19 +100,19 @@ describe('buildEffectsBin v5', () => {
     expect(r.f32()).toBeCloseTo(0.2);
   });
 
-  it('sends folded pattern ranks by layout index (whole fixtures: head 0xFFFF)', () => {
+  it('sends folded pattern ranks by layout index (whole fixtures: head 0xFFFFFFFF)', () => {
     const fixtures = rig([[0.9, 0.5], [0.1, 0.5], [0.5, 0.5]]);
     const seg = segment({ kind: 'pattern', pattern: { unit: 'fixture', order: 'drawn', fold: 2, line: { from: { x: 0, y: 0.5 }, to: { x: 1, y: 0.5 } } } });
     const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
     r.skip(2 + 4 + 4 + 1 + 3 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
     expect([r.u8(), r.u8()]).toEqual([0, 2]); // drawn, fold every 2
-    expect(r.u16()).toBe(2); // rank count
-    const n = r.u16();
+    expect(r.u32()).toBe(2); // rank count
+    const n = r.u32();
     const ranks: Record<number, number> = {};
     for (let i = 0; i < n; i++) {
-      const index = r.u16();
-      expect(r.u16()).toBe(0xffff); // every head of the fixture
-      ranks[index] = r.u16();
+      const index = r.u32();
+      expect(r.u32()).toBe(0xffffffff); // every head of the fixture
+      ranks[index] = r.u32();
     }
     // Order by x: f1 (0.1) → 0, f2 (0.5) → 1, f0 (0.9) → 2 → folded 0.
     expect(ranks).toEqual({ 0: 0, 1: 0, 2: 1 });
@@ -123,9 +124,9 @@ describe('buildEffectsBin v5', () => {
     const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
     r.skip(2 + 4 + 4 + 1 + 3 + 2 + 20 + 4 + 16 + 2 + 1 + 4);
     r.skip(2); // order, fold
-    expect(r.u16()).toBe(2); // stripes 0 and 1 (x 0.1 → cell 0, x 0.3 → cell 2, compacted)
-    const n = r.u16();
-    const entries = Array.from({ length: n }, () => [r.u16(), r.u16(), r.u16()]);
+    expect(r.u32()).toBe(2); // stripes 0 and 1 (x 0.1 → cell 0, x 0.3 → cell 2, compacted)
+    const n = r.u32();
+    const entries = Array.from({ length: n }, () => [r.u32(), r.u32(), r.u32()]);
     expect(entries).toEqual([[0, 0, 0], [1, 0, 1]]);
   });
 
@@ -153,21 +154,21 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
     const texs = views.map(view => texture({ view }));
     const packet = buildEffectsBin([effect(fixtures, segs, texs)], fixtures);
     const r = atSegments(packet);
-    // Segments: 100 bytes each without ranks, origins or curve (67 + the 33-byte v7 tail); the view byte follows start/end.
+    // Segments: 104 bytes each without ranks, origins or curve (71 + the 33-byte motion tail); the view byte follows start/end.
     expect(r.u16()).toBe(4);
     const segIds = views.map(() => {
       r.skip(8);
       const id = r.u8();
-      r.skip(100 - 9);
+      r.skip(104 - 9);
       return id;
     });
     expect(segIds).toEqual([0, 2, 4, 0]);
-    // Textures: 215 bytes each (190 + the 25-byte v8 tail without units).
+    // Textures: 219 bytes each (190 + the 29-byte texture tail without units).
     expect(r.u16()).toBe(4);
     const texIds = views.map(() => {
       r.skip(8);
       const id = r.u8();
-      r.skip(215 - 9);
+      r.skip(219 - 9);
       return id;
     });
     expect(texIds).toEqual([0, 2, 4, 0]);
@@ -181,13 +182,13 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
     const seg = segment({ view: 'front', kind: 'pattern', pattern: { unit: 'fixture', order: 'drawn', fold: 1, line: { from: { x: 0.5, y: -0.5 }, to: { x: 0.5, y: 0 } } } });
     const r = atSegments(buildEffectsBin([effect(fixtures, [seg])], fixtures));
     r.skip(2 + 4 + 4 + 1 + 3 + 2 + 20 + 4 + 16 + 2 + 1 + 4 + 2);
-    expect(r.u16()).toBe(3); // rank count
-    const n = r.u16();
+    expect(r.u32()).toBe(3); // rank count
+    const n = r.u32();
     const ranks: Record<number, number> = {};
     for (let i = 0; i < n; i++) {
-      const index = r.u16();
-      r.u16();
-      ranks[index] = r.u16();
+      const index = r.u32();
+      r.u32();
+      ranks[index] = r.u32();
     }
     // Highest first: f1 (0.4) → 0, f2 (0.2) → 1, f0 (floor) → 2.
     expect(ranks).toEqual({ 1: 0, 2: 1, 0: 2 });
@@ -204,13 +205,13 @@ describe('buildEffectsBin v5 view faces (per element)', () => {
       r.skip(8);
       const view = r.u8();
       r.skip(3 + 2 + 20 + 4 + 16 + 2 + 1 + 4 + 2);
-      r.u16();
-      const n = r.u16();
+      r.u32();
+      const n = r.u32();
       const ranks: Record<number, number> = {};
       for (let i = 0; i < n; i++) {
-        const index = r.u16();
-        r.u16();
-        ranks[index] = r.u16();
+        const index = r.u32();
+        r.u32();
+        ranks[index] = r.u32();
       }
       r.skip(33); // v7 tail (no origins, no curve)
       return { view, ranks };
@@ -239,7 +240,7 @@ describe('buildEffectsBin v6 element blend', () => {
     const segWire = segs.map(() => {
       r.skip(9);
       const wire = [r.u8(), r.u16()];
-      r.skip(100 - 12);
+      r.skip(104 - 12);
       return wire;
     });
     expect(segWire).toEqual([[1, 0], [0, 2]]);
@@ -247,7 +248,7 @@ describe('buildEffectsBin v6 element blend', () => {
     const texWire = texs.map(() => {
       r.skip(9);
       const wire = [r.u8(), r.u16()];
-      r.skip(215 - 12);
+      r.skip(219 - 12);
       return wire;
     });
     expect(texWire).toEqual([[5, 1], [1, 0]]);

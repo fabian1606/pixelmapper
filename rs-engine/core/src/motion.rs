@@ -150,6 +150,7 @@ impl Default for Envelope {
 impl Envelope {
     /// Level 0–1 at `x` ∈ [0, 1) of one pass: linear attack, hold, linear
     /// release, then the gap (0). All weights 0 → hold for the whole pass.
+    #[inline]
     pub fn level(&self, x: f32) -> f32 {
         let (a, h, r, g) = (self.attack.max(0.0), self.hold.max(0.0), self.release.max(0.0), self.gap.max(0.0));
         let sum = a + h + r + g;
@@ -324,7 +325,20 @@ impl Segment {
     /// Value `strength × envelope` at motion progress `p` for spatial `s`
     /// (0 outside the segment window).
     pub fn value(&self, p: f32, s: f32) -> f32 {
-        let Some(local) = window(self.start, self.end, p) else { return 0.0 };
+        let Some(prog) = self.progress(p) else { return 0.0 };
+        self.value_at(prog, s)
+    }
+
+    /// Local and eased progress at motion progress `p` (`None` outside the
+    /// window); the per-frame half of `value`.
+    pub fn progress(&self, p: f32) -> Option<SegmentProgress> {
+        window(self.start, self.end, p).map(|local| SegmentProgress { local, q: self.ease(local) })
+    }
+
+    /// `value` for a frame's segment progress (the per-sample half).
+    #[inline]
+    pub fn value_at(&self, prog: SegmentProgress, s: f32) -> f32 {
+        let SegmentProgress { local, q } = prog;
         let repeat = self.envelope.repeat.max(1) as f32;
         let level = match self.kind {
             // No easing: the envelope cycles `repeat` times over the segment.
@@ -332,17 +346,65 @@ impl Segment {
                 let phase = local * repeat;
                 self.envelope.level(phase - phase.floor())
             }
-            _ if self.fills() => self.pass_level(self.ease(local), s),
+            _ if self.fills() => self.pass_level(q, s),
             MotionKind::Rotate | MotionKind::Pattern => {
                 // Cyclic: a turning front (or a round through the ranks);
                 // rotate arms divide each turn into evenly spaced beams.
                 let arms = if self.kind == MotionKind::Rotate { self.arms.max(1) as f32 } else { 1.0 };
-                let phase = (self.ease(local) * repeat - s) * arms;
+                let phase = (q * repeat - s) * arms;
                 self.envelope.level(phase - phase.floor())
             }
-            _ => self.through_level(self.ease(local), s, repeat),
+            _ => self.through_level(q, s, repeat),
         };
         self.strength.clamp(0.0, 1.0) * level
+    }
+}
+
+/// Progress of an active segment in one frame (`Segment::progress`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentProgress {
+    /// Raw local progress 0–1 inside the segment window (pulse).
+    pub local: f32,
+    /// Front position: `local` through the easing curve / enum.
+    pub q: f32,
+}
+
+// ── Compositing ──────────────────────────────────
+
+/// Running composite of the segment values of one sample (see `mask`).
+#[derive(Debug, Clone, Copy)]
+pub struct MaskStack {
+    content: Option<f32>,
+    masks: f32,
+    intersects: bool,
+}
+
+impl Default for MaskStack {
+    fn default() -> Self {
+        Self { content: None, masks: 1.0, intersects: false }
+    }
+}
+
+impl MaskStack {
+    /// Adds the value `v` of an active segment with blend `blend`.
+    #[inline]
+    pub fn add(&mut self, blend: ElementBlend, v: f32) {
+        match blend {
+            ElementBlend::Multiply => {
+                self.masks *= v.clamp(0.0, 1.0);
+                self.intersects = true;
+            }
+            ElementBlend::Subtract => self.masks *= 1.0 - v.clamp(0.0, 1.0),
+            mode => self.content = Some(mode.apply(self.content.unwrap_or(0.0), v)),
+        }
+    }
+
+    /// The mask 0–1. Without content an Intersect segment shows its own
+    /// shape; a lone Subtract cuts out of nothing (dark).
+    #[inline]
+    pub fn finish(self) -> f32 {
+        let base = self.content.unwrap_or(if self.intersects { 1.0 } else { 0.0 });
+        (base * self.masks).clamp(0.0, 1.0)
     }
 }
 
@@ -363,28 +425,16 @@ pub fn mask(segments: &[Segment], p: f32, points: &FacePoints, fixture: usize, h
     // Content (Add / Union / Darken / Override, in row order) and the masks
     // (Intersect = Multiply, Subtract) are kept apart: a mask applies to all
     // content running at the same time, whatever row it lies in.
-    let mut content: Option<f32> = None;
-    let mut masks = 1.0f32;
-    let mut intersects = false;
+    let mut stack = MaskStack::default();
     for seg in segments {
         if window(seg.start, seg.end, p).is_none() {
             continue; // inactive elements are transparent
         }
         let (x, y) = points.get(seg.view);
         let v = seg.sample(p, x, y, fixture, head, perms);
-        match seg.blend {
-            ElementBlend::Multiply => {
-                masks *= v.clamp(0.0, 1.0);
-                intersects = true;
-            }
-            ElementBlend::Subtract => masks *= 1.0 - v.clamp(0.0, 1.0),
-            mode => content = Some(mode.apply(content.unwrap_or(0.0), v)),
-        }
+        stack.add(seg.blend, v);
     }
-    // Without content an Intersect segment shows its own shape; a lone
-    // Subtract cuts out of nothing (dark).
-    let base = content.unwrap_or(if intersects { 1.0 } else { 0.0 });
-    (base * masks).clamp(0.0, 1.0)
+    stack.finish()
 }
 
 /// Hermite smoothstep of `x` between `e0` and `e1` (step at e0 when equal).

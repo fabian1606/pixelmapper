@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { computed, ref, toRaw } from 'vue';
 import type { SelectionGestures } from '../canvas-features';
 import type { Json } from '@pixelmapper/extension-api';
 import type { Fixture } from '~/utils/engine/core/fixture';
@@ -8,7 +8,7 @@ import type { SceneNode } from '~/utils/engine/core/group';
 import type { FixtureRotationSnapshot } from '../commands/rotate-fixture-command';
 import { collectRotationTargets } from '~/utils/engine/group-rotation';
 import type { Vec3 } from '~/utils/geometry/fixture-world-3d';
-import { project, type ViewFace } from '~/utils/views/view-faces';
+import { project, projectUvInto, type ViewFace } from '~/utils/views/view-faces';
 import { useCanvasViewStore } from '~/stores/canvas-view-store';
 import {
   applyDragDelta,
@@ -20,6 +20,20 @@ import {
   type FaceRotationTarget,
 } from './view-face-edit';
 import { createStackClickCycler } from '../canvas-tools/fixture-click';
+import {
+  emptyBox,
+  frameScale,
+  growBox,
+  isBoxValid,
+  rotatedHalfExtents,
+  scaledFrame,
+  scalePoint,
+  translatedFrame,
+  type FrameHandle,
+  type FrameScale,
+  type SelectionFrame,
+} from '../selection-frame/selection-frame-geometry';
+import { fixtureFootprint } from '~/utils/engine/swap-positions';
 import { cloneJson, getKind, kindContext, rebuildKindFixture, worldToKind } from '~/utils/kinds/kind-host';
 import { hasEditHandles } from '~/utils/kinds/kind-canvas';
 import { resolveSnapSpacing, type ZoomTier } from '~/utils/engine/snap-policy';
@@ -42,6 +56,7 @@ import {
   CLICK_MOVE_THRESHOLD_PX,
 } from '~/utils/engine/selection-logic';
 import { isCoveredBySelection } from '~/utils/engine/scene-tree';
+import { createFixtureListLookup, createLiveIdLookup } from '~/utils/engine/live-fixture-lookup';
 import {
   resolveAlignmentContext,
   buildAlignmentSession,
@@ -70,6 +85,20 @@ export type Interaction =
       face: ViewFace;
     }
   | { type: 'rotate'; startWorld: Point; targets: FaceRotationTarget[]; centerWorld: Point; face: ViewFace }
+  | {
+      /** Drag a handle of the selection frame: spreads / squeezes the positions (sizes stay). */
+      type: 'scale';
+      handle: FrameHandle;
+      /** Frame at drag start. */
+      frame: SelectionFrame;
+      /** Current scale of the centres (identity until the first move). */
+      scale: FrameScale;
+      /** Pre-drag canvas position (projected, world-pixels) of every selected fixture. */
+      startPositions: Map<string | number, Point>;
+      /** Pre-drag 3D origin (normalized) of every selected fixture. */
+      startOrigins: Map<string | number, Vec3>;
+      face: ViewFace;
+    }
   | {
       /** Drag a fixture-kind handle; the kind's `onHandleMove` maps it to a config. */
       type: 'kind-handle';
@@ -138,11 +167,34 @@ export function useSelection(
 ) {
   const gestures = (): SelectionGestures => getGestures?.() ?? ALL_GESTURES;
   const engineStore = useEngineStore();
+  /**
+   * Id lookups over `getFixtures()`: the store's fixture index when it is the
+   * live flat list, the plain scans otherwise (same first-match answers).
+   */
+  const fixtureLookup = createFixtureListLookup(getFixtures, engineStore);
   const canvasView = useCanvasViewStore();
   /** Face the canvas currently shows (view faces); `top` is the classic 2D view. */
   const currentFace = (): ViewFace => canvasView.face;
   /** Canvas position (world pixels) of a fixture in the current face. */
   const canvasPoint = (f: Fixture): Point => fixtureCanvasPoint(currentFace(), f, getWidth(), getHeight());
+  /**
+   * `canvasPoint` for a loop over every fixture: face and world size read
+   * once, the point written into one reused object (valid until the next
+   * call; same arithmetic as `fixtureCanvasPoint`).
+   */
+  const canvasPointPass = (): ((f: Fixture) => Point) => {
+    const face = currentFace();
+    const w = getWidth();
+    const h = getHeight();
+    const uv = { u: 0, v: 0 };
+    const out = { x: 0, y: 0 };
+    return (f) => {
+      projectUvInto(face, f.fixturePosition.x, f.fixturePosition.y, Number.isFinite(f.positionZ) ? f.positionZ : 0, uv);
+      out.x = uv.u * w;
+      out.y = uv.v * h;
+      return out;
+    };
+  };
   /** Click-cycling through overlapping fixtures (same spot → next one behind). */
   const stackCycler = createStackClickCycler();
   const selectedIds = externalSelectedIds ?? ref<Set<string | number>>(new Set());
@@ -174,6 +226,18 @@ export function useSelection(
   let beforeRotationSnapshot: FixtureRotationSnapshot[] = [];
   /** Figma-style alignment guides: per-axis sorted candidate centers, built once per drag. */
   let alignSession: AlignmentSession | null = null;
+  /** Inputs of the alignment session of the running drag, until its first pointer move builds it. */
+  let pendingAlign: { selectedIds: Set<string | number>; startPositions: Map<string | number, Point> } | null = null;
+
+  /**
+   * Fixtures covered by `ids` in list order: the store's cover (from the
+   * selected nodes) for the store's list, else a scan of the list.
+   */
+  function coveredFixtures(ids: Set<string | number>): readonly Fixture[] {
+    const list = getFixtures();
+    if (toRaw(list) === toRaw(engineStore.flatFixtures)) return engineStore.coveredBy(ids);
+    return list.filter(f => isCoveredBySelection(f, ids));
+  }
   /** Live guide/spacing data for the SVG overlay — null except while a drag has active matches. */
   const alignmentGuides = ref<AlignmentResult | null>(null);
 
@@ -195,13 +259,19 @@ export function useSelection(
     const topLeft = toWorld(0, 0);
     const bottomRight = toWorld(viewport.width, viewport.height);
     const visible = new Set<string | number>();
+    const pass = canvasPointPass();
     for (const f of getFixtures()) {
-      const p = canvasPoint(f);
+      const p = pass(f);
       if (p.x >= topLeft.x && p.x <= bottomRight.x && p.y >= topLeft.y && p.y <= bottomRight.y) visible.add(f.id);
     }
 
     const candidates = resolveAlignmentContext(sceneNodes, effectiveSelectedIds, visible)
       .map(c => {
+        if (c.fixtures.length === 1) {
+          // One fixture: its bounding-box center is the point itself ((v + v) / 2 = v).
+          const p = canvasPoint(c.fixtures[0]!);
+          return { id: c.id, center: [(p.x + p.x) / 2, (p.y + p.y) / 2], points: [[p.x, p.y]] };
+        }
         const points = c.fixtures.map((f) => { const p = canvasPoint(f); return [p.x, p.y]; });
         return { id: c.id, center: bboxCenter(points), points };
       });
@@ -226,7 +296,7 @@ export function useSelection(
 
   /** True when the fixture with this (string) id is covered by the selection. */
   function isIdCovered(id: string): boolean {
-    const f = getFixtures().find(fx => String(fx.id) === id);
+    const f = fixtureLookup.byStringId(id);
     return !!f && isCoveredBySelection(f, selectedIds.value);
   }
 
@@ -243,7 +313,7 @@ export function useSelection(
       if (stack.some(id => isIdCovered(id))) return;
       const hitId = stack[0];
       if (hitId) {
-        const fixture = getFixtures().find(f => String(f.id) === hitId);
+        const fixture = fixtureLookup.byStringId(hitId);
         if (fixture && !selectedIds.value.has(fixture.id)) {
           selectedIds.value = new Set([fixture.id]);
         }
@@ -262,7 +332,7 @@ export function useSelection(
     if (event.shiftKey && g.multi) {
       const world = toWorld(vx, vy);
       const hitId = getCanvas?.()?.hitTest(vx, vy);
-      shiftDownFixtureId = hitId ? (getFixtures().find(f => String(f.id) === hitId)?.id ?? null) : null;
+      shiftDownFixtureId = hitId ? (fixtureLookup.byStringId(hitId)?.id ?? null) : null;
       interaction.value = { type: 'line', start: { ...world }, end: { ...world } };
       return;
     }
@@ -271,7 +341,7 @@ export function useSelection(
     // everything in edit mode).
     const handleHit = g.kindHandles ? getCanvas?.()?.hitTestHandle?.(vx, vy) : undefined;
     if (handleHit && event.button !== 2) {
-      const fixture = getFixtures().find(f => String(f.id) === handleHit.fixtureId);
+      const fixture = fixtureLookup.byStringId(handleHit.fixtureId);
       if (fixture) {
         onKindHandleStart(fixture, handleHit.handleId);
         return;
@@ -280,7 +350,7 @@ export function useSelection(
 
     const rotationHitId = g.rotate ? getCanvas?.()?.hitTestRotationZone(vx, vy) : undefined;
     if (rotationHitId) {
-      const fixture = getFixtures().find(f => String(f.id) === rotationHitId);
+      const fixture = fixtureLookup.byStringId(rotationHitId);
       if (fixture) { onRotateStart(event, fixture, rect); return; }
     }
 
@@ -288,7 +358,7 @@ export function useSelection(
     // the fixtures behind it (view faces: overlapping projections).
     const hitId = stackCycler.pick(hitStack(vx, vy), vx, vy, isIdCovered);
     if (hitId) {
-      const fixture = getFixtures().find(f => String(f.id) === hitId);
+      const fixture = fixtureLookup.byStringId(hitId);
       if (fixture) { onDragStart(event, fixture, rect); return; }
     }
 
@@ -336,13 +406,32 @@ export function useSelection(
     // Canvas positions are projections of the current face; side faces also
     // record the height so undo restores it.
     const face = currentFace();
+    const { startPositions, startOrigins, minStartZ } = beginPositionGesture(effectiveSelectedIds, face);
+    // Built on the first pointer move of the drag (a click alone never needs it).
+    alignSession = null;
+    pendingAlign = { selectedIds: effectiveSelectedIds, startPositions };
+    // The frame follows the drag by the translation of one moved fixture.
+    dragStartFrame = idleFrame.value;
+    const probe = startPositions.entries().next().value;
+    dragProbe = probe ? { id: probe[0], start: { ...probe[1] } } : null;
+    interaction.value = {
+      type: 'drag', startWorld: world, startPositions, startOrigins,
+      minStartZ: Number.isFinite(minStartZ) ? minStartZ : 0, face,
+    };
+  }
+
+  /**
+   * Start state of a gesture that moves the positions of the fixtures covered
+   * by `ids` (move drag, frame scale): canvas points, 3D origins and the undo
+   * snapshot (`beforeSnapshot`; height only in side faces).
+   */
+  function beginPositionGesture(ids: Set<string | number>, face: ViewFace) {
     const withZ = faceMovesHeight(face);
     const startPositions = new Map<string | number, Point>();
     const startOrigins = new Map<string | number, Vec3>();
     let minStartZ = Infinity;
     beforeSnapshot = [];
-    for (const f of getFixtures()) {
-      if (!isCoveredBySelection(f, effectiveSelectedIds)) continue;
+    for (const f of coveredFixtures(ids)) {
       const z = Number.isFinite(f.positionZ) ? f.positionZ : 0;
       startPositions.set(f.id, canvasPoint(f));
       startOrigins.set(f.id, { x: f.fixturePosition.x, y: f.fixturePosition.y, z });
@@ -351,10 +440,69 @@ export function useSelection(
         ? { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z }
         : { id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
     }
-    beginAlignmentSession(effectiveSelectedIds, startPositions);
+    return { startPositions, startOrigins, minStartZ };
+  }
+
+  // ── Selection frame ───────────────────────────────────────────────────────
+
+  /**
+   * Frame of the covered fixtures in the current face, from their canvas
+   * points and footprints (null below two fixtures: a single fixture has no
+   * positions to spread). Rebuilt when the selection, the face or the layout
+   * changes; during a move or frame drag it follows the gesture
+   * (`selectionFrame`) instead of rescanning the selection per pointer move.
+   */
+  const idleFrame = computed<SelectionFrame | null>(() => {
+    const ids = selectedIds.value;
+    void engineStore.layoutRevision;
+    if (ids.size === 0) return null;
+    const face = currentFace();
+    const fixtures = coveredFixtures(ids);
+    if (fixtures.length < 2) return null;
+    const outer = emptyBox();
+    const centres = emptyBox();
+    for (const f of fixtures) {
+      const p = canvasPoint(f);
+      const fp = fixtureFootprint(f, face);
+      const { hw, hh } = rotatedHalfExtents(fp.halfW, fp.halfH, fp.rotation);
+      growBox(outer, p.x, p.y, hw, hh);
+      growBox(centres, p.x, p.y);
+    }
+    return isBoxValid(outer) ? { outer, centres } : null;
+  });
+
+  /** Bumped per move-drag pointer move (positions are not reactive). */
+  const dragTick = ref(0);
+  /** Frame at the start of the running move drag (it is only translated while the drag runs). */
+  let dragStartFrame: SelectionFrame | null = null;
+  /** One fixture of the running move drag and its start point (the drag's translation). */
+  let dragProbe: { id: string | number; start: Point } | null = null;
+
+  /** The selection frame as drawn: follows a running move or frame drag. */
+  const selectionFrame = computed<SelectionFrame | null>(() => {
+    const iv = interaction.value;
+    if (iv.type === 'scale') return scaledFrame(iv.frame, iv.scale);
+    if (iv.type === 'drag' && dragStartFrame && dragProbe) {
+      void engineStore.layoutRevision;
+      void dragTick.value;
+      const f = fixtureLookup.byId(dragProbe.id);
+      if (!f) return dragStartFrame;
+      const p = canvasPoint(f);
+      return translatedFrame(dragStartFrame, p.x - dragProbe.start.x, p.y - dragProbe.start.y);
+    }
+    if (iv.type !== 'idle') return null;
+    return idleFrame.value;
+  });
+
+  /** Starts dragging a frame handle (positions spread from / squeeze to the opposite side). */
+  function onFrameHandleStart(handle: FrameHandle) {
+    const frame = idleFrame.value;
+    if (!frame || !gestures().move) return;
+    const face = currentFace();
+    const { startPositions, startOrigins } = beginPositionGesture(selectedIds.value, face);
     interaction.value = {
-      type: 'drag', startWorld: world, startPositions, startOrigins,
-      minStartZ: Number.isFinite(minStartZ) ? minStartZ : 0, face,
+      type: 'scale', handle, frame, face, startPositions, startOrigins,
+      scale: { anchor: { x: 0, y: 0 }, sx: 1, sy: 1 },
     };
   }
 
@@ -425,9 +573,52 @@ export function useSelection(
     interaction.value = { type: 'kind-handle', fixtureId: fixture.id, handleId, startConfig: cloneJson(fixture.kind.config) };
   }
 
-  function onMouseMove(event: MouseEvent, rect: DOMRect) {
+  /** Fixtures a running drag moves, resolved once per fixture list (see `dragMembers`). */
+  let dragMemberCache: { list: readonly Fixture[]; origins: ReadonlyMap<string | number, Vec3>; fixtures: Fixture[] } | null = null;
+
+  /**
+   * Every fixture of the current list whose id has a drag start origin, in
+   * list order — what a scan of `getFixtures()` per pointer move found. The
+   * fixture list is a new array after every tree change, so the result is
+   * kept while the list array and the drag stay the same.
+   */
+  function dragMembers(origins: ReadonlyMap<string | number, Vec3>): Fixture[] {
+    const list = getFixtures();
+    if (dragMemberCache?.list !== list || dragMemberCache.origins !== origins) {
+      const fixtures: Fixture[] = [];
+      for (const f of list) if (origins.has(f.id)) fixtures.push(f);
+      dragMemberCache = { list, origins, fixtures };
+    }
+    return dragMemberCache.fixtures;
+  }
+
+  /** Rotation targets resolved to fixtures, once per fixture list (see `rotateMembers`). */
+  let rotateMemberCache: { list: readonly Fixture[]; targets: readonly { id: string | number }[]; fixtures: (Fixture | undefined)[] } | null = null;
+
+  /**
+   * The fixture per rotation target, as the `new Map(list.map(f => [f.id, f]))`
+   * built per pointer move resolved it (LAST fixture per id). Kept while the
+   * list array and the gesture stay the same.
+   */
+  function rotateMembers(targets: readonly { id: string | number }[]): (Fixture | undefined)[] {
+    const list = getFixtures();
+    if (rotateMemberCache?.list !== list || rotateMemberCache.targets !== targets) {
+      const wanted = new Set(targets.map(t => t.id));
+      const last = new Map<string | number, Fixture>();
+      for (const f of list) if (wanted.has(f.id)) last.set(f.id, f);
+      rotateMemberCache = { list, targets, fixtures: targets.map(t => last.get(t.id)) };
+    }
+    return rotateMemberCache.fixtures;
+  }
+
+  /**
+   * Pointer move of the running interaction. Returns the fixtures a drag /
+   * rotate / handle move changed (the canvas re-encodes only those), else
+   * undefined.
+   */
+  function onMouseMove(event: MouseEvent, rect: DOMRect): Fixture[] | undefined {
     const iv = interaction.value;
-    if (iv.type === 'idle') return;
+    if (iv.type === 'idle') return undefined;
     const world = toWorld(event.clientX - rect.left, event.clientY - rect.top);
 
     if (iv.type === 'marquee') {
@@ -449,6 +640,11 @@ export function useSelection(
       // matched axes to candidate centers / equal spacings and grid-snaps
       // the rest (gridSpacing param).
       let snappedDx: number, snappedDy: number;
+      if (pendingAlign) {
+        // Same inputs as at the drag start: nothing has moved yet.
+        beginAlignmentSession(pendingAlign.selectedIds, pendingAlign.startPositions);
+        pendingAlign = null;
+      }
       if (alignSession) {
         const tolerance = ALIGN_TOLERANCE_PX / (getScale?.() ?? 1);
         const res = queryAlignment(alignSession, [dx, dy], [tolerance, tolerance], [spacing, spacing]);
@@ -462,31 +658,59 @@ export function useSelection(
       // The snapped canvas delta becomes a world delta of the drag's face
       // (front: x and height, y unchanged; top: x and y as before).
       const d = dragWorldDelta(iv.face, snappedDx, snappedDy, w, h, iv.minStartZ);
-      for (const f of getFixtures()) {
-        const start = iv.startOrigins.get(f.id);
-        if (start) applyDragDelta(f, iv.face, start, d);
+      // Moved fixtures: the store syncs only these (sync hint).
+      const moved: Fixture[] = [];
+      for (const f of dragMembers(iv.startOrigins)) {
+        applyDragDelta(f, iv.face, iv.startOrigins.get(f.id)!, d);
+        moved.push(f);
       }
       // Fixture position fields are plain (non-reactive), mutated directly above
       // for drag performance — bump layoutRevision so the position panel (and
       // any other layoutRevision-gated UI) stays live during the drag, exactly
-      // like the 3D gizmo's handleDragMove does via the same call.
-      engineStore.triggerCanvasSync();
+      // like the 3D gizmo's handleDragMove does via the same call. Positions
+      // only: the sync compares no values of the moved fixtures.
+      engineStore.triggerCanvasSync(moved, true);
+      dragTick.value++;
+      return moved;
+    } else if (iv.type === 'scale') {
+      // Frame handle: every centre maps through one scale; each fixture moves
+      // by its own canvas delta (its own height keeps it above the floor).
+      const scale = frameScale(iv.frame, iv.handle, world, { fromCentre: event.altKey, uniform: event.shiftKey });
+      const w = getWidth(); const h = getHeight();
+      const moved: Fixture[] = [];
+      for (const f of dragMembers(iv.startOrigins)) {
+        const start = iv.startPositions.get(f.id)!;
+        const origin = iv.startOrigins.get(f.id)!;
+        const to = scalePoint(start, scale);
+        const d = dragWorldDelta(iv.face, to.x - start.x, to.y - start.y, w, h, origin.z);
+        applyDragDelta(f, iv.face, origin, d);
+        moved.push(f);
+      }
+      interaction.value = { ...iv, scale };
+      engineStore.triggerCanvasSync(moved, true);
+      return moved;
     } else if (iv.type === 'rotate') {
       const startAngle = Math.atan2(iv.startWorld.y - iv.centerWorld.y, iv.startWorld.x - iv.centerWorld.x);
       const currAngle  = Math.atan2(world.y - iv.centerWorld.y, world.x - iv.centerWorld.x);
       const deltaDeg = (currAngle - startAngle) * (180 / Math.PI);
-      const byId = new Map(getFixtures().map(f => [f.id, f]));
+      const resolved = rotateMembers(iv.targets);
       // Always from the drag-start angles (no drift); in a non-top face the
       // screen rotation turns about the axis pointing at the camera.
-      for (const t of iv.targets) {
-        const f = byId.get(t.id);
-        if (f) applyFaceRotation(f, t, iv.face, deltaDeg, event.shiftKey);
-      }
-      engineStore.triggerCanvasSync();
+      // Rotated fixtures: the store syncs only these (sync hint).
+      const rotated: Fixture[] = [];
+      iv.targets.forEach((t, i) => {
+        const f = resolved[i];
+        if (f) {
+          applyFaceRotation(f, t, iv.face, deltaDeg, event.shiftKey);
+          rotated.push(f);
+        }
+      });
+      engineStore.triggerCanvasSync(rotated);
+      return rotated;
     } else if (iv.type === 'kind-handle') {
-      const f = getFixtures().find(fx => fx.id === iv.fixtureId);
+      const f = fixtureLookup.byId(iv.fixtureId);
       const kind = f?.kind ? getKind(f.kind.id) : undefined;
-      if (!f?.kind || !kind?.def.onHandleMove) return;
+      if (!f?.kind || !kind?.def.onHandleMove) return undefined;
       const pos = event.shiftKey ? { x: snapWorld(world.x, DOT_SPACING), y: snapWorld(world.y, DOT_SPACING) } : world;
       try {
         // Pure: always from the drag-start config.
@@ -496,8 +720,11 @@ export function useSelection(
       catch (err) {
         console.error(`[kinds] ${f.kind.id} onHandleMove failed:`, err);
       }
-      engineStore.triggerCanvasSync();
+      // Only the handle's fixture was rebuilt (sync hint).
+      engineStore.triggerCanvasSync([f]);
+      return [f];
     }
+    return undefined;
   }
 
   function onMouseUp() {
@@ -508,8 +735,9 @@ export function useSelection(
       const minY = Math.min(iv.start.y, iv.end.y), maxY = Math.max(iv.start.y, iv.end.y);
       const hit = new Set<string | number>();
       // Projected positions: the marquee selects everything inside, occluded fixtures included.
+      const pass = canvasPointPass();
       for (const f of getFixtures()) {
-        const { x: wx, y: wy } = canvasPoint(f);
+        const { x: wx, y: wy } = pass(f);
         if (wx >= minX && wx <= maxX && wy >= minY && wy <= maxY) {
           const path = buildAncestorPath(f as unknown as SceneNode);
           hit.add(path[0]!.id);
@@ -530,13 +758,13 @@ export function useSelection(
       let ax = iv.start.x, ay = iv.start.y, bx = iv.end.x, by = iv.end.y;
       let anchorless = false;
       if (isClick) {
-        const fixtures = getFixtures();
+        // Id lookups (store index for the live list) instead of list scans.
         let anchor = rangeAnchorId;
-        if (anchor === null || !fixtures.some(f => f.id === anchor)) {
-          anchor = fixtures.find(f => selectedIds.value.has(f.id))?.id ?? null;
+        if (anchor === null || !fixtureLookup.byId(anchor)) {
+          anchor = fixtureLookup.firstIn(selectedIds.value)?.id ?? null;
         }
-        const anchorFix = anchor !== null ? fixtures.find(f => f.id === anchor) : undefined;
-        const targetFix = fixtures.find(f => f.id === shiftDownFixtureId);
+        const anchorFix = anchor !== null ? fixtureLookup.byId(anchor) : undefined;
+        const targetFix = shiftDownFixtureId !== null ? fixtureLookup.byId(shiftDownFixtureId) : undefined;
         if (anchorFix && targetFix && anchorFix.id !== targetFix.id) {
           const a = canvasPoint(anchorFix), b = canvasPoint(targetFix);
           ax = a.x; ay = a.y;
@@ -551,19 +779,22 @@ export function useSelection(
       } else {
         const threshold = LINE_SELECT_PICKUP_PX / (scale || 1);
         const hit = new Set<string | number>();
+        const pass = canvasPointPass();
         for (const f of getFixtures()) {
-          const { x: fx, y: fy } = canvasPoint(f);
+          const { x: fx, y: fy } = pass(f);
           if (distanceToSegment(fx, fy, ax, ay, bx, by) <= threshold) hit.add(f.id);
         }
         selectedIds.value = hit;
       }
       shiftDownFixtureId = null;
-    } else if (iv.type === 'drag') {
-      // Moves → MoveFixtureCommand.
+    } else if (iv.type === 'drag' || iv.type === 'scale') {
+      // Moves and frame drags → MoveFixtureCommand.
       if (beforeSnapshot.length > 0 && onDragComplete) {
         // Height is part of the snapshot only for side-face drags.
+        // One id index per gesture end (was a fixture scan per snapshot).
+        const byId = createLiveIdLookup(getFixtures(), engineStore, beforeSnapshot.length);
         const afterSnapshot: FixturePositionSnapshot[] = beforeSnapshot.map((snap) => {
-          const f = getFixtures().find(f => f.id === snap.id);
+          const f = byId(snap.id);
           const after: FixturePositionSnapshot = { id: snap.id, x: f ? f.fixturePosition.x : snap.x, y: f ? f.fixturePosition.y : snap.y };
           if (snap.z !== undefined) after.z = f ? f.positionZ : snap.z;
           return after;
@@ -577,8 +808,9 @@ export function useSelection(
       beforeSnapshot = [];
     } else if (iv.type === 'rotate' && beforeRotationSnapshot.length > 0 && onRotateComplete) {
       // Same snapshot shape as the before state (tilt/roll/height only in non-top faces).
+      const byId = createLiveIdLookup(getFixtures(), engineStore, beforeRotationSnapshot.length);
       const afterSnapshot = beforeRotationSnapshot.map((snap) => {
-        const f = getFixtures().find(f => f.id === snap.id);
+        const f = byId(snap.id);
         if (!f) return snap;
         const after: FixtureRotationSnapshot = { id: snap.id, rotation: f.rotation || 0 };
         if (snap.tiltX !== undefined) after.tiltX = f.tiltX || 0;
@@ -595,7 +827,7 @@ export function useSelection(
       if (didRotate) onRotateComplete(beforeRotationSnapshot, afterSnapshot);
       beforeRotationSnapshot = [];
     } else if (iv.type === 'kind-handle') {
-      const f = getFixtures().find(fx => fx.id === iv.fixtureId);
+      const f = fixtureLookup.byId(iv.fixtureId);
       if (f?.kind && JSON.stringify(f.kind.config) !== JSON.stringify(iv.startConfig)) {
         onKindConfigChange?.(f, iv.startConfig as Json, cloneJson(f.kind.config) as Json, `Edit ${f.name}`);
       }
@@ -603,7 +835,13 @@ export function useSelection(
 
     interaction.value = { type: 'idle' };
     alignSession = null;
+    pendingAlign = null;
     alignmentGuides.value = null;
+    // The gesture's member caches end with it.
+    dragMemberCache = null;
+    dragStartFrame = null;
+    dragProbe = null;
+    rotateMemberCache = null;
   }
 
   /** Applies the kind's `onHandleDelete`; returns true when the config changed. */
@@ -633,7 +871,7 @@ export function useSelection(
   function tryDeleteHandleAt(vx: number, vy: number): boolean {
     const hit = getCanvas?.()?.hitTestHandle?.(vx, vy);
     if (!hit) return false;
-    const fixture = getFixtures().find(f => String(f.id) === hit.fixtureId);
+    const fixture = fixtureLookup.byStringId(hit.fixtureId);
     return fixture ? deleteHandle(fixture, hit.handleId) : false;
   }
 
@@ -641,7 +879,7 @@ export function useSelection(
   function deleteFocusedHandle(): boolean {
     const fh = focusedHandle.value;
     if (!fh) return false;
-    const fixture = getFixtures().find(f => f.id === fh.fixtureId);
+    const fixture = fixtureLookup.byId(fh.fixtureId);
     if (!fixture || !deleteHandle(fixture, fh.handleId)) return false;
     focusedHandle.value = null;
     return true;
@@ -653,6 +891,8 @@ export function useSelection(
     focusedHandle,
     interaction,
     alignmentGuides,
+    selectionFrame,
+    onFrameHandleStart,
     onViewportMouseDown,
     onDragStart,
     onRotateStart,

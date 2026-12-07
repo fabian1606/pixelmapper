@@ -18,15 +18,21 @@ export interface RemoteClient {
   functions: {
     invoke(
       functionName: string,
-      options?: { body?: Record<string, unknown>; signal?: AbortSignal },
+      options?: { body?: Record<string, unknown> | string; headers?: Record<string, string>; signal?: AbortSignal },
     ): Promise<{ data: unknown; error: unknown }>;
   };
 }
 
 // ── Invocation ───────────────────────────────────────────────────────────────
 
+/** Prebuilt JSON request text (large snapshot bodies are never built as objects). */
+export interface JsonText {
+  json: string;
+}
+
 /**
  * Calls `functionName` with a JSON body and validates the response with `parse`.
+ * A `JsonText` body is sent as is (`Content-Type: application/json`).
  * `parse` returns `null` for an unexpected body (→ `invalid-response`).
  * With `options.signal`, an aborted call resolves to an `aborted` error
  * without touching the connectivity state (a cancelled hover is no outage).
@@ -34,7 +40,7 @@ export interface RemoteClient {
 export async function invokeRemote<T>(
   client: RemoteClient,
   functionName: string,
-  body: Record<string, unknown>,
+  body: Record<string, unknown> | JsonText,
   parse: (data: unknown) => T | null,
   options: { signal?: AbortSignal } = {},
 ): Promise<RemoteResult<T>> {
@@ -44,7 +50,10 @@ export async function invokeRemote<T>(
   let error: unknown;
   try {
     // Only pass `signal` when given: existing callers/mocks see the old options shape.
-    ({ data, error } = await client.functions.invoke(functionName, signal ? { body, signal } : { body }));
+    const options = isJsonText(body)
+      ? { body: body.json, headers: { 'Content-Type': 'application/json' } }
+      : { body };
+    ({ data, error } = await client.functions.invoke(functionName, signal ? { ...options, signal } : options));
   } catch (err) {
     error = err;
   }
@@ -66,6 +75,11 @@ export async function invokeRemote<T>(
     };
   }
   return { ok: true, data: parsed };
+}
+
+/** True for a prebuilt JSON body. */
+function isJsonText(body: Record<string, unknown> | JsonText): body is JsonText {
+  return typeof (body as JsonText).json === 'string' && Object.keys(body).length === 1;
 }
 
 /** Result of a call cancelled through its `AbortSignal`. */

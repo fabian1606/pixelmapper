@@ -1,5 +1,7 @@
 import { invokeRemote, type RemoteClient } from '~/utils/sync/remote-api-invoke';
 import type { RemoteResult } from '~/utils/sync/remote-api-types';
+import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { expandCompactSnapshot, isCompactSnapshot } from '~/utils/sync/wire/snapshot-codec';
 
 /**
  * Typed wrapper of the `snapshot-details` edge function (version history
@@ -60,11 +62,23 @@ export interface SnapshotDetailsInput {
 
 // ── API ──────────────────────────────────────────────────────────────────────
 
-/** Loads the details of one version-history entry. */
-export function getSnapshotDetails(client: RemoteClient, input: SnapshotDetailsInput): Promise<RemoteResult<SnapshotDetails>> {
+/** Loads the details of one version-history entry (compact snapshots expanded). */
+export async function getSnapshotDetails(client: RemoteClient, input: SnapshotDetailsInput): Promise<RemoteResult<SnapshotDetails>> {
   const body: Record<string, unknown> = { projectId: input.projectId, snapshotId: input.snapshotId };
   if (input.compareToId) body.compareToId = input.compareToId;
-  return invokeRemote(client, 'snapshot-details', body, parseSnapshotDetailsResponse);
+  const res = await invokeRemote(client, 'snapshot-details', body, parseSnapshotDetailsResponse);
+  if (!res.ok) return res;
+  // Compact snapshots (`wire/snapshot-codec.ts`) are compared with their full scene.
+  const expand = async (s: DetailSnapshot): Promise<DetailSnapshot> =>
+    isCompactSnapshot(s.data) ? { ...s, data: await expandCompactSnapshot(s.data as unknown as ProjectSnapshot) as unknown as Record<string, unknown> } : s;
+  try {
+    const snapshot = await expand(res.data.snapshot);
+    const previous = res.data.previous ? await expand(res.data.previous) : null;
+    return { ok: true, data: { ...res.data, snapshot, previous } };
+  }
+  catch (err) {
+    return { ok: false, error: { kind: 'invalid-response', status: 200, message: 'unexpected response from snapshot-details', retryable: false, cause: err } };
+  }
 }
 
 // ── Parsing ──────────────────────────────────────────────────────────────────

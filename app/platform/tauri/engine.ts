@@ -34,11 +34,12 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { OutputSinkSpec } from '@pixelmapper/extension-api';
 import { ENGINE_ABI_VERSION, type EngineFailure } from '../../utils/engine/engine-abi';
+import { isDeltaPacket } from '../../utils/engine/packet-replay';
 import type {
   EngineCanvasHost, EngineEvent, EngineHost, EnginePreview, SinkAssignment,
 } from '../../utils/engine/engine-host';
 import { CommandLane } from './engine-commands';
-import { decodePreview, isPreviewMessage } from './engine-preview';
+import { decodePreview, isPreviewMessage, PreviewDoubleBuffer } from './engine-preview';
 import { PreviewCanvasHost, type CanvasWorkerLike } from './engine-canvas';
 import { isNativeSinkSpec } from './native-sinks';
 
@@ -109,6 +110,8 @@ export class TauriEngineHost implements EngineHost {
   private disposed = false;
   /** Malformed previews already logged. */
   private reportedBadPreview = false;
+  /** Recycled DMX buffers of decoded previews (see `PreviewDoubleBuffer`). */
+  private readonly previewBuffers = new PreviewDoubleBuffer();
 
   private readonly previews = new Listeners<EnginePreview>();
   private readonly events = new Listeners<EngineEvent>();
@@ -202,7 +205,7 @@ export class TauriEngineHost implements EngineHost {
    * the next preview only once this one was handled.
    */
   private handlePreview(message: ArrayBuffer | Uint8Array): void {
-    const decoded = decodePreview(message);
+    const decoded = decodePreview(message, length => this.previewBuffers.take(length));
     if (!decoded) {
       if (!this.reportedBadPreview) console.warn('[engine] malformed preview skipped');
       this.reportedBadPreview = true;
@@ -273,7 +276,8 @@ export class TauriEngineHost implements EngineHost {
   // ── Packets ───────────────────────────────────
 
   dispatch(packetType: number, payload: Uint8Array): void {
-    this.raw('engine_dispatch', payload, { 'x-packet-type': String(packetType) }, `packet:${packetType}`);
+    // Deltas (0x1B, 0x1C) change part of the state: never replaced in the queue.
+    this.raw('engine_dispatch', payload, { 'x-packet-type': String(packetType) }, isDeltaPacket(packetType) ? null : `packet:${packetType}`);
   }
 
   syncModifiers(packet: Uint8Array, plugins: string[]): void {

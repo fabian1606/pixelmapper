@@ -1,4 +1,4 @@
-import { ref, computed } from 'vue';
+import { ref, shallowRef, triggerRef, computed } from 'vue';
 import { isSerializable, type SerializableCommand } from '../commands/serializable-command';
 import { newUuid } from '~/utils/ids';
 import { logEvent, type Actor } from '~/utils/observability/event-log';
@@ -52,8 +52,12 @@ function logCommand(step: 'execute' | 'undo' | 'redo' | 'remote', command: Comma
 const MAX_SIZE = 100;
 const SNAPSHOT_INTERVAL = 20;
 
-const past = ref<Command[]>([]);
-const future = ref<Command[]>([]);
+// Shallow: commands hold model objects (fixture lists of up to ~333k
+// fixtures); a deep ref turned every command popped for undo / redo into a
+// reactive proxy, and with it every fixture and config it touched. Every
+// mutation below is followed by `triggerRef` (canUndo / canRedo / description).
+const past = shallowRef<Command[]>([]);
+const future = shallowRef<Command[]>([]);
 const version = ref(0);
 const commandsSinceSnapshot = ref(0);
 
@@ -179,6 +183,7 @@ export function useHistory() {
     logCommand('execute', command, actorOf(command, opts.actor));
     past.value.push(command);
     if (past.value.length > MAX_SIZE) past.value.shift();
+    triggerRef(past);
     future.value = [];
     version.value++;
     persistenceHooks.markDirty?.();
@@ -195,6 +200,7 @@ export function useHistory() {
     logCommand('remote', command, opts.actor ?? 'collaborator:remote');
     past.value.push(command);
     if (past.value.length > MAX_SIZE) past.value.shift();
+    triggerRef(past);
     future.value = [];
     version.value++;
     // No persistence — command came from Realtime, already in DB
@@ -205,9 +211,11 @@ export function useHistory() {
   function undo(opts: { actor?: Actor } = {}) {
     const command = past.value.pop();
     if (!command) return;
+    triggerRef(past);
     command.undo();
     logCommand('undo', command, opts.actor ?? 'user');
     future.value.push(command);
+    triggerRef(future);
     version.value++;
     persistenceHooks.markDirty?.();
 
@@ -228,9 +236,11 @@ export function useHistory() {
   function redo(opts: { actor?: Actor } = {}) {
     const command = future.value.pop();
     if (!command) return;
+    triggerRef(future);
     command.execute();
     logCommand('redo', command, opts.actor ?? 'user');
     past.value.push(command);
+    triggerRef(past);
     version.value++;
     persistenceHooks.markDirty?.();
 

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { InMemoryProjectStore } from '~/utils/persistence/project-store';
 import { reportNetworkSuccess } from '~/utils/sync/connectivity';
 import { createCloudProject, deleteCloudProject, renameCloudProject } from './cloud-projects';
-import { cloudMeta, fetchError, httpError, mockClient, snapshot, type InvokeHandler } from './test-helpers';
+import { cloudMeta, fetchError, httpError, mockClient, snapshot, storedSnapshot, type InvokeHandler } from './test-helpers';
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -87,7 +87,7 @@ describe('renameCloudProject', () => {
 describe('deleteCloudProject', () => {
   it('deletes on the server, then the local copy', async () => {
     await store.putProject(cloudMeta('p', 'u1'));
-    await store.putWorkingSnapshot('p', snapshot());
+    await store.putWorkingSnapshot('p', storedSnapshot());
     const { client, invoke } = mockClient(() => ({ data: null, error: null }));
     expect((await deleteCloudProject(client, store, 'p')).ok).toBe(true);
     expect(invoke).toHaveBeenCalledWith('delete-project', { body: { projectId: 'p' } });

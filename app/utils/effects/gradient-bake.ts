@@ -95,9 +95,11 @@ export function bakeGradient(gradient: StepGradient, channels: readonly Gradient
  * Writes every effect's gradients into the step values of its fixtures
  * (only fixtures that are both in the gradient and in the effect; steps
  * beyond `stepsCount` are skipped). Returns true when a value changed, so
- * the caller rebuilds the channels packet.
+ * the caller rebuilds the channels packet. `fixtures` may be any subset in
+ * flat order that holds every gradient's fixtures; `changedIds` collects the
+ * ids of fixtures whose values changed.
  */
-export function applyEffectGradients(effects: readonly Effect[], fixtures: readonly Fixture[]): boolean {
+export function applyEffectGradients(effects: readonly Effect[], fixtures: readonly Fixture[], changedIds?: Set<string | number>): boolean {
   let changed = false;
   for (const effect of effects) {
     if (!effect.gradients?.length) continue;
@@ -107,7 +109,10 @@ export function applyEffectGradients(effects: readonly Effect[], fixtures: reado
       if (ids.length === 0 || g.stops.length === 0) continue;
       const channels = gradientChannels(fixtures, ids, effect.category, viewFaceOrDefault(g.view));
       for (const { channel, value } of bakeGradient(g, channels)) {
-        if (writeStep(channel.chaser, g.stepIndex, value)) changed = true;
+        if (writeStep(channel.chaser, g.stepIndex, value)) {
+          changed = true;
+          changedIds?.add(channel.fixtureId);
+        }
       }
     }
   }

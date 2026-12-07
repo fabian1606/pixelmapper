@@ -18,6 +18,12 @@ console_error_panic_hook = { version = "0.1.7", optional = true }
 # Native modifier runtime (ADR 0005 D7): wasmtime, only on non-wasm32 targets.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime = { version = "47.0.4", default-features = false, features = ["cranelift", "runtime", "std"], optional = true }
+# Plugin rewrite before compiling (inline budget counter, runtime_wasmtime/budget_inline.rs);
+# the versions wasmtime 47 itself uses.
+wasmparser = { version = "0.252", default-features = false, features = ["std", "validate", "features", "simd"], optional = true }
+wasm-encoder = { version = "0.252", default-features = false, features = ["std", "wasmparser"], optional = true }
+# Render thread pool (par.rs): native only, the wasm32 build renders on one thread.
+rayon = "1.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 wat = "1"
@@ -25,4 +31,10 @@ wat = "1"
 [features]
 default = ["console_error_panic_hook"]
 # `WasmtimeRuntime` (runtime_wasmtime.rs); ignored on wasm32.
-native-runtime = ["dep:wasmtime"]
+native-runtime = ["dep:wasmtime", "dep:wasmparser", "dep:wasm-encoder"]
+
+# Render benchmark at up to 1M channels (architecture/performance-baseline.md):
+# `cargo run --release --example render_bench --features native-runtime`.
+[[example]]
+name = "render_bench"
+required-features = ["native-runtime"]

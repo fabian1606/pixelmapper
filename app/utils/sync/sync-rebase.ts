@@ -1,7 +1,5 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
-import type { Distribution } from '@pixelmapper/extension-api';
-import { migrateLegacyChanges, migrateModifiersDeep } from '~/utils/persistence/migrations/v3-distribution';
-import { rebaseChange } from '~/utils/sync/merge';
+import { deepClone, rebaseChange } from '~/utils/sync/merge';
+import { lazySnapshotView, type ParseMemo, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { ProjectStatePort, ReplayableChange } from '~/utils/sync/project-state-port';
 import type { SyncConflictItem } from '~/utils/sync/sync-conflicts';
 
@@ -11,6 +9,12 @@ import type { SyncConflictItem } from '~/utils/sync/sync-conflicts';
  * Runs synchronously on the live state through the `ProjectStatePort`, so no
  * user edit can interleave. On return the live state equals
  * `new base + rebased pending changes`.
+ *
+ * Cost at scale: states are `SnapshotDoc`s, so a capture after a replay costs
+ * the fixtures the change touched (plus a tree walk) and an apply keeps the
+ * live fixtures whose serialization equals the target's. Adapters read
+ * `ProjectSnapshot` views whose scene is parsed on first access, each
+ * fragment at most once per rebase (shared between the views, read-only).
  */
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -27,7 +31,7 @@ export interface PendingRow {
 export interface RebaseInput {
   port: ProjectStatePort;
   /** Old base snapshot (server state the pending changes were made on). */
-  base: ProjectSnapshot;
+  base: SnapshotDoc;
   /** Server changes to apply to the old base, in server order. */
   remote: ReplayableChange[];
   /** Pending local changes, in outbox order. */
@@ -36,7 +40,7 @@ export interface RebaseInput {
 
 export interface RebaseOutput {
   /** Old base + remote changes (the server state now). */
-  newBase: ProjectSnapshot;
+  newBase: SnapshotDoc;
   /** Kept pending changes with rebased payloads (outbox order). */
   rebased: PendingRow[];
   /** Pending changes the adapters dropped (target gone, no-op). */
@@ -44,22 +48,7 @@ export interface RebaseOutput {
   /** True conflicts (local won), with the change type. */
   conflicts: SyncConflictItem[];
   /** Live state after the rebase (new base + rebased changes). */
-  working: ProjectSnapshot;
-}
-
-// ── Payload migration ────────────────────────────────────────────────────────
-
-/**
- * Bring an old (schema v2) pending payload to the current modifier model
- * before rebasing; the merge adapters only know the current shape.
- */
-export function migratePendingPayload(type: string, payload: unknown, current: ProjectSnapshot): unknown {
-  const migrated = migrateModifiersDeep(payload);
-  if (type !== 'modifier.update' || !migrated || typeof migrated !== 'object') return migrated;
-  const p = migrated as { effectId?: string; changes?: Record<string, unknown> };
-  const target = (current.modifiers ?? []).find(m => (m as { id?: string }).id === p.effectId) as { distribution?: Distribution } | undefined;
-  if (!target?.distribution || !p.changes) return migrated;
-  return { ...p, changes: migrateLegacyChanges(target.distribution, p.changes) };
+  working: SnapshotDoc;
 }
 
 // ── Rebase ───────────────────────────────────────────────────────────────────
@@ -85,10 +74,12 @@ function safeReplay(port: ProjectStatePort, change: ReplayableChange): void {
  */
 export function computeRebase(input: RebaseInput): RebaseOutput {
   const { port, base, remote, pending } = input;
+  // Parsed fragments shared by every adapter view of this rebase.
+  const memo: ParseMemo = new WeakMap();
 
   // 1. States the pending changes were originally applied to.
   port.apply(base);
-  const previous: ProjectSnapshot[] = [];
+  const previous: SnapshotDoc[] = [];
   for (const row of pending) {
     previous.push(port.capture());
     safeReplay(port, { type: row.type, payload: row.payload });
@@ -105,14 +96,19 @@ export function computeRebase(input: RebaseInput): RebaseOutput {
   const conflicts: SyncConflictItem[] = [];
   let current = newBase;
   pending.forEach((row, i) => {
-    const payload = migratePendingPayload(row.type, row.payload, previous[i]!);
-    const result = rebaseChange({ type: row.type, payload, kind: row.kind }, current, previous[i]);
+    const result = rebaseChange(
+      { type: row.type, payload: row.payload, kind: row.kind },
+      lazySnapshotView(current, memo),
+      lazySnapshotView(previous[i]!, memo),
+    );
     for (const conflict of result.conflicts) conflicts.push({ changeType: row.type, conflict });
     if (result.skipped) {
       skipped.push(row);
       return;
     }
-    const next = { ...row, payload: result.payload };
+    // A fresh copy: adapters may return values of the (shared, read-only)
+    // state views, which must never reach the live state.
+    const next = { ...row, payload: deepClone(result.payload) };
     safeReplay(port, { type: next.type, payload: next.payload });
     rebased.push(next);
     current = port.capture();
@@ -121,9 +117,9 @@ export function computeRebase(input: RebaseInput): RebaseOutput {
   return { newBase, rebased, skipped, conflicts, working: current };
 }
 
-/** Apply a list of changes to `snapshot` through the port; returns the result. */
-export function applyChanges(port: ProjectStatePort, snapshot: ProjectSnapshot, changes: ReplayableChange[]): ProjectSnapshot {
-  port.apply(snapshot);
+/** Apply a list of changes to `doc` through the port; returns the result. */
+export function applyChanges(port: ProjectStatePort, doc: SnapshotDoc, changes: ReplayableChange[]): SnapshotDoc {
+  port.apply(doc);
   for (const change of changes) safeReplay(port, change);
   return port.capture();
 }

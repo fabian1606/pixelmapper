@@ -1,6 +1,6 @@
 import { saveSnapshot } from '~/utils/sync/remote-api';
 import { packSnapshot } from '~/utils/sync/sync-position';
-import { plain, type SyncDeps, type SyncState } from '~/utils/sync/sync-context';
+import type { SyncDeps, SyncState } from '~/utils/sync/sync-context';
 import { pushRows } from '~/utils/sync/sync-transport';
 import { isRejection, pushIsolated, rejectionError } from '~/utils/sync/sync-reject';
 import type { OutboxEntry } from '~/utils/persistence/project-store';
@@ -29,6 +29,17 @@ export async function saveSafetySnapshot(deps: SyncDeps, state: SyncState): Prom
     sequenceNumber: safety.seq,
     label: BEFORE_SYNC_LABEL,
   });
+  if (!res.ok && res.error.kind === 'too-large') {
+    // Even compact, the snapshot exceeds the server limit (`wire/snapshot-codec.ts`):
+    // the changes are still pushed (holding them back would risk more), without
+    // the safety net (the conflict toast offers no restore); the sync status
+    // shows the error until a server snapshot is saved again.
+    console.warn('[sync] "before offline sync" snapshot not saved:', res.error.message);
+    state.safety = null;
+    state.safetySnapshotId = null;
+    state.snapshotError = res.error;
+    return true;
+  }
   if (!res.ok) {
     state.lastError = res.error;
     console.warn('[sync] saving the "before offline sync" snapshot failed:', res.error.message);
@@ -36,6 +47,7 @@ export async function saveSafetySnapshot(deps: SyncDeps, state: SyncState): Prom
   }
   state.safety = null;
   state.safetySnapshotId = res.data.id;
+  state.snapshotError = null;
   return true;
 }
 
@@ -99,9 +111,13 @@ export async function pushOutbox(deps: SyncDeps, state: SyncState): Promise<bool
 export async function checkpointBase(deps: SyncDeps, state: SyncState): Promise<boolean> {
   if (deps.hasQueuedEntries() || deps.outbox.unconfirmed().length > 0) return false;
   if (await deps.store.countPending(deps.projectId) > 0) return false;
+  // Stale fragments (e.g. after an unknown change) are rebuilt in slices
+  // first, so the synchronous capture below stays short.
+  if (deps.port.prewarm) await deps.port.prewarm();
   // Re-check synchronously, then capture before the next await.
   if (deps.hasQueuedEntries() || deps.outbox.unconfirmed().length > 0) return false;
-  const snapshot = plain(deps.port.capture());
+  // Immutable doc: unchanged fixtures share their fragments with the live cache.
+  const snapshot = deps.port.capture();
   const position = state.live.clone();
   // A row written between the count and the capture invalidates the checkpoint
   // (it cannot have been acked meanwhile: the caller holds the engine lock).

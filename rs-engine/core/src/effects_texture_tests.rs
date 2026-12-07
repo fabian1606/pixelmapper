@@ -20,12 +20,13 @@ const ALL: u16 = 0xFFFF;
 /// DIMMER (value 200) and the DMX indices count up over all heads.
 fn heads(fixtures: &[Vec<(f32, f32)>]) -> EffectEngine {
     let mut w = W::default();
-    w.f32(12.0).u16(fixtures.len() as u16);
+    // Layout packet 0x14 v4 (u32 counts, indices and fine bytes).
+    w.f32(12.0).u32(fixtures.len() as u32);
     let mut dmx = 0u16;
     for (g, hs) in fixtures.iter().enumerate() {
-        w.u16(g as u16).u32(1000 + g as u32).u16(hs.len() as u16);
+        w.u32(g as u32).u32(1000 + g as u32).u32(hs.len() as u32);
         for (h, &(x, y)) in hs.iter().enumerate() {
-            w.u16(dmx).u8(13).f32(x).f32(y).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(h as u16);
+            w.u32(dmx.into()).u8(13).f32(x).f32(y).f32(0.0).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(h as u32);
             dmx += 1;
         }
     }

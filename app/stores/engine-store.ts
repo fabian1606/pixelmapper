@@ -1,20 +1,24 @@
 import { defineStore } from 'pinia';
-import { ref, reactive, shallowRef, computed, watch, watchEffect, markRaw, triggerRef } from 'vue';
+import { ref, reactive, shallowRef, computed, watch, markRaw, triggerRef, toRaw } from 'vue';
 import type { Preset } from '~/utils/engine/preset-types';
 import type { LayerAssignment } from '~/utils/layers/types';
 import type { ModifierInstance } from '~/utils/engine/types';
 import { EffectEngine } from '~/utils/engine/engine';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
-import { useHistory, setPersistenceHooks, lastSeenSequenceNumber, clearHistory, persistChange } from '~/components/engine/composables/use-history';
+import { useHistory, setPersistenceHooks, lastSeenSequenceNumber, clearHistory, onHistoryApplied, persistChange } from '~/components/engine/composables/use-history';
 import { useConnectionsStore } from '~/stores/connections-store';
 import {
-  TYPE_LAYOUT_BIN, TYPE_CHAN_BIN, TYPE_INTENSITY_BIN, TYPE_OVERRIDES_BIN, TYPE_HIGHLIGHT_BIN,
-  buildLayoutBin, buildChannelsBin, buildModifiersBin, buildEffectsBin,
+  TYPE_INTENSITY_BIN, TYPE_INTENSITY_FACTORS, TYPE_OVERRIDES_BIN, TYPE_HIGHLIGHT_BIN,
+  buildModifiersBin, buildEffectsBin, ModifiersPacketMemo,
 } from '~/utils/connectors/binary-encoder';
+import { EngineSync, touchedFixturesOf } from '~/stores/engine-sync/engine-sync';
+import { FixtureIndex } from '~/stores/engine-sync/fixture-index';
+import { ChangeFeed, type ChangeCursor } from '~/stores/engine-sync/change-feed';
+import { coveredFixtures, indexGroupsById } from '~/stores/engine-sync/selection-cover';
+import { FixtureListIndex } from '~/utils/engine/fixture-list-index';
 import type { Effect } from '~/utils/effects/types';
 import { cloneEffect, cloneEffects } from '~/utils/effects/defaults';
-import { applyEffectCycles } from '~/utils/effects/effect-cycles';
 import { applyEffectGradients } from '~/utils/effects/gradient-bake';
 import { sidebarPatternGroups } from '~/utils/effects/pattern';
 import type { EffectChange } from '~/utils/effects/effect-identity';
@@ -25,10 +29,11 @@ import {
   type EffectsHost,
 } from '~/components/engine/commands/set-effect-command';
 import {
-  serializeProject,
   deserializeProject,
   IncompatibleProjectError,
+  type ProjectParts,
   type ProjectSnapshot,
+  type RestoredProject,
 } from '~/utils/engine/serialize';
 import { commandFromPayload, type ReplayContext } from '~/components/engine/commands/serializable-command';
 import { useLiveModeStore } from '~/stores/live-mode-store';
@@ -38,7 +43,7 @@ import { cloneModifiers } from '~/utils/engine/modifiers';
 import { buildHighlightSlots, encodeHighlight } from '~/utils/engine/highlight-overlay';
 import { encodeOverrides } from '~/utils/engine/overrides';
 import { createFlushThrottle, createMicrotaskCoalescer } from '~/utils/engine/dispatch-scheduling';
-import { buildIntensityEntries, encodeIntensity, type GroupLevel } from '~/utils/engine/intensity';
+import { buildIntensityMap, encodeIntensityFactors, IntensityMapBuilder, type GroupLevel, type IntensityMap } from '~/utils/engine/intensity';
 import { createOutputRouter, type OutputRouter } from '~/utils/engine/output-router';
 import type { Connector } from '@pixelmapper/extension-api';
 import { getManifest, loadWasm, resolve as resolvePlugin, resolveErrors } from '~/utils/plugins/plugin-store';
@@ -88,6 +93,11 @@ import { trace } from '~/utils/perf';
 import { getProjectStore } from '~/utils/persistence/project-store';
 import { saveSnapshot as saveServerSnapshot, type RemoteClient } from '~/utils/sync/remote-api';
 import { createSnapshotSaveDedupe } from '~/utils/sync/snapshot-content-hash';
+import { LiveDoc } from '~/utils/sync/snapshot-doc/live-doc';
+import { serialTouchedFixtures } from '~/utils/sync/snapshot-doc/serial-touched';
+import { KEEPALIVE_MAX_BYTES, snapshotRequestJson } from '~/utils/sync/snapshot-doc/server-body';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import { runSliced, SLICE_MS, yieldTask } from '~/utils/sync/snapshot-doc/yield-task';
 import type { ProjectStatePort } from '~/utils/sync/project-state-port';
 import { createEngineStatePort } from '~/utils/sync/engine-state-port';
 import { readLocalProject } from '~/utils/sync/open-project';
@@ -115,6 +125,22 @@ import { rebaseFixturePatchObservation, reportExternalFixturePatchChanges } from
 import { bumpModelTick } from '~/utils/extensions/model-tick';
 import { notify } from '~/composables/use-notifications';
 import { isBuiltinHash } from '~/utils/plugins/builtin-index';
+
+/** The group class, bound once (module transforms may turn each import read into a getter call). */
+const Group = FixtureGroup;
+
+/**
+ * Appends the fixtures of `nodes` (depth first, sidebar order) to `out`.
+ * Module-level (no closure per call): it runs on every tree trigger, i.e.
+ * every history step, over up to ~333k fixtures.
+ */
+function collectFlatFixtures(nodes: readonly SceneNode[], out: Fixture[]): void {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (node instanceof Group) collectFlatFixtures(node.children, out);
+    else out.push(node as Fixture);
+  }
+}
 
 export const useEngineStore = defineStore('engine', () => {
   const savedPresets = ref<Preset[]>([]);
@@ -382,12 +408,17 @@ export const useEngineStore = defineStore('engine', () => {
   /** Editor drag preview (one effect swapped in the packet only; no history, not saved). */
   let effectPreview: Effect | null = null;
 
-  /** Replaces the effect list (no history) and refreshes the engine packets. */
+  /**
+   * Replaces the effect list (no history) and refreshes the engine packets.
+   * The chasers' common cycle travels in the effects packet (the engine
+   * derives it per member channel); only baked step gradients rewrite
+   * chaser values here.
+   */
   function setEffects(next: Effect[]): void {
     effects.value = next;
-    // Layer lengths may have changed: the chasers' common cycle follows.
-    const cyclesChanged = applyEffectCycles(effects.value, flatFixtures.value);
-    if (bakeEffectGradients() || cyclesChanged) markChannelsDirty();
+    const touched = new Set<Fixture>();
+    bakeEffectGradients(touched);
+    if (touched.size > 0) markChannelsDirty(touched);
     rebuildEffectsPacket();
     markEngineDirty();
   }
@@ -407,17 +438,27 @@ export const useEngineStore = defineStore('engine', () => {
     if (!effect && !effectPreview) return;
     effectPreview = effect ? cloneEffect(effect) : null;
     // A dragged gradient line / stop shows live.
-    if (bakeEffectGradients()) markChannelsDirty();
+    const touched = new Set<Fixture>();
+    bakeEffectGradients(touched);
+    if (touched.size > 0) markChannelsDirty(touched);
     rebuildEffectsPacket();
   }
 
   /**
-   * The one place step gradients are baked into the chasers' step values
-   * (with the drag preview swapped in). Called when effects change and on
-   * every layout/channels rebuild (fixtures moved). True = values changed.
+   * Bakes step gradients into the chasers' step values (with the drag
+   * preview swapped in) when effects change; `touched` collects the
+   * fixtures whose values changed. The flush re-bakes them for moved or
+   * edited members (`EngineSync`).
    */
-  function bakeEffectGradients(): boolean {
-    return applyEffectGradients(engineEffects(), flatFixtures.value);
+  function bakeEffectGradients(touched: Set<Fixture>): void {
+    const effectsNow = engineEffects();
+    if (!effectsNow.some(e => e.gradients?.length)) return;
+    // The gradients' fixtures in flat order (all the bake reads or writes).
+    const members = inFlatOrder(sync.membersOf(effectsNow, true));
+    const ids = new Set<string | number>();
+    applyEffectGradients(effectsNow, members, ids);
+    if (ids.size === 0) return;
+    for (const f of members) if (ids.has(f.id)) touched.add(f);
   }
 
   /**
@@ -446,19 +487,66 @@ export const useEngineStore = defineStore('engine', () => {
     },
   };
 
+  /** What the fixtures contribute to `requires`: their kind ids and extension data owners. */
+  interface FixtureRequirementInputs { kinds: Set<string | undefined>; owners: Set<string> }
+  /** Interned (kind, data owners) signatures of fixtures (`requiresIndex` keys). */
+  const requirementSignatures = new Map<string, number>();
+  /** Signature number of a fixture's requirement inputs. */
+  function requirementKey(f: Fixture): number {
+    let sig = f.kind?.id ?? '';
+    if (f.extensionData) sig += `|${[...extensionDataOwners([f.extensionData])].join('|')}`;
+    let key = requirementSignatures.get(sig);
+    if (key === undefined) requirementSignatures.set(sig, key = requirementSignatures.size);
+    return key;
+  }
+  /**
+   * The fixtures' requirement inputs, rebuilt only when the list changed or
+   * a changed fixture (change feed) has other kind / data owners: snapshot
+   * captures (several per save) no longer pass over every fixture.
+   */
+  let requiresIndex: { index: FixtureListIndex<Fixture, FixtureRequirementInputs>; changes: ChangeCursor } | null = null;
+
   /** Recomputes `requires` from the state (snapshot writes); returns removed ids. */
   function recomputeRequires(): string[] {
     const liveStore = useLiveModeStore();
+    requiresIndex ??= {
+      index: new FixtureListIndex<Fixture, FixtureRequirementInputs>((list) => {
+        // One pass over the fixtures: distinct kind ids and data owners.
+        const kinds = new Set<string | undefined>();
+        const maps: Record<string, Record<string, unknown>>[] = [];
+        let lastKind: string | undefined | null = null;
+        for (let i = 0; i < list.length; i++) {
+          const f = list[i]!;
+          const kind = f.kind?.id;
+          if (kind !== lastKind) {
+            kinds.add(kind);
+            lastKind = kind;
+          }
+          if (f.extensionData) maps.push(f.extensionData);
+        }
+        return { kinds, owners: extensionDataOwners(maps) };
+      }, requirementKey),
+      changes: modelChanges.subscribe(),
+    };
+    const fromFixtures = requiresIndex.index.get(toRaw(flatFixtures.value), currentIndex().version, requiresIndex.changes.take());
+    // Owners in the former order: project data, fixtures (list order), widgets.
+    const owners = extensionDataOwners([projectExtension.extensionData]);
+    for (const id of fromFixtures.owners) owners.add(id);
+    const widgetMaps: (Record<string, Record<string, unknown>> | undefined)[] = [];
+    for (const p of liveStore.pages) for (const w of p.widgets) widgetMaps.push(w.extensionData);
+    for (const id of extensionDataOwners(widgetMaps)) owners.add(id);
     const { next, removed } = recomputeRequirements(requires.value, {
-      fixtureKinds: flatFixtures.value.map(f => f.kind?.id),
-      extensionDataOwners: extensionDataOwners([
-        projectExtension.extensionData,
-        ...flatFixtures.value.map(f => f.extensionData),
-        ...liveStore.pages.flatMap(p => p.widgets.map(w => w.extensionData)),
-      ]),
+      fixtureKinds: fromFixtures.kinds,
+      extensionDataOwners: owners,
     }, requiresSources);
-    requires.value = next;
+    // Unchanged list: keep the ref quiet (the project scope reads it).
+    if (!sameRequirements(requires.value, next)) requires.value = next;
     return removed;
+  }
+
+  /** True when both requirement lists hold the same entries in the same order. */
+  function sameRequirements(a: readonly ProjectRequirement[], b: readonly ProjectRequirement[]): boolean {
+    return a.length === b.length && a.every((r, i) => r.id === b[i]!.id && r.version === b[i]!.version);
   }
 
   /**
@@ -468,7 +556,7 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function noteCommandRequirements(commandType: string, payload: object) {
     const ids = requirementsOfCommand(commandType, payload, requiresSources,
-      id => flatFixtures.value.find(f => f.id === id)?.kind?.id);
+      id => getFixtureById(id)?.kind?.id);
     if (ids.length === 0) return;
     const next = addRequirements(requires.value, ids, requiresSources);
     if (next.length === requires.value.length) return;
@@ -487,30 +575,117 @@ export const useEngineStore = defineStore('engine', () => {
     DIMMER: 0,
   });
 
+  /** Every fixture of the tree in sidebar order (a new array per tree trigger, as before). */
   const flatFixtures = computed(() => {
     const result: Fixture[] = [];
-    function traverse(nodes: SceneNode[]) {
-      for (const node of nodes) {
-        if (node instanceof FixtureGroup) traverse(node.children);
-        else result.push(node as Fixture);
-      }
-    }
-    traverse(sceneNodes.value);
+    collectFlatFixtures(sceneNodes.value, result);
     return result;
   });
 
   const currentElapsed = ref(0);
 
+  // ── Fixture index (id → fixture, fixture → flat index) ────────────────────
+
+  /** Lookup index of `flatFixtures`, rebuilt only when the list content changed. */
+  const fixtureIndex = new FixtureIndex();
+
+  /** The index of the current flat list (reading it tracks `flatFixtures` in computeds). */
+  function currentIndex(): FixtureIndex {
+    fixtureIndex.update(flatFixtures.value);
+    return fixtureIndex;
+  }
+
+  /** The first fixture with `id` (as `flatFixtures.find(f => f.id === id)`), O(1). */
+  function getFixtureById(id: string | number): Fixture | undefined {
+    return currentIndex().byId(id);
+  }
+
+  /** Flat (layout) index of `fixture` (as `flatFixtures.indexOf`), O(1); -1 when absent. */
+  function fixtureIndexOf(fixture: Fixture): number {
+    return currentIndex().indexOf(toRaw(fixture));
+  }
+
+  /** Groups of the tree by id, per flat list array (a new one per tree trigger). */
+  let groupIndex: { list: readonly Fixture[]; groups: Map<string | number, FixtureGroup[]> } | null = null;
+  /** Last `coveredBy` result (readers ask repeatedly for the same selection). */
+  let coveredMemo: { list: readonly Fixture[]; ids: ReadonlySet<string | number>; out: Fixture[] } | null = null;
+
+  /**
+   * Fixtures of the flat list covered by `ids` (selected themselves, through
+   * an ancestor group or a group they are linked into), in flat order: the
+   * same list as `flatFixtures.filter(f => isCoveredBySelection(f, ids))`,
+   * in proportion to the covered fixtures (`engine-sync/selection-cover.ts`).
+   * Reading it tracks `flatFixtures`. The result is shared: do not mutate it.
+   */
+  function coveredBy(ids: ReadonlySet<string | number>): Fixture[] {
+    const list = flatFixtures.value;
+    const index = currentIndex();
+    if (coveredMemo && coveredMemo.list === list && coveredMemo.ids === ids) return coveredMemo.out;
+    if (groupIndex?.list !== list) groupIndex = { list, groups: indexGroupsById(sceneNodes.value) };
+    const out = coveredFixtures(ids, index, groupIndex.groups);
+    coveredMemo = { list, ids, out };
+    return out;
+  }
+
+  /** `fixtures` in flat list order (absent ones dropped). */
+  function inFlatOrder(fixtures: Iterable<Fixture>): Fixture[] {
+    const index = currentIndex();
+    const out: [number, Fixture][] = [];
+    for (const f of fixtures) {
+      const i = index.indexOf(f);
+      if (i >= 0) out.push([i, f]);
+    }
+    return out.sort((a, b) => a[0] - b[0]).map(e => e[1]);
+  }
+
+  /**
+   * Coarse change signal of the fixture model's channel values (chaser
+   * configs are plain objects, not reactive). Bumped synchronously by every
+   * `markChannelsDirty`, `flushEngineOutput` / `triggerCanvasSync` call and
+   * by every history step, i.e. at the moments a deep `reactive()` config
+   * used to notify. UI that derives values from `chaserConfig` reads it.
+   */
+  const channelValuesTick = ref(0);
+
+  /**
+   * Model change feed (engine-sync/change-feed.ts): the same notes as the
+   * save path's, for derived state updated per change (canvas records,
+   * view-switch heights). Unlike `liveDoc`, unknown notes always count.
+   */
+  const modelChanges = new ChangeFeed();
+
   // ── Universe tracking ─────────────────────────────────────────────────────
 
-  /** Universe numbers currently used by fixtures (derived from startAddress). */
-  const usedUniverses = computed(() => {
-    const universes = new Set<number>();
-    for (const fixture of flatFixtures.value) {
-      universes.add(fixture.universe);
-    }
-    return Array.from(universes).sort((a, b) => a - b);
+  /**
+   * Fixtures by universe (from `startAddress`, list order), recomputed when
+   * the fixture list or the patch changed (not on moves).
+   */
+  const fixturesByUniverse = computed(() => {
+    void patchRevision.value;
+    // A new Map per change as before, copied from an index that is rebuilt
+    // only when the list or a changed fixture's universe changed.
+    return new Map(universeLists.get(flatFixtures.value, currentIndex().version, universeChanges.take()));
   });
+
+  /** Fixtures by start universe, kept across list arrays (see `FixtureListIndex`). */
+  const universeLists = new FixtureListIndex<Fixture, Map<number, Fixture[]>>((list) => {
+    const map = new Map<number, Fixture[]>();
+    for (const fixture of list) {
+      const u = fixture.universe;
+      const at = map.get(u);
+      if (at) at.push(fixture);
+      else map.set(u, [fixture]);
+    }
+    return map;
+  }, f => f.universe);
+  /** Model changes since the last `fixturesByUniverse` run. */
+  const universeChanges = modelChanges.subscribe();
+
+  /** Universe numbers currently used by fixtures, as a Set (O(1) `has`). */
+  const usedUniverseSet = computed(() => new Set(fixturesByUniverse.value.keys()));
+
+  /** Universe numbers currently used by fixtures (derived from startAddress), ascending. */
+  const usedUniverses = computed(() => Array.from(usedUniverseSet.value).sort((a, b) => a - b));
 
   /** Total number of 512-channel universes the engine buffer can hold. */
   const totalUniverses = computed(() => {
@@ -528,11 +703,35 @@ export const useEngineStore = defineStore('engine', () => {
 
   // ── Binary packet cache + revision counters ───────────────────────────────
 
-  // Layout/channels start as valid empty packets (zero fixtures): a dispatch
-  // before the first rebuild must never send a 0-byte payload, which the
-  // engine rejects as malformed.
-  let layoutPacket:   Uint8Array = buildLayoutBin([]);
-  let channelsPacket: Uint8Array = buildChannelsBin([]);
+  /**
+   * Incremental layout / channels sync (engine-sync/engine-sync.ts): what
+   * changed since the last sync becomes delta packets (0x1C / 0x1B), a
+   * changed fixture list or patch a full packet (0x14 / 0x15). Its first
+   * sync always sends full packets, so the engine never gets a 0-byte
+   * payload.
+   */
+  // ── Save path: per-fixture fragments (utils/sync/snapshot-doc) ──────────
+  // Every hint the engine sync receives (and the model writes it makes
+  // itself) also marks the fixtures' cached serialization stale, so saving
+  // re-serializes only what changed (`LiveDoc`).
+  const liveDoc = new LiveDoc({
+    parts: () => projectParts(),
+    fixtures: () => flatFixtures.value,
+  });
+  /** Notes changed fixtures for the save path and the change feed (no argument = unknown). */
+  function noteModel(fixtures?: readonly Fixture[] | ReadonlySet<Fixture> | null): void {
+    liveDoc.note(fixtures);
+    modelChanges.note(fixtures);
+  }
+
+  const sync = new EngineSync({
+    fixtures: () => flatFixtures.value,
+    cycleEffects: () => effects.value,
+    gradientEffects: () => engineEffects(),
+    globalBases: () => globalBases.value,
+    withId: key => currentIndex().withId(key),
+    onModelWrite: fixtures => noteModel(fixtures),
+  });
   let modifiersPacket: Uint8Array = new Uint8Array(0);
   /** Effects packet (0x17), framed; empty list until the first rebuild. */
   let effectsPacket: Uint8Array = buildEffectsBin([], []);
@@ -540,6 +739,8 @@ export const useEngineStore = defineStore('engine', () => {
   let modifierPlugins: string[] = [];
 
   const layoutRevision   = ref(0);
+  /** Bumped when the DMX patch or a channel list changed (intensity / highlight slots, universes). */
+  const patchRevision = ref(0);
   const channelsRevision = ref(0);
   const effectsRevision  = ref(0);
 
@@ -555,10 +756,19 @@ export const useEngineStore = defineStore('engine', () => {
     return p ? modifiers.value.map(m => (m.id === p.id ? p : m)) : modifiers.value;
   }
 
+  /**
+   * Id maps and resolved distributions of the modifiers packet, reused while
+   * the layout and patch revisions stay (a slider preview re-encodes without
+   * re-ranking every fixture).
+   */
+  const modifiersMemo = new ModifiersPacketMemo();
+  /** `modifiersMemo` for the current fixtures and revisions. */
+  const modifiersMemoNow = () => modifiersMemo.at(flatFixtures.value, `${layoutRevision.value}:${patchRevision.value}`);
+
   /** Rebuilds the modifiers packet (dispatched in a microtask of this task). */
   function rebuildModifiersPacket(): void {
     ({ packet: modifiersPacket, plugins: modifierPlugins } = trace('packet.modifiers', () =>
-      buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest)));
+      buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest, modifiersMemoNow())));
     effectsRevision.value++;
   }
 
@@ -568,9 +778,26 @@ export const useEngineStore = defineStore('engine', () => {
     return p ? effects.value.map(e => (e.id === p.id ? p : e)) : effects.value;
   }
 
-  /** Rebuilds the effects packet (dispatched in a microtask of this task). */
+  /**
+   * Rebuilds the effects packet (dispatched in a microtask of this task).
+   * Chaser cycles come from the committed effects (a drag preview restarts
+   * the steps only once committed, as before).
+   */
   function rebuildEffectsPacket(): void {
-    effectsPacket = trace('packet.effects', () => buildEffectsBin(engineEffects(), flatFixtures.value, sidebarPatternGroups(sceneNodes.value)));
+    const list = engineEffects();
+    const committed = effects.value;
+    const preview = effectPreview;
+    const cycleSource = (e: Effect): Effect | null => (preview && e === preview ? committed.find(c => c.id === e.id) ?? null : e);
+    // Pattern groups (sidebar order) only feed pattern segments.
+    const groups = list.some(e => e.motion.items.some(m => m.kind === 'pattern')) ? sidebarPatternGroups(sceneNodes.value) : [];
+    const index = currentIndex();
+    effectsPacket = trace('packet.effects', () => buildEffectsBin(list, flatFixtures.value, groups, {
+      indexOf: id => index.lastIndexOfId(id),
+      get: (id) => {
+        const i = index.lastIndexOfId(id);
+        return i === undefined ? undefined : index.at(i);
+      },
+    }, cycleSource));
     effectLayersRevision.value++;
   }
 
@@ -620,7 +847,7 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function saveSnapshotNow() { return triggerSaveSnapshotInternal(); }
   /** Builds the current project snapshot (export); null before a project is loaded. */
-  let snapshotBuilder: (() => import('~/utils/engine/serialize').ProjectSnapshot) | null = null;
+  let snapshotBuilder: (() => SnapshotDoc) | null = null;
   function currentSnapshot() { return snapshotBuilder?.() ?? null; }
 
   // ── Time-triggered snapshot persistence ───────────────────────────────────
@@ -707,18 +934,30 @@ export const useEngineStore = defineStore('engine', () => {
     }
   }
 
+  /**
+   * Bumped on every in-place write of `overrideMap` (the Map is mutated,
+   * not copied: a fader tick costs O(1), not O(overrides)); readers are
+   * notified with `triggerRef`.
+   */
+  let overridesRevision = 0;
+
+  /** Writes the override Map in place and notifies readers and the dispatch. */
+  function touchOverrides(): void {
+    overridesRevision++;
+    triggerRef(overrideMap);
+  }
+
   function setOverride(bufferIndex: number, value: number) {
-    const next = new Map(getOverrideMap());
-    next.set(bufferIndex, Math.max(0, Math.min(255, Math.round(value))));
-    overrideMap.value = next;
+    const map = overrideMap.value ?? (overrideMap.value = new Map());
+    map.set(bufferIndex, Math.max(0, Math.min(255, Math.round(value))));
+    touchOverrides();
   }
 
   function clearOverride(bufferIndex: number) {
-    const cur = getOverrideMap();
-    if (!cur.has(bufferIndex)) return;
-    const next = new Map(cur);
-    next.delete(bufferIndex);
-    overrideMap.value = next;
+    const cur = overrideMap.value;
+    if (!cur?.has(bufferIndex)) return;
+    cur.delete(bufferIndex);
+    touchOverrides();
   }
 
   function clearAllOverrides() {
@@ -743,11 +982,13 @@ export const useEngineStore = defineStore('engine', () => {
   function clearUniverseOverrides(universe: number) {
     const start = (universe - 1) * 512;
     const end = start + 512;
-    const next = new Map(getOverrideMap());
-    for (const key of next.keys()) {
-      if (key >= start && key < end) next.delete(key);
+    const cur = overrideMap.value;
+    if (!cur) return;
+    let changed = false;
+    for (const key of [...cur.keys()]) {
+      if (key >= start && key < end) { cur.delete(key); changed = true; }
     }
-    overrideMap.value = next;
+    if (changed) touchOverrides();
   }
 
   // ── Highlight layer ───────────────────────────────────────────────────────
@@ -806,9 +1047,80 @@ export const useEngineStore = defineStore('engine', () => {
     if (groupLevels.value.size > 0) groupLevels.value = new Map();
   }
 
-  /** The 0x17 payload for the current levels (engine scales after modifiers). */
-  function buildIntensityPayload(): Uint8Array {
-    return encodeIntensity(buildIntensityEntries(flatFixtures.value, masterLevel.value, groupLevels.value.values()));
+  /**
+   * Intensity map (0x18: every intensity slot → its class = the set of
+   * group dimmers covering its fixture) of the current patch and group
+   * membership; rebuilt only when one of them changed. A fader tick only
+   * sends the class factors (0x1D), independent of the channel count.
+   */
+  let intensityMap: IntensityMap | null = null;
+  /** Map without slots (nothing dimmed); class 0 only. */
+  const EMPTY_INTENSITY_MAP: IntensityMap = buildIntensityMap([], []);
+  /** Patch revision and group membership (key → fixture ids) of `intensityMap`. */
+  let intensityMapPatch = -1;
+  let intensityMapGroups: [string, readonly (string | number)[]][] = [];
+
+  /**
+   * The map without group dimmers (what the master fader needs), built ahead
+   * in idle slices while nothing is dimmed, for the patch revision and
+   * fixture list it was built from: the first master tick below full then
+   * sends it instead of building it (an O(channels) pass, ~100 ms at 1M
+   * channels in WebKit). Rebuilt after patch changes, `INTENSITY_PREWARM_MS`
+   * after the last one.
+   */
+  let prewarmedIntensity: { patch: number; list: readonly Fixture[]; map: IntensityMap } | null = null;
+  /** Debounce timer / running build of `prewarmedIntensity`. */
+  let intensityPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+  let intensityPrewarmRunning = false;
+  const INTENSITY_PREWARM_MS = 1500;
+
+  /** True when `prewarmedIntensity` matches the current patch and fixture list. */
+  function prewarmedIntensityCurrent(): boolean {
+    return !!prewarmedIntensity && prewarmedIntensity.patch === patchRevision.value && prewarmedIntensity.list === flatFixtures.value;
+  }
+
+  /** Schedules the idle build of the no-group map unless it is current or under way. */
+  function scheduleIntensityPrewarm(): void {
+    if (prewarmedIntensityCurrent() || intensityPrewarmRunning) return;
+    if (intensityPrewarmTimer != null) clearTimeout(intensityPrewarmTimer);
+    intensityPrewarmTimer = setTimeout(() => {
+      intensityPrewarmTimer = null;
+      void prewarmIntensity();
+    }, INTENSITY_PREWARM_MS);
+  }
+
+  /** Builds the no-group map in slices; dropped when the patch or list changes meanwhile. */
+  async function prewarmIntensity(): Promise<void> {
+    if (prewarmedIntensityCurrent() || intensityPrewarmRunning) return;
+    const patch = patchRevision.value;
+    const list = flatFixtures.value;
+    intensityPrewarmRunning = true;
+    try {
+      const builder = new IntensityMapBuilder(list, []);
+      while (!builder.step(performance.now() + SLICE_MS)) {
+        await yieldTask();
+        if (patchRevision.value !== patch || flatFixtures.value !== list) return;
+      }
+      prewarmedIntensity = { patch, list, map: builder.result() };
+    }
+    finally {
+      intensityPrewarmRunning = false;
+    }
+    // A change during the build: the next dispatch schedules again.
+  }
+
+  /** True when the group dimmers cover other fixtures than `intensityMap` was built for. */
+  function groupMembershipChanged(levels: ReadonlyMap<string, GroupLevel>): boolean {
+    if (levels.size !== intensityMapGroups.length) return true;
+    let i = 0;
+    for (const [key, g] of levels) {
+      const [k, ids] = intensityMapGroups[i++]!;
+      if (k !== key) return true;
+      if (ids === g.fixtureIds) continue;
+      if (ids.length !== g.fixtureIds.length) return true;
+      for (let j = 0; j < ids.length; j++) if (ids[j] !== g.fixtureIds[j]) return true;
+    }
+    return false;
   }
 
   // ── Dispatch state ────────────────────────────────────────────────────────
@@ -831,67 +1143,66 @@ export const useEngineStore = defineStore('engine', () => {
   let initialized = false;
   /** Engine wiring started by `initEngine` (null until the first call). */
   let initPromise: Promise<void> | null = null;
-  let lastDispatchedLayout   = -1;
-  let lastDispatchedChannels = -1;
   let lastDispatchedEffects  = -1;
   let lastDispatchedEffectLayers = -1;
-  /** (master level, group levels Map, layout revision) of the last intensity packet. */
-  let lastIntensityInputs: readonly unknown[] = [];
-  /** Override Map of the last overrides packet (null = never sent). */
+  /** (master level, group levels Map) of the last intensity factors packet (null = never sent). */
+  let lastIntensityFactors: [number, ReadonlyMap<string, GroupLevel>] | null = null;
+  /** Override Map and its revision of the last overrides packet (null = never sent). */
   let lastOverrides: ReadonlyMap<number, number> | null = null;
-  /** Highlight set and layout revision of the last highlight packet (null = never sent). */
+  let lastOverridesRevision = -1;
+  /** Highlight set and patch revision of the last highlight packet (null = never sent). */
   let lastHighlightIds: ReadonlySet<string | number> | null = null;
   let lastHighlightLayout = -1;
   /** True once the engine is ready: from then on changes are dispatched. */
   let dispatchReady = false;
-  /** Cheap fingerprint of layout-relevant fixture data — used to skip buildLayoutBin
-   *  when only channel values changed (the common case during preset/flash transitions).
-   *  `null` = no layout packet built yet: an empty project's fingerprint is
-   *  `''`, so a `''` start value skipped its first build and the 0-byte
-   *  placeholder was dispatched (engine: "rejected packet 0x14"). */
-  let lastLayoutFingerprint: string | null = null;
+  /** Modifiers packet bytes last queued for dispatch (unchanged bytes are not re-sent). */
+  let modifiersBuiltFor: { layout: number; empty: boolean } | null = null;
 
   /**
-   * Rebuild all three binary packets (layout / channels / effects) from current
-   * state and bump revisions so the next dispatch picks them up. Layout build
-   * is skipped via fingerprint compare unless layout-relevant fields changed.
+   * Syncs the model into the engine packets: layout and chasers of the
+   * fixtures changed since the last sync (hinted, else all compared; see
+   * `EngineSync`), the effects packet when the layout or an effect member's
+   * timing changed, the modifiers packet when the layout or the modifiers
+   * changed. Revisions bump as before: `layoutRevision` when the layout
+   * changed, `channelsRevision` on every call. Dispatch happens in the
+   * caller's flush or the microtask (`dispatchChanged`).
    *
-   * Replaces the two deep `watch(flatFixtures, …, { deep: true })` watchers
-   * that used to fire on any nested mutation — those traversed the entire
-   * fixture graph to track Vue dependencies, which became measurable per
-   * preset switch. Now any caller that mutates fixtures must invoke this
-   * explicitly (or use `flushEngineOutput` / `markChannelsDirty`).
+   * Any caller that mutates fixtures must invoke this through
+   * `flushEngineOutput` / `markChannelsDirty` (with the changed fixtures
+   * when known): the model is not reactive.
    */
   function rebuildLayoutAndChannels(): void {
-    let fp = '';
-    for (const f of flatFixtures.value) {
-      // positionZ/tiltX/rollZ are 3D-only (the worker layout ignores them) but
-      // are included so layoutRevision doubles as the 3D scene's rebuild signal.
-      fp += `${f.id};${f.startAddress};${f.fixturePosition.x};${f.fixturePosition.y};${f.rotation ?? 0};${f.positionZ ?? 0};${f.tiltX ?? 0};${f.rollZ ?? 0};${f.fixtureSize.x};${f.fixtureSize.y};`;
-      // Kind geometry (curves, shapes) moves beams without changing channels
-      // or the AABB, so the config must bust the layout cache too.
-      if (f.kind) fp += `k${JSON.stringify(f.kind.config)};`;
-      for (const ch of f.channels) {
-        fp += `${ch.addressOffset};${ch.type};${ch.beamId ?? ''};${ch.rangeMin ?? 0};${ch.rangeMax ?? 255};`;
-      }
-      fp += '|';
+    const result = trace('sync.all', () => sync.syncAll());
+    // Bases, effect cycles or gradients may have rewritten values.
+    if (result.channelsSent) channelValuesTick.value++;
+    if (result.patchChanged) {
+      patchRevision.value++;
+      // A fixture id may have changed in place.
+      fixtureIndex.invalidate();
     }
-    if (fp !== lastLayoutFingerprint) {
-      lastLayoutFingerprint = fp;
-      layoutPacket = trace('packet.layout', () => buildLayoutBin(flatFixtures.value));
-      layoutRevision.value++;
-    }
-    // Fixtures or steps may have changed: refresh the chasers' common cycle first.
-    applyEffectCycles(effects.value, flatFixtures.value);
-    bakeEffectGradients();
-    channelsPacket = trace('packet.channels', () => buildChannelsBin(flatFixtures.value));
+    if (result.layoutChanged) layoutRevision.value++;
     channelsRevision.value++;
-    rebuildEffectsPacket();
-    ({ packet: modifiersPacket, plugins: modifierPlugins } = trace('packet.modifiers', () =>
-      buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest)));
+    if (result.layoutChanged || result.effectMembers) rebuildEffectsPacket();
+    // Modifiers (legacy, usually none): rebuilt while any exist, else once.
+    // An empty list's packet does not depend on the fixtures.
+    const empty = modifiers.value.length === 0 && !modifierPreview;
+    if (!empty || !modifiersBuiltFor || !modifiersBuiltFor.empty) {
+      const built = trace('packet.modifiers', () => buildModifiersBin(engineModifiers(), flatFixtures.value, getManifest, modifiersMemoNow()));
+      modifiersBuiltFor = { layout: layoutRevision.value, empty };
+      if (!sameBytes(built.packet, modifiersPacket) || built.plugins.join() !== modifierPlugins.join()) {
+        ({ packet: modifiersPacket, plugins: modifierPlugins } = built);
+        effectsRevision.value++;
+      }
+    }
     ensurePluginsLoaded(modifierPlugins);
     resolveUnknownPlugins(modifiers.value);
-    effectsRevision.value++;
+  }
+
+  /** True when two packets have equal bytes. */
+  function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
   }
 
   /**
@@ -965,6 +1276,25 @@ export const useEngineStore = defineStore('engine', () => {
     // Sync UI trigger on history undo/redo. Also re-flush the engine pipeline
     // since the deep-watcher rebuilds are gone — without an explicit flush
     // here, undoing a fixture/effect change wouldn't propagate to WASM.
+    // Fixtures the applied commands touched (`touchedFixtures()`), so the
+    // flush compares only those; a command without it = unknown = all.
+    let historyTouched: Set<Fixture> | null = new Set();
+    let historyNoted = false;
+    onHistoryApplied((_origin, command) => {
+      historyNoted = true;
+      // Save path: the fixtures whose serialization the command may have changed.
+      const serialTouched = serialTouchedFixtures(command);
+      liveDoc.note(serialTouched);
+      const touched = touchedFixturesOf(command);
+      // Change feed: everything the command may have changed (both hints).
+      modelChanges.note(serialTouched && touched ? [...serialTouched, ...touched] : null);
+      // Value readers follow a history step synchronously when it may have
+      // changed values (unknown commands, or touched fixtures whose chasers
+      // differ from the last sync), as a deep reactive config notified.
+      if (!touched || sync.valuesChanged(touched)) channelValuesTick.value++;
+      if (!touched) historyTouched = null;
+      else if (historyTouched) for (const f of touched) historyTouched.add(f);
+    });
     watch(() => history.version.value, () => {
       triggerRef(sceneNodes);
 
@@ -974,28 +1304,17 @@ export const useEngineStore = defineStore('engine', () => {
         engine.modifiers = modifiers.value;
       }
 
-      flushEngineOutput();
+      // A version bump without an applied command (history cleared) = unknown.
+      const hint = historyNoted ? historyTouched : null;
+      historyTouched = new Set();
+      historyNoted = false;
+      flushEngineOutput(hint ?? undefined);
     });
 
     // No default/demo fixtures: the engine never seeds or replaces project
     // state. Every route that shows the engine loads a project, and a load may
     // already have applied its snapshot while WASM was still starting (fast
     // local open, ADR 0004 D1) — seeding here overwrote that project.
-
-    // Auto-sync global bases into channel stepValues
-    watchEffect(() => {
-      for (const fixture of flatFixtures.value) {
-        for (const channel of fixture.channels) {
-          const base = globalBases.value[channel.type];
-          if (base !== undefined) {
-            const isProgrammed = channel.chaserConfig.isPlaying || channel.chaserConfig.stepValues.some((v: number) => v !== 0);
-            if (!isProgrammed) {
-              channel.chaserConfig.stepValues[0] = base;
-            }
-          }
-        }
-      }
-    });
 
     // Initial packet build for whatever state is present. Subsequent
     // rebuilds happen explicitly from `_doFlush()` (preset/flash/color paths),
@@ -1006,12 +1325,11 @@ export const useEngineStore = defineStore('engine', () => {
     // cost on every channel mutation.
     rebuildLayoutAndChannels();
 
-    // globalBases bakes into stepValues via watchEffect above; an explicit watch
-    // here ensures channelsPacket rebuilds after the globalBases watchEffect runs.
-    watch(globalBases, () => {
-      channelsPacket = buildChannelsBin(flatFixtures.value);
-      channelsRevision.value++;
-    }, { deep: true });
+    // Global bases are baked into unprogrammed channels by every sync
+    // (`EngineSync`); a change of the bases re-bakes and re-sends every channel.
+    // Save path: bases reach the model only through `bakeBase`, which reports
+    // every fixture it changed (`onModelWrite`), so this unknown hint is not one.
+    watch(globalBases, () => liveDoc.whileApplying(() => markChannelsDirty()), { deep: true });
 
     // Tempo layers to the worker: base tempo (the music) and the speed
     // multiplier separately — the engine switches speed on the next common beat.
@@ -1046,18 +1364,17 @@ export const useEngineStore = defineStore('engine', () => {
       });
     };
 
-    // Live-value hub (extension API): channel addresses are cached per layout
-    // revision so per-frame lookups are O(1).
-    let addressCacheRevision = -1;
-    const addressCache = new Map<string | number, Fixture>();
+    /** The last fixture with `id` (as a `Map` built over the list), O(1) via the store index. */
+    const lastFixtureWithId = (id: string | number): Fixture | undefined => {
+      const index = currentIndex();
+      const i = index.lastIndexOfId(id);
+      return i === undefined ? undefined : index.at(i);
+    };
+    // Live-value hub (extension API): per-frame address lookups go through
+    // the store index (rebuilt only when the fixture list changes).
     liveHub.configure({
       resolveChannelAddress(fixtureId, channelIndex) {
-        if (addressCacheRevision !== layoutRevision.value) {
-          addressCache.clear();
-          for (const f of flatFixtures.value) addressCache.set(f.id, f);
-          addressCacheRevision = layoutRevision.value;
-        }
-        const fixture = addressCache.get(fixtureId);
+        const fixture = lastFixtureWithId(fixtureId);
         const ch = fixture?.channels[channelIndex];
         return fixture && ch ? fixture.startAddress + ch.addressOffset : null;
       },
@@ -1066,11 +1383,11 @@ export const useEngineStore = defineStore('engine', () => {
       // Signature tuples are read by the worker; fixtures map to their layout
       // group index (position in flatFixtures).
       requestSignatures(targets, generation) {
-        const index = new Map(flatFixtures.value.map((f, i) => [f.id, i]));
+        const index = currentIndex();
         const ids = { scalar: 0, rgb: 1, panTilt: 2 } as const;
         const flat = new Uint32Array(targets.length * 2);
         targets.forEach((t, i) => {
-          flat[i * 2] = index.get(t.fixtureId) ?? 0xffffffff;
+          flat[i * 2] = index.lastIndexOfId(t.fixtureId) ?? 0xffffffff;
           flat[i * 2 + 1] = ids[t.signature];
         });
         engine.requestSignatures(flat, generation);
@@ -1141,35 +1458,60 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function dispatchChanged(): void {
     if (!dispatchReady) return;
-    const lr = layoutRevision.value;
-    const cr = channelsRevision.value;
+    const pr = patchRevision.value;
     const er = effectsRevision.value;
     const xr = effectLayersRevision.value;
-    if (lr !== lastDispatchedLayout)   { engine.dispatch(TYPE_LAYOUT_BIN,  layoutPacket.subarray(5));  lastDispatchedLayout   = lr; }
-    if (cr !== lastDispatchedChannels) { engine.dispatch(TYPE_CHAN_BIN,     channelsPacket.subarray(5)); lastDispatchedChannels = cr; }
+    // Layout / channels: full packets and deltas in sync order.
+    for (const p of sync.takePackets()) engine.dispatch(p.type, p.payload);
     if (er !== lastDispatchedEffects)  { engine.syncModifiers(modifiersPacket.subarray(5), modifierPlugins); lastDispatchedEffects = er; }
     if (xr !== lastDispatchedEffectLayers) { engine.syncEffects(effectsPacket); lastDispatchedEffectLayers = xr; }
 
-    // Intensity: levels or patch (fixture → channel slots) changed.
-    const intensityInputs = [masterLevel.value, groupLevels.value, lr];
-    if (intensityInputs.some((v, i) => v !== lastIntensityInputs[i])) {
-      engine.dispatch(TYPE_INTENSITY_BIN, buildIntensityPayload());
-      lastIntensityInputs = intensityInputs;
+    // Intensity: the map when the patch or the group membership changed,
+    // the class factors when a level (or the map) changed.
+    const levels = groupLevels.value;
+    // Nothing dimmed: every factor is ≥ 1 and the engine's list is empty
+    // whatever the map holds, so an empty map stands in for the O(channels)
+    // one until a fader leaves full (add / delete stay cheap meanwhile).
+    let dimming = !(masterLevel.value >= 1);
+    if (!dimming) for (const g of levels.values()) if (!(g.level >= 1)) { dimming = true; break; }
+    if (!dimming) {
+      if (intensityMap !== EMPTY_INTENSITY_MAP) {
+        intensityMap = EMPTY_INTENSITY_MAP;
+        engine.dispatch(TYPE_INTENSITY_BIN, EMPTY_INTENSITY_MAP.payload);
+        lastIntensityFactors = null;
+      }
+      // The master fader's map of this patch, ahead of its first move.
+      scheduleIntensityPrewarm();
+    }
+    else if (!intensityMap || intensityMap === EMPTY_INTENSITY_MAP || pr !== intensityMapPatch || groupMembershipChanged(levels)) {
+      // Master only (no group dimmer): the map built in idle slices when current.
+      const prewarmed = levels.size === 0 && prewarmedIntensityCurrent() ? prewarmedIntensity!.map : null;
+      intensityMap = prewarmed ?? trace('packet.intensity-map', () =>
+        buildIntensityMap(flatFixtures.value, [...levels].map(([key, g]) => ({ key, fixtureIds: g.fixtureIds }))));
+      intensityMapPatch = pr;
+      intensityMapGroups = [...levels].map(([key, g]) => [key, g.fixtureIds]);
+      engine.dispatch(TYPE_INTENSITY_BIN, intensityMap.payload);
+      lastIntensityFactors = null;
+    }
+    if (!lastIntensityFactors || lastIntensityFactors[0] !== masterLevel.value || lastIntensityFactors[1] !== levels) {
+      engine.dispatch(TYPE_INTENSITY_FACTORS, encodeIntensityFactors(intensityMap.classes, masterLevel.value, levels));
+      lastIntensityFactors = [masterLevel.value, levels];
     }
 
-    // Fader overrides: every write replaces the Map.
+    // Fader overrides: every write bumps `overridesRevision`.
     const overrides = getOverrideMap();
-    if (overrides !== lastOverrides) {
+    if (overrides !== lastOverrides || overridesRevision !== lastOverridesRevision) {
       engine.dispatch(TYPE_OVERRIDES_BIN, encodeOverrides(overrides));
       lastOverrides = overrides;
+      lastOverridesRevision = overridesRevision;
     }
 
     // Highlight: the set changed, or the patch moved highlighted fixtures.
     const ids = highlightedFixtureIds.value;
-    if (ids !== lastHighlightIds || (ids.size > 0 && lr !== lastHighlightLayout)) {
+    if (ids !== lastHighlightIds || (ids.size > 0 && pr !== lastHighlightLayout)) {
       engine.dispatch(TYPE_HIGHLIGHT_BIN, buildHighlightPayload(ids));
       lastHighlightIds = ids;
-      lastHighlightLayout = lr;
+      lastHighlightLayout = pr;
     }
   }
 
@@ -1183,12 +1525,13 @@ export const useEngineStore = defineStore('engine', () => {
    * the fresh engine never sees the previous project's packets.
    */
   function invalidateDispatched(): void {
-    lastDispatchedLayout = -1;
-    lastDispatchedChannels = -1;
+    sync.invalidate();
     lastDispatchedEffects = -1;
     lastDispatchedEffectLayers = -1;
-    lastIntensityInputs = [];
+    intensityMap = null;
+    lastIntensityFactors = null;
     lastOverrides = null;
+    lastOverridesRevision = -1;
     lastHighlightIds = null;
     lastHighlightLayout = -1;
   }
@@ -1200,18 +1543,7 @@ export const useEngineStore = defineStore('engine', () => {
    */
   function _doFlush(): void {
     trace('flush.rebuild', rebuildLayoutAndChannels);
-    trace('flush.dispatch', () => {
-      if (layoutRevision.value !== lastDispatchedLayout) {
-        engine.dispatch(TYPE_LAYOUT_BIN, layoutPacket.subarray(5));
-        lastDispatchedLayout = layoutRevision.value;
-      }
-      engine.dispatch(TYPE_CHAN_BIN, channelsPacket.subarray(5));
-      lastDispatchedChannels = channelsRevision.value;
-      engine.syncModifiers(modifiersPacket.subarray(5), modifierPlugins);
-      lastDispatchedEffects  = effectsRevision.value;
-      engine.syncEffects(effectsPacket);
-      lastDispatchedEffectLayers = effectLayersRevision.value;
-    });
+    trace('flush.dispatch', dispatchChanged);
   }
 
   // Leading + trailing throttle: the first call runs immediately (low
@@ -1221,24 +1553,62 @@ export const useEngineStore = defineStore('engine', () => {
   // window, which used to stall every flush after the first one.
   const throttledFlush = createFlushThrottle(_doFlush);
 
-  function flushEngineOutput(): void {
+  /**
+   * Rebuilds and dispatches the engine packets (leading + trailing throttle).
+   * `fixtures` = the fixtures changed since the last call (values and / or
+   * placement); omit it when unknown (every fixture is compared then).
+   */
+  function flushEngineOutput(fixtures?: Iterable<Fixture>): void {
+    const list = fixtures && !Array.isArray(fixtures) && !(fixtures instanceof Set) ? [...fixtures] : fixtures;
+    // Value readers follow only when values may have changed (a drag that
+    // moves fixtures leaves them alone, as the former deep reactivity did).
+    if (!list || sync.valuesChanged(list)) channelValuesTick.value++;
+    sync.hint(list);
+    noteModel(list as readonly Fixture[] | ReadonlySet<Fixture> | undefined);
     if (!initialized) return;
     throttledFlush();
   }
 
-  const triggerCanvasSync = () => {
-    flushEngineOutput();
+  /**
+   * `flushEngineOutput` for canvas edits (drags; same `fixtures` hint).
+   * `positionsOnly`: the fixtures' positions alone changed (drag frames),
+   * so their values are neither compared nor re-sent.
+   */
+  const triggerCanvasSync = (fixtures?: Iterable<Fixture>, positionsOnly = false) => {
+    if (positionsOnly && fixtures) moveFixtures(fixtures);
+    else flushEngineOutput(fixtures);
   };
+
+  /** `flushEngineOutput` for fixtures whose positions alone changed (values untouched). */
+  function moveFixtures(fixtures: Iterable<Fixture>): void {
+    const list = Array.isArray(fixtures) || fixtures instanceof Set ? fixtures : [...fixtures];
+    sync.hintMoved(list);
+    noteModel(list as readonly Fixture[] | ReadonlySet<Fixture>);
+    if (!initialized) return;
+    throttledFlush();
+  }
 
   /**
    * Lightweight alternative to triggerCanvasSync for use during continuous
-   * drags (e.g. color wheel). Rebuilds only the channels binary packet and
-   * bumps its revision; the coalesced microtask dispatch sends it at the end
-   * of the current task (once, however often this is called in the task).
+   * drags (e.g. color wheel): syncs only chaser values (a channels delta of
+   * `fixtures`, or of every changed fixture when omitted) and bumps
+   * `channelsRevision`; the coalesced microtask dispatch sends it at the end
+   * of the current task. No layout, effect cycles or gradients (the next
+   * flush does those).
    */
-  function markChannelsDirty(): void {
+  function markChannelsDirty(fixtures?: Iterable<Fixture>): void {
+    channelValuesTick.value++;
+    // One-shot iterables are read once, for both consumers.
+    const list = fixtures && !Array.isArray(fixtures) && !(fixtures instanceof Set) ? [...fixtures] : fixtures;
+    sync.hint(list, false);
+    noteModel(list as readonly Fixture[] | ReadonlySet<Fixture> | undefined);
     if (!initialized) return;
-    channelsPacket = buildChannelsBin(flatFixtures.value);
+    // A changed fixture list needs the full sync (layout first).
+    if (sync.listChanged()) {
+      rebuildLayoutAndChannels();
+      return;
+    }
+    trace('sync.channels', () => sync.syncChannels());
     channelsRevision.value++;
   }
 
@@ -1278,7 +1648,22 @@ export const useEngineStore = defineStore('engine', () => {
   }
 
   function applyProjectSnapshot(snapshot: ProjectSnapshot) {
-    const restored = deserializeProject(snapshot);
+    applyRestored(deserializeProject(snapshot), snapshot.liveControllers ?? []);
+  }
+
+  /**
+   * Replace the live project with a `SnapshotDoc` (open, rebase): fixtures
+   * are parsed from their fragments (which seed the save path's cache);
+   * live fixtures whose serialization equals the doc's are kept.
+   */
+  function applyProjectDoc(doc: SnapshotDoc) {
+    const restored = liveDoc.deserialize(doc, true);
+    // The full flush of the install says "unknown": the cache is exact here.
+    liveDoc.whileApplying(() => applyRestored(restored, doc.head.liveControllers ?? []));
+  }
+
+  /** Installs a deserialized project (shared by `applyProjectSnapshot` / `applyProjectDoc`). */
+  function applyRestored(restored: RestoredProject, liveControllers: NonNullable<ProjectSnapshot['liveControllers']>) {
     const { sceneNodes: nodes, savedPresets: presets, globalBases: bases, modifiers: legacyModifiers, effects: restoredEffects, livePages, selectedPresetId: restoredPresetId, globalBpm: restoredBpm, clockEpoch: restoredEpoch, activeSectionMembers: restoredSectionMembers, savedPositions: restoredPositions } = restored;
     sceneNodes.value = nodes;
     savedPresets.value = presets;
@@ -1311,7 +1696,7 @@ export const useEngineStore = defineStore('engine', () => {
     liveStore.activeSectionMembers = new Map(
       Object.entries(restoredSectionMembers).map(([k, v]) => [k, new Set(v)]),
     );
-    liveStore.loadLiveControllers(snapshot.liveControllers ?? []);
+    liveStore.loadLiveControllers(liveControllers);
     liveStore.loadPositions(restoredPositions);
     requires.value = restored.requires;
     projectExtension.extensionData = restored.extensionData;
@@ -1337,40 +1722,48 @@ export const useEngineStore = defineStore('engine', () => {
   /** Origin of the open project (`local` = never uploaded, D3). */
   const projectOrigin = ref<'local' | 'cloud' | null>(null);
 
-  /** Serialize the live project (export, snapshots, working copy). */
-  function buildSnapshot(): ProjectSnapshot {
+  /** The live project state to serialize (export, snapshots, working copy). */
+  function projectParts(): ProjectParts {
     // Extensions no longer used leave `requires` with this snapshot, so the
     // change log after it contains none of their commands (ADR §5.8).
     const removed = recomputeRequires();
     if (removed.length > 0) console.info('[engine] extensions no longer required:', removed.join(', '));
     const liveStore = useLiveModeStore();
-    return serializeProject(
-      sceneNodes.value,
-      savedPresets.value,
-      globalBases.value,
-      modifiers.value,
-      liveStore.pages,
-      liveStore.liveControllers,
-      selectedPresetId.value,
-      baseBpm.value,
-      clockEpoch.value,
-      Object.fromEntries(
+    return {
+      sceneNodes: sceneNodes.value,
+      savedPresets: savedPresets.value,
+      globalBases: globalBases.value,
+      modifiers: modifiers.value,
+      livePages: liveStore.pages,
+      liveControllers: liveStore.liveControllers,
+      selectedPresetId: selectedPresetId.value,
+      globalBpm: baseBpm.value,
+      clockEpoch: clockEpoch.value,
+      activeSectionMembers: Object.fromEntries(
         [...liveStore.activeSectionMembers.entries()].map(([k, v]) => [k, [...v]]),
       ),
-      liveStore.savedPositions,
-      requires.value,
-      projectExtension.extensionData,
-      effects.value,
-      activeLayers.value,
-    );
+      savedPositions: liveStore.savedPositions,
+      requires: requires.value,
+      extensionData: projectExtension.extensionData,
+      effects: effects.value,
+      activeLayers: activeLayers.value,
+    };
+  }
+
+  /** Doc of the live project (fragments of unchanged fixtures are reused). */
+  function buildSnapshot(): SnapshotDoc {
+    return liveDoc.capture();
   }
 
   /** Live-state port for the sync layer (lazy: needs the store instance). */
   let statePort: ProjectStatePort | null = null;
   function getStatePort(): ProjectStatePort {
     statePort ??= createEngineStatePort({
-      buildSnapshot,
-      applySnapshot: applyProjectSnapshot,
+      captureDoc: buildSnapshot,
+      applyDoc: applyProjectDoc,
+      prepareDoc: (doc, deadline) => liveDoc.prepare(doc, deadline),
+      prewarmDoc: deadline => liveDoc.prewarm(deadline),
+      noteChanged: fixtures => noteModel(fixtures),
       replayContext: getReplayContext,
       engineStore: useEngineStore(),
     });
@@ -1576,7 +1969,14 @@ export const useEngineStore = defineStore('engine', () => {
     // (plan M4.6) take the loaded state as their new baseline.
     rebaseFixturePatchObservation();
     triggerRef(sceneNodes);
-    flushEngineOutput();
+    // The fragment cache holds exactly what the open deserialized (named
+    // replay notes included): this unknown hint is for the engine sync only
+    // and must not mark every fixture's save fragment stale (a full
+    // re-serialization of the project right after the open).
+    // Nothing replayed on top of the snapshot: the apply's flush sent exactly
+    // this state, and a second unknown-hint sync would only compare every
+    // fixture again (a whole-project task at 1M channels) to send nothing.
+    if (result.project.replayed > 0) liveDoc.whileApplying(() => flushEngineOutput());
     connectProjectControllers();
 
     const current = startProjectSession({
@@ -1597,6 +1997,9 @@ export const useEngineStore = defineStore('engine', () => {
         session?.writer.schedule();
       },
       onRebased: clearHistory,
+      // Working writes rebuild stale fragments in slices, then capture.
+      prewarm: deadline => liveDoc.prewarm(deadline),
+      scrub: (deadline) => { liveDoc.scrub(deadline); },
       onSequence: (seq) => { if (seq > lastSeenSequenceNumber.value) lastSeenSequenceNumber.value = seq; },
       discardSession: () => closeSession(true),
       reload: () => loadProject(projectId),
@@ -1645,6 +2048,8 @@ export const useEngineStore = defineStore('engine', () => {
       // Only the open session may save its project's state (safety gate).
       if (!current.engine || session !== current) return;
       await flushPersistQueue();
+      // Stale fragments are rebuilt in slices first: the capture below is synchronous.
+      await runSliced(deadline => liveDoc.prewarm(deadline), () => session !== current);
       // A history command still queued has no sequence number yet: a snapshot
       // now would make a later replay apply it twice. Retry later.
       if (hasPendingCommandPersist() || !(await current.canSaveServerSnapshot())) {
@@ -1659,7 +2064,17 @@ export const useEngineStore = defineStore('engine', () => {
         snapshot,
         sequenceNumber: lastSeenSequenceNumber.value,
       });
+      // Too large even compact (wire/snapshot-codec.ts): the change log stays
+      // authoritative, retrying the same content is pointless (counts as done),
+      // and the sync status shows the error until a later save succeeds.
+      if (!res.ok && res.error.kind === 'too-large') {
+        console.warn('[engine] server snapshot not saved:', res.error.message);
+        current.engine?.reportSnapshotSave(res.error);
+        snapshotDedupe.saved(hash);
+        return;
+      }
       if (!res.ok) throw res.error.kind === 'network' ? new TypeError(res.error.message) : new Error(res.error.message);
+      current.engine?.reportSnapshotSave(null);
       snapshotDedupe.saved(hash);
     }
 
@@ -1697,7 +2112,8 @@ export const useEngineStore = defineStore('engine', () => {
       functionsUrl: `${supabaseUrl}/functions/v1`,
       queued: getPersistQueueSnapshot,
       isDirty: () => engineDirty,
-      buildSnapshot,
+      // Keepalive bodies are capped at 64 KB: larger snapshots are not sent.
+      snapshotJson: (fields) => snapshotRequestJson(fields, buildSnapshot(), KEEPALIVE_MAX_BYTES - 1024).json,
       lastSequence: () => lastSeenSequenceNumber.value,
       beforeLeave: () => {
         if (idleTimer != null) { clearTimeout(idleTimer); idleTimer = null; }
@@ -1747,6 +2163,22 @@ export const useEngineStore = defineStore('engine', () => {
     recomputeRequires,
     selectedIds,
     flatFixtures,
+    getFixtureById,
+    fixtureIndexOf,
+    /** Version of the flat list's content (bumps when fixtures are added, removed or reordered). */
+    fixtureListVersion: () => currentIndex().version,
+    coveredBy,
+    /** Every fixture of the flat list whose id is one of `ids` (list order per id). */
+    fixturesWithIds: (ids: Iterable<string | number>): Fixture[] => {
+      const index = currentIndex();
+      const out: Fixture[] = [];
+      for (const id of ids) for (const f of index.withId(String(id))) if (f.id === id) out.push(f);
+      return out;
+    },
+    /** A cursor on the model change feed (see `engine-sync/change-feed.ts`). */
+    subscribeModelChanges: () => modelChanges.subscribe(),
+    fixturesByUniverse,
+    usedUniverseSet,
     globalBases,
     currentElapsed,
     usedUniverses,
@@ -1754,6 +2186,8 @@ export const useEngineStore = defineStore('engine', () => {
     bufferRevision,
     channelsRevision,
     layoutRevision,
+    patchRevision,
+    channelValuesTick,
     overrideMap,
     setOverride,
     clearOverride,
@@ -1765,6 +2199,7 @@ export const useEngineStore = defineStore('engine', () => {
     clearHighlight,
     masterLevel,
     setMasterLevel,
+    groupLevels,
     setGroupLevel,
     getOutputBuffer,
     initEngine,
@@ -1780,6 +2215,13 @@ export const useEngineStore = defineStore('engine', () => {
     projectOrigin,
     scheduleWorkingSnapshot: () => session?.writer.schedule(),
     applyProjectSnapshot,
+    applyProjectDoc,
+    /** Doc of the live project (save path capture; tests, benchmarks). */
+    captureProjectDoc: buildSnapshot,
+    /** Rebuilds stale fragments until `deadline` (see `LiveDoc.prewarm`). */
+    prewarmProjectDoc: (deadline: number) => liveDoc.prewarm(deadline),
+    /** The sync layer's live-state port (tests, benchmarks). */
+    getStatePort,
     getReplayContext,
     commitPendingPersistence,
     saveSnapshotNow,

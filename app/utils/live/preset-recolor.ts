@@ -88,10 +88,10 @@ function headSamples(head: Head): RGB[] {
 }
 
 /** Iterates every RGB head of every fixture the preset colors. */
-function forEachHead(
+function forEachHead<F extends RecolorFixture>(
   preset: Preset,
-  fixtures: readonly RecolorFixture[],
-  visit: (head: Head, fixture: RecolorFixture | undefined) => void,
+  fixtures: readonly F[],
+  visit: (head: Head, fixture: F | undefined) => void,
   firstFixtureOnly = false,
 ): void {
   const byId = new Map(fixtures.map(f => [f.id, f]));
@@ -167,14 +167,16 @@ function writeChannel(fixture: RecolorFixture, index: number, steps: number[], t
  * its brightness, so multi-step / multi-pixel / multi-color presets keep
  * their composition. All three channels of a head are written — also those
  * the preset never captured — and share the timing of the head's longest
- * chaser, so steps stay aligned.
+ * chaser, so steps stay aligned. Returns the fixtures it wrote (engine sync hint).
  */
-export function recolorPreset(preset: Preset, fixtures: readonly RecolorFixture[], rgb: RGB | null): void {
+export function recolorPreset<F extends RecolorFixture>(preset: Preset, fixtures: readonly F[], rgb: RGB | null): Set<F> {
   const reference = rgb ? findPresetReferenceColor(preset, fixtures) : null;
   const shift = rgb && reference ? buildColorShift(reference, rgb) : null;
+  const touched = new Set<F>();
 
   forEachHead(preset, fixtures, (head, fixture) => {
     if (!fixture) return;
+    touched.add(fixture);
     if (!shift) {
       // Restore: captured channels back to their snapshot, the rest to default.
       for (const key of RGB_KEYS) {
@@ -191,4 +193,5 @@ export function recolorPreset(preset: Preset, fixtures: readonly RecolorFixture[
       if (ch) writeChannel(fixture, ch.channelIndex, samples.map(s => s[key === 'red' ? 'r' : key === 'green' ? 'g' : 'b']), leader?.snap?.chaserConfig);
     }
   });
+  return touched;
 }

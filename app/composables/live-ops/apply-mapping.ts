@@ -13,6 +13,8 @@ import { INSTANT_GLOBAL_FUNCTIONS } from '~/utils/live/button-actions';
 import { toggleLayer } from '~/components/engine/composables/layer-activation';
 import { pressLayerFlash, releaseLayerFlash } from './layer-buttons';
 import { applySelect, clearSelection } from './selection-ops';
+import { createLiveIdLookup } from '~/utils/engine/live-fixture-lookup';
+import type { Fixture } from '~/utils/engine/core/fixture';
 
 /**
  * Shared runtime dispatcher for a {@link LiveMapping}. Used by canvas buttons,
@@ -80,7 +82,8 @@ export function getFixturesForDimmerGroup(mapping: LiveMapping): any[] {
   const engineStore = useEngineStore();
 
   if (mapping.fixtureId != null && !mapping.groupId) {
-    const f = engineStore.flatFixtures.find((f: any) => f.id === mapping.fixtureId);
+    // The store's fixture index (first match, as the scan it replaces).
+    const f = createLiveIdLookup(engineStore.flatFixtures as Fixture[], engineStore, 1)(mapping.fixtureId);
     return f ? [f] : [];
   }
 
@@ -162,13 +165,14 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
           }
         }
       }
-      engineStore.triggerCanvasSync?.();
+      engineStore.triggerCanvasSync?.(fixtures); // only the group's fixtures changed (sync hint)
     } else if (mapping.fixtureId != null && mapping.channelOffset != null) {
-      const fixture = engineStore.flatFixtures.find((f: any) => f.id === mapping.fixtureId);
+      // The store's fixture index (first match, as the scan it replaces).
+      const fixture = createLiveIdLookup(engineStore.flatFixtures as Fixture[], engineStore, 1)(mapping.fixtureId);
       const ch = fixture?.channels[mapping.channelOffset];
       if (ch) {
         ch.chaserConfig.stepValues = [dmxValue];
-        engineStore.triggerCanvasSync?.();
+        engineStore.triggerCanvasSync?.([fixture!]); // only this fixture changed (sync hint)
       }
     }
   } else if (mapping.type === 'select') {
@@ -210,14 +214,19 @@ export function applyMapping(mapping: LiveMapping, active: boolean, ctx: Mapping
   } else if (mapping.type === 'position-recall' && mapping.positionId && active) {
     const position = store.savedPositions.find((p: any) => p.id === mapping.positionId);
     if (position) {
+      // The store's fixture index (was a fixture scan per snapshot channel).
+      const byId = createLiveIdLookup(engineStore.flatFixtures as Fixture[], engineStore, position.snapshot.length);
+      // Recalled fixtures: the store syncs only these (sync hint).
+      const recalled = new Set<Fixture>();
       for (const snap of position.snapshot) {
-        const fixture = engineStore.flatFixtures.find((f: any) => f.id === snap.fixtureId);
+        const fixture = byId(snap.fixtureId);
         const ch = fixture?.channels[snap.channelOffset];
         if (ch) {
           ch.chaserConfig.stepValues = [snap.value];
+          recalled.add(fixture!);
         }
       }
-      engineStore.triggerCanvasSync?.();
+      engineStore.triggerCanvasSync?.(recalled);
     }
   } else if (mapping.type === 'global-function' && mapping.globalFunction) {
     if (active) {

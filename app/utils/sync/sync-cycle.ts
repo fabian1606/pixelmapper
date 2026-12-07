@@ -3,6 +3,7 @@ import type { ReplayableChange } from '~/utils/sync/project-state-port';
 import { computeRebase, type PendingRow } from '~/utils/sync/sync-rebase';
 import { mergePending, plain, type SyncDeps, type SyncState } from '~/utils/sync/sync-context';
 import { packSnapshot } from '~/utils/sync/sync-position';
+import { lazySnapshotView } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import { pullAll } from '~/utils/sync/sync-transport';
 
 /**
@@ -134,14 +135,15 @@ async function rebaseStep(deps: SyncDeps, state: SyncState, input: RebaseStepInp
     deps.onSequence?.(c.sequenceNumber);
   }
   position.advance(input.nextAfterSequence);
-  const newBase = plain(out.newBase);
+  // Docs are immutable: the base shares its fragments with the live state.
+  const newBase = out.newBase;
   state.base = { snapshot: newBase, position };
   state.live = position.clone();
   state.safety = { snapshot: newBase, seq: position.highest() };
   // A snapshot saved for an earlier rebase must not be offered as "restore
   // state before sync" for the conflicts of this one.
   state.safetySnapshotId = null;
-  state.conflicts = out.conflicts.length > 0 ? { items: out.conflicts, state: plain(out.working) } : null;
+  state.conflicts = out.conflicts.length > 0 ? { items: out.conflicts, state: lazySnapshotView(out.working, new WeakMap()) } : null;
   deps.onLiveChanged?.();
   // ── End of synchronous section ──
 

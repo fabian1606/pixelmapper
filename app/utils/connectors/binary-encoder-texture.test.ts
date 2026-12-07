@@ -63,15 +63,15 @@ function effect(fixtures: Fixture[], textures: Texture[]): Effect {
 /** Decoded v8 tail of the first texture of a one-effect packet (1 type, 1 mask byte, no segments). */
 function tailOf(packet: Uint8Array) {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(8);
-  r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4)); // count, key, types, mask, timings
+  expect(r.u8()).toBe(9);
+  r.skip(4 + 4 + 1 + 1 + 4 + 1 + 2 * (13 + 1 + 4) + 9); // count, key, types, mask, timings, chaser cycles
   expect(r.u16()).toBe(0); // no segments
   expect(r.u16()).toBe(1);
   r.skip(190); // the texture before the tail
   const head = { unit: r.u8(), mode: r.u8(), shape: r.u8(), offset: r.u8(), hasArrow: r.u8() };
   const arrow = [r.f32(), r.f32(), r.f32(), r.f32()];
-  const units = Array.from({ length: r.u16() }, () => ({ id: r.u32(), x: r.f32(), y: r.f32(), phase: r.f32() }));
-  const entries = Array.from({ length: r.u16() }, () => [r.u16(), r.u16(), r.u16()]);
+  const units = Array.from({ length: r.u32() }, () => ({ id: r.u32(), x: r.f32(), y: r.f32(), phase: r.f32() }));
+  const entries = Array.from({ length: r.u32() }, () => [r.u32(), r.u32(), r.u32()]);
   expect(r.pos).toBe(packet.length - 5); // payload fully read
   return { ...head, arrow, units, entries };
 }
@@ -125,7 +125,7 @@ describe('buildEffectsBin v8 texture tail', () => {
     const tail = encode(fixtures, texture({ unit: 'fixture' }));
     expect(tail.unit).toBe(1);
     expect(tail.units.map(u => [u.x, u.phase])).toEqual([[expect.closeTo(0.2), 0], [expect.closeTo(0.8), 0.5]]);
-    expect(tail.entries).toEqual([[0, 0xffff, 0], [1, 0xffff, 1]]);
+    expect(tail.entries).toEqual([[0, 0xffffffff, 0], [1, 0xffffffff, 1]]);
   });
 
   it('resolves group units from the sidebar groups (a fixture in no group is its own unit)', () => {
@@ -133,7 +133,7 @@ describe('buildEffectsBin v8 texture tail', () => {
     const tail = encode(fixtures, texture({ kind: 'noise', unit: 'group' }), [{ fixtureIds: ['f0', 'f1'] }]);
     expect(tail.units).toHaveLength(2);
     expect(tail.units[0]!.x).toBeCloseTo(0.3);
-    expect(tail.entries).toEqual([[0, 0xffff, 0], [1, 0xffff, 0], [2, 0xffff, 1]]);
+    expect(tail.entries).toEqual([[0, 0xffffffff, 0], [1, 0xffffffff, 0], [2, 0xffffffff, 1]]);
   });
 
   it('resolves all and cells units', () => {

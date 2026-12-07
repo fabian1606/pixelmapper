@@ -106,23 +106,32 @@ watch(totalUniverses, (total) => {
   }
 });
 
+/** Universe the grid reported last (the dropdown follows it without scrolling the grid back). */
+let reportedByGrid: number | null = null;
+
 // When grid scrolls to a different universe, update dropdown
 function onVisibleUniverseChange(universe: number) {
   if (universe !== selectedUniverse.value && universe >= 1 && universe <= totalUniverses.value) {
+    reportedByGrid = universe;
     selectedUniverse.value = universe;
   }
 }
 
-// When dropdown changes, scroll grid to that universe
+// When the dropdown or the selection changes the universe, scroll the grid to
+// it. A universe the grid itself reported is already on screen: scrolling to
+// it would pull a running (user) scroll back to that row.
 watch(selectedUniverse, (u) => {
-  addressGridRef.value?.scrollToUniverse(u);
+  const fromGrid = u === reportedByGrid;
+  reportedByGrid = null;
+  if (!fromGrid) addressGridRef.value?.scrollToUniverse(u);
 });
 
 // When selection changes, switch to the selected fixture's universe and scroll faders
 watch(() => engineStore.selectedIds, (ids) => {
   if (ids.size === 0) return;
   const firstId = ids.values().next().value;
-  const fixture = engineStore.flatFixtures.find(f => f.id === firstId);
+  // The store's fixture index (first match).
+  const fixture = firstId !== undefined ? engineStore.getFixtureById(firstId) : undefined;
   if (!fixture) return;
   if (fixture.universe !== selectedUniverse.value) {
     selectedUniverse.value = fixture.universe;
@@ -236,7 +245,6 @@ const hasAnyOverride = computed(() => (engineStore.overrideMap?.size ?? 0) > 0);
       <UniversePanel
         v-if="totalUniverses > 0"
         ref="universePanelRef"
-        :key="selectedUniverse"
         :universe="selectedUniverse"
         :active="props.active"
         :default-expanded="true"

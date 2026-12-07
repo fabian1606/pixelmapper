@@ -24,6 +24,8 @@ import {
 } from './serializable-command';
 import { newUuid } from '~/utils/ids';
 import { collectFixtures } from '~/utils/engine/scene-tree';
+import type { Fixture } from '~/utils/engine/core/fixture';
+import { touchedFixturesOf } from '~/stores/engine-sync/touched';
 
 // ── Payload ─────────────────────────────────────
 
@@ -98,6 +100,20 @@ export class CompositeCommand implements SerializableCommand {
   }
 
   /**
+   * Fixtures the children change (engine store sync hint), or null when a
+   * child does not declare them (unknown).
+   */
+  touchedFixtures(): Fixture[] | null {
+    const out = new Set<Fixture>();
+    for (const child of this.children) {
+      const touched = touchedFixturesOf(child);
+      if (!touched) return null;
+      for (const f of touched) out.add(f);
+    }
+    return [...out];
+  }
+
+  /**
    * Persistable inverse: the inverses of all children that provide one, in
    * reverse order. Children without `inverse()` are not persisted on undo —
    * the same behavior they have outside a composite. `null` when no child
@@ -165,6 +181,10 @@ class LazyReplayedChild implements SerializableCommand {
 
   execute() { this.command()?.execute(); }
   undo() { this.built?.undo(); }
+  /** The built command's touched fixtures (null = unknown / not built). */
+  touchedFixtures(): Fixture[] | null {
+    return this.built ? (touchedFixturesOf(this.built) as Fixture[] | null) : null;
+  }
   inverse(): Command | null { return this.command()?.inverse?.() ?? null; }
   toPayload(): object { return this.payload; }
 }

@@ -13,6 +13,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import type { ContentPluginPackage } from '@pixelmapper/plugin-toolchain/types';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { docJsonParts, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { CachedBundle } from '~/utils/extensions/extension-cache';
 import type { PluginFile } from '~/utils/plugins/import-plugin';
 
@@ -49,21 +50,71 @@ export function referencedPluginHashes(value: unknown): Set<string> {
   return out;
 }
 
+/** A content hash as a whole JSON string value (not an object key). */
+const HASH_VALUE_RE = /(?<!\\)"(sha256:[0-9a-f]{64})"(?!:)/g;
+
+/**
+ * `referencedPluginHashes(snapshotFromDoc(doc))` without parsing fixtures:
+ * the head is walked, fragment texts are scanned for hash string values.
+ */
+export function referencedPluginHashesOfDoc(doc: SnapshotDoc): Set<string> {
+  const out = referencedPluginHashes(doc.head);
+  const parts = docJsonParts({ head: {} as SnapshotDoc['head'], nodes: doc.nodes });
+  for (const part of parts) {
+    if (!part.includes('sha256:')) continue;
+    for (const m of part.matchAll(HASH_VALUE_RE)) out.add(m[1]!);
+  }
+  return out;
+}
+
+/** UTF-8 bytes of JSON text parts (never one giant string). */
+function utf8OfParts(parts: readonly string[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  // Encode in batches of ~1M chars to bound temporary strings.
+  let batch: string[] = [];
+  let batchChars = 0;
+  const flush = () => {
+    if (batch.length === 0) return;
+    const bytes = encoder.encode(batch.join(''));
+    chunks.push(bytes);
+    total += bytes.length;
+    batch = [];
+    batchChars = 0;
+  };
+  for (const part of parts) {
+    batch.push(part);
+    batchChars += part.length;
+    if (batchChars >= 1 << 20) flush();
+  }
+  flush();
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
 /** Hex part of a hash. */
 const hex = (hash: string) => hash.replace(/^sha256:/, '');
 
 /** Builds the zip. */
 export function buildProjectArchive(opts: {
   name: string;
-  snapshot: ProjectSnapshot;
+  snapshot: SnapshotDoc;
   /** Full packages of referenced non-built-in plugins. */
   plugins: ContentPluginPackage[];
   /** Bundles of required extensions. */
   bundles: CachedBundle[];
 }): Uint8Array {
   const files: Zippable = {};
-  const project: ArchiveProject = { format: ARCHIVE_FORMAT, version: 1, name: opts.name, exportedAt: new Date().toISOString(), snapshot: opts.snapshot };
-  files['project.json'] = strToU8(JSON.stringify(project));
+  // `project.json` = ArchiveProject; the snapshot JSON comes from the doc's
+  // fragments (bytes built in batches, never one object graph or string).
+  const meta = JSON.stringify({ format: ARCHIVE_FORMAT, version: 1, name: opts.name, exportedAt: new Date().toISOString() });
+  files['project.json'] = utf8OfParts([`${meta.slice(0, -1)},"snapshot":`, ...docJsonParts(opts.snapshot), '}']);
   for (const p of opts.plugins) {
     const file: PluginFile = { format: 'pixelmapper-plugin', version: 1, hash: p.hash, manifest: p.manifest, source: p.source, toolchain: p.toolchain };
     files[`plugins/${hex(p.hash)}.pmplugin.json`] = strToU8(JSON.stringify(file));

@@ -1,4 +1,3 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import { flushOutboxWrites } from '~/utils/persistence/outbox-writer';
 import { isOnline } from '~/utils/sync/connectivity';
 import type { ProjectSession } from '~/utils/sync/project-session';
@@ -24,7 +23,11 @@ export interface UnloadOptions {
   queued(): Array<{ type: string; payload: unknown; changeId?: string }>;
   /** Engine state differs from the last server snapshot. */
   isDirty(): boolean;
-  buildSnapshot(): ProjectSnapshot;
+  /**
+   * `save-snapshot` request JSON `{ ...fields, snapshot }` of the live state,
+   * or null when the snapshot does not fit a keepalive request (64 KB).
+   */
+  snapshotJson(fields: Record<string, unknown>): string | null;
   lastSequence(): number;
   /** Cancel snapshot timers before the page goes away. */
   beforeLeave(): void;
@@ -35,7 +38,7 @@ function keepalive(url: string, token: string, body: unknown): void {
   fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: typeof body === 'string' ? body : JSON.stringify(body),
     keepalive: true,
   }).catch(err => console.warn('[sync] keepalive request failed:', err));
 }
@@ -88,11 +91,9 @@ export function installUnloadHandlers(opts: UnloadOptions): () => void {
     }
     if (!opts.isDirty()) return;
     try {
-      keepalive(`${opts.functionsUrl}/save-snapshot`, token, {
-        projectId: opts.projectId,
-        snapshot: opts.buildSnapshot(),
-        sequenceNumber: opts.lastSequence(),
-      });
+      // A larger body is rejected by the browser anyway: it is not even built.
+      const json = opts.snapshotJson({ projectId: opts.projectId, sequenceNumber: opts.lastSequence() });
+      if (json !== null) keepalive(`${opts.functionsUrl}/save-snapshot`, token, json);
     }
     catch (err) {
       console.warn('[sync] unload snapshot failed:', err);

@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue';
+import { computed, ref, toRaw, type Ref } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Point } from './use-camera';
 import type { FixturePositionSnapshot } from '../commands/move-fixture-command';
@@ -68,8 +68,12 @@ interface UseSwapHandlesOptions {
   getFace?: () => ViewFace;
   /** False while another tool or interaction owns the pointer — handles hide. */
   isAvailable: () => boolean;
-  /** Redraws after fixtures were moved directly (drag follow, partner move, revert). */
-  onLayoutChange: () => void;
+  /**
+   * Redraws after fixtures were moved directly (drag follow, partner move,
+   * revert). `moved` = the fixtures whose position this step wrote (only
+   * positions change during a swap drag).
+   */
+  onLayoutChange: (moved: Fixture[]) => void;
   /** Commits the swap (one undo step). */
   onSwap: (before: FixturePositionSnapshot[], after: FixturePositionSnapshot[]) => void;
 }
@@ -105,7 +109,11 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     if (swapDrag.value || !opts.isAvailable()) return [];
     // Fixture positions are plain fields — layoutRevision is their change signal.
     void engineStore.layoutRevision;
-    const selected = selectedLeafFixtures(opts.getFixtures(), opts.selectedIds.value);
+    const list = opts.getFixtures();
+    // The store's list: its cover of the selection (same fixtures and order, no scan).
+    const selected = toRaw(list) === toRaw(engineStore.flatFixtures)
+      ? engineStore.coveredBy(opts.selectedIds.value)
+      : selectedLeafFixtures(list, opts.selectedIds.value);
     if (selected.length < 2 || selected.length > MAX_SWAP_HANDLES) return [];
     const face = currentFace();
     return selected.map((f) => {
@@ -213,6 +221,8 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     const source = originals.get(drag.sourceId);
     if (!source) return true;
     const w = opts.viewportToWorld(event.clientX - rect.left, event.clientY - rect.top);
+    // Fixtures this move places (the grabbed one, a partner going home / moving in).
+    const moved: Fixture[] = [source.fixture];
     if (dragFace === 'top') {
       place(source.fixture, { x: w.x / opts.worldWidth - grabOffset.x, y: w.y / opts.worldHeight - grabOffset.y });
     } else {
@@ -226,11 +236,15 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
     if (targetId !== drag.targetId) {
       // Previous partner goes home, the new one takes the grabbed fixture's original place.
       const prev = drag.targetId !== null ? originals.get(drag.targetId) : undefined;
-      if (prev) place(prev.fixture, home(prev));
-      if (targetId !== null) place(originals.get(targetId)!.fixture, swapped(drag.sourceId, targetId).b);
+      if (prev) { place(prev.fixture, home(prev)); moved.push(prev.fixture); }
+      if (targetId !== null) {
+        const partner = originals.get(targetId)!.fixture;
+        place(partner, swapped(drag.sourceId, targetId).b);
+        moved.push(partner);
+      }
       swapDrag.value = { ...drag, targetId };
     }
-    opts.onLayoutChange();
+    opts.onLayoutChange(moved);
     return true;
   }
 
@@ -258,7 +272,8 @@ export function useSwapHandles(opts: UseSwapHandlesOptions) {
       );
     }
     originals = new Map();
-    opts.onLayoutChange();
+    // Both went home (and a committed swap moved them again in `onSwap`).
+    opts.onLayoutChange([source, target].filter((o): o is Original => !!o).map(o => o.fixture));
     return true;
   }
 

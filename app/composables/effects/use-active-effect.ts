@@ -136,7 +136,11 @@ export function useActiveEffect(): ActiveEffect {
   const effect = computed(() => effectOf(activeTab.value));
   const stepsEffect = computed(() => effectOf('steps'));
 
-  const stepsChaser = computed(() => (category.value ? representativeChaser(fixtures.value, category.value) : null));
+  const stepsChaser = computed(() => {
+    // Chaser configs are plain objects: re-read on every channel value change.
+    void engineStore.channelValuesTick;
+    return category.value ? representativeChaser(fixtures.value, category.value) : null;
+  });
 
   /**
    * Resolves the first edit of the active layer (narrowed to `target`, else
@@ -277,6 +281,6 @@ export function useActiveEffectSync(): void {
         if (inCategory(cat, c.type, c.role) && index < c.chaserConfig.stepsCount) c.chaserConfig.activeEditStep = index;
       }
     }
-    useEngineStore().markChannelsDirty();
+    useEngineStore().markChannelsDirty(active.fixtures.value); // only the panel's fixtures changed (sync hint)
   });
 }

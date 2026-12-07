@@ -7,7 +7,7 @@ import { SyncEngine } from '~/utils/sync/sync-engine';
 import { SyncPosition } from '~/utils/sync/sync-position';
 import { BEFORE_SYNC_LABEL } from '~/utils/sync/sync-push';
 import { fixture, makeState, mod } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, clone, FakePort, makeDeps, readBase, seedBase, setModifiers } from '~/utils/sync/sync-test-kit';
+import { appendRow, clone, FakePort, makeDeps, readBase, seedBase, setModifiers, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /**
@@ -58,7 +58,7 @@ async function offlineSession(base: ProjectSnapshot, rows: Array<[id: string, ty
   }
   port.replayed = [];
   const deps = makeDeps(server, store, port, PID, restore ? { restoreBeforeSync: restore } : {});
-  engine = new SyncEngine(deps, { base: { snapshot: clone(base), position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: true });
+  engine = new SyncEngine(deps, { base: { snapshot: docOf(base), position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: true });
   return engine;
 }
 

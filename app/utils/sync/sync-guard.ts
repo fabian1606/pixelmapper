@@ -56,6 +56,12 @@ function guardPort(port: ProjectStatePort, allowed: () => boolean): ProjectState
       if (!allowed()) throw new SyncBlockedError('port.apply');
       port.apply(snapshot);
     },
+    // Read-only preparation (no live state touched): passed through.
+    ...(port.prepare ? { prepare: (doc: Parameters<NonNullable<ProjectStatePort['prepare']>>[0]) => port.prepare!(doc) } : {}),
+    // Cache warm-up of the live state (no visible change), refused like `capture`.
+    ...(port.prewarm
+      ? { prewarm: () => (allowed() ? port.prewarm!() : Promise.reject(new SyncBlockedError('port.prewarm'))) }
+      : {}),
     replay: (change) => {
       if (!allowed()) throw new SyncBlockedError('port.replay');
       return port.replay(change);

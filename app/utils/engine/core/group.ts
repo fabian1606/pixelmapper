@@ -48,6 +48,18 @@ export class FixtureGroup {
     }
   }
 
+  /**
+   * Bulk `removeChild`: same end state as calling it for every node (in any
+   * order), in one pass over `children` instead of one per node.
+   */
+  removeChildren(nodes: ReadonlySet<SceneNode>) {
+    if (nodes.size === 0) return;
+    this.children = this.children.filter(c => !nodes.has(c));
+    for (const node of nodes) {
+      if (node.parent === this) node.parent = null;
+    }
+  }
+
   insertChildAt(node: SceneNode, index: number) {
     if (node.parent) {
       node.parent.removeChild(node);
@@ -65,6 +77,56 @@ export class FixtureGroup {
     if (!fixture.linkedIn.includes(this)) fixture.linkedIn = [...fixture.linkedIn, this];
   }
 
+  /**
+   * Bulk `addLink(f)` (append) for each fixture in order: same end state,
+   * with one membership set instead of a `links` scan per fixture.
+   */
+  addLinks(fixtures: Iterable<Fixture>) {
+    const linked = new Set(this.links);
+    for (const fixture of fixtures) {
+      if (linked.has(fixture)) continue;
+      linked.add(fixture);
+      this.links.push(fixture);
+      if (!fixture.linkedIn.includes(this)) fixture.linkedIn = [...fixture.linkedIn, this];
+    }
+  }
+
+  /**
+   * Same end state as `fixtures.forEach((f, i) => this.addLink(f, index + i))`
+   * in one pass: skipped (already linked) fixtures keep their slot in the
+   * index count, so the inserted links land at strictly ascending positions
+   * and one merge with the current links reproduces the per-link splices.
+   * A negative `index` (clamped to 0 per link) runs the per-link loop.
+   */
+  insertLinksAt(fixtures: readonly Fixture[], index: number) {
+    if (!(index >= 0)) {
+      fixtures.forEach((f, i) => this.addLink(f, index + i));
+      return;
+    }
+    const linked = new Set(this.links);
+    const inserts: Array<{ fixture: Fixture; at: number }> = [];
+    let length = this.links.length;
+    fixtures.forEach((fixture, i) => {
+      if (linked.has(fixture)) return;
+      linked.add(fixture);
+      inserts.push({ fixture, at: Math.min(index + i, length) });
+      length++;
+    });
+    if (inserts.length === 0) return;
+    const out: Fixture[] = [];
+    let p = 0;
+    for (const { fixture, at } of inserts) {
+      while (out.length < at && p < this.links.length) out.push(this.links[p++]!);
+      out.push(fixture);
+    }
+    while (p < this.links.length) out.push(this.links[p++]!);
+    // In place, like the per-link `splice`.
+    for (let i = 0; i < out.length; i++) this.links[i] = out[i]!;
+    for (const { fixture } of inserts) {
+      if (!fixture.linkedIn.includes(this)) fixture.linkedIn = [...fixture.linkedIn, this];
+    }
+  }
+
   /** Removes the link to `fixture`; returns its former index or -1. */
   removeLink(fixture: Fixture): number {
     const index = this.links.indexOf(fixture);
@@ -74,11 +136,25 @@ export class FixtureGroup {
     return index;
   }
 
+  /**
+   * Bulk `removeLink`: same end state as calling it for every fixture, in
+   * one pass over `links` (fixtures that are not linked are left alone).
+   */
+  removeLinks(fixtures: ReadonlySet<Fixture>) {
+    if (fixtures.size === 0) return;
+    const removed: Fixture[] = [];
+    const kept: Fixture[] = [];
+    for (const f of this.links) (fixtures.has(f) ? removed : kept).push(f);
+    if (removed.length === 0) return;
+    this.links = kept;
+    for (const f of removed) f.linkedIn = f.linkedIn.filter(g => g !== this);
+  }
+
   /** Replaces all links at once (undo snapshots), keeping back references in sync. */
   setLinks(fixtures: readonly Fixture[]) {
     for (const f of this.links) f.linkedIn = f.linkedIn.filter(g => g !== this);
     this.links = [];
-    for (const f of fixtures) this.addLink(f);
+    this.addLinks(fixtures);
   }
 
   /** True when `fixture` is a member of this group, directly or via a link. */

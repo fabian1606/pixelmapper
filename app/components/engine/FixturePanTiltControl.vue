@@ -58,6 +58,8 @@ const targets = computed(() => {
 
 /** Average normalized pan/tilt at the active step. */
 const value = computed<Vec2>(() => {
+  // Chaser configs are plain objects: re-read on every channel value change.
+  void engineStore.channelValuesTick;
   const list = targets.value;
   if (list.length === 0) return { x: 0, y: 0 };
   let p = 0;
@@ -100,7 +102,8 @@ function apply(p: Vec2) {
     writeStep(t.panCh!, p.x * 255);
     writeStep(t.tiltCh!, p.y * 255);
   }
-  engineStore.markChannelsDirty();
+  // Hint: only the targets changed (the before-change sync stays within them).
+  engineStore.markChannelsDirty(targets.value.map(t => t.fixture));
   if (single) onScrubEnd();
 }
 </script>

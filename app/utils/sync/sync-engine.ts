@@ -6,6 +6,7 @@ import { reportSyncConflicts } from '~/utils/sync/sync-conflicts';
 import type { BaseState, SyncDeps, SyncState } from '~/utils/sync/sync-context';
 import { pullStep } from '~/utils/sync/sync-cycle';
 import type { SyncPosition } from '~/utils/sync/sync-position';
+import type { RemoteError } from '~/utils/sync/remote-api';
 import { checkpointBase, pushOutbox, touchLastSynced } from '~/utils/sync/sync-push';
 import { describeStatus } from '~/utils/sync/sync-status';
 import { guardSyncDeps } from '~/utils/sync/sync-guard';
@@ -77,7 +78,8 @@ export class SyncEngine {
       lastError: null,
       lastSyncedAt: null,
     };
-    this.realtime = new RealtimeIntake(() => this.state, this.deps);
+    // A realtime row without its payload is left to the next pull (`sync-realtime.ts`).
+    this.realtime = new RealtimeIntake(() => this.state, this.deps, () => { void this.requestSync(); });
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -142,6 +144,16 @@ export class SyncEngine {
     return restore(snapshotId);
   }
 
+  /**
+   * Outcome of a server snapshot autosave: a `too-large` error is shown as
+   * the sync error (existing status path) until a later save succeeds (null).
+   */
+  reportSnapshotSave(error: RemoteError | null): void {
+    const before = this.state.snapshotError ?? null;
+    this.state.snapshotError = error;
+    if (before !== error) void this.refreshStatus();
+  }
+
   /** Live position (written with the working snapshot). */
   livePosition(): SyncPosition {
     return this.state.live;
@@ -195,6 +207,8 @@ export class SyncEngine {
       // The live state was rebased: undo/redo entries refer to the old one.
       if (pulled.ok && pulled.rebased) this.deps.onRebased?.();
       if (!pulled.ok || !this.canSync()) return;
+      // Everything up to the server head is applied: realtime rows count again.
+      this.realtime.endGap();
       await this.pushAndSettle();
     }
     catch (err) {
@@ -289,7 +303,7 @@ export class SyncEngine {
       online: isOnline.value,
       running: this.cycleRunning,
       pending,
-      error: this.state.lastError,
+      error: this.state.lastError ?? this.state.snapshotError ?? null,
       lastSyncedAt: this.state.lastSyncedAt,
     }));
   }

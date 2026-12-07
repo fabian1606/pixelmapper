@@ -117,6 +117,16 @@ export function useTimelineSteps(
     }
   }
 
+  /**
+   * Fixtures an edit may have written: the category's fixtures (patch, the
+   * category sync in `begin`) plus the snapshot's (reset / restore). Sync hint.
+   */
+  function touchedFixtures(map: SnapshotMap | null): Set<Fixture> {
+    const out = new Set<Fixture>(fixtures());
+    if (map) for (const ref of map.keys()) out.add(ref.fixture);
+    return out;
+  }
+
   /** Applies a patch to every channel of the category (from its current state). */
   function apply(patch: StepPatchFactory): void {
     eachChannel((fixture, i) => {
@@ -126,7 +136,7 @@ export function useTimelineSteps(
       Object.assign(chaser, p);
       padValues(chaser);
     });
-    engineStore.markChannelsDirty();
+    engineStore.markChannelsDirty(touchedFixtures(snapshot));
   }
 
   /**
@@ -149,7 +159,7 @@ export function useTimelineSteps(
       const ch = ref.fixture.channels[ref.channelIndex];
       if (ch && state.before.chaserConfig) assignChaser(ch.chaserConfig, JSON.stringify(state.before.chaserConfig));
     }
-    engineStore.markChannelsDirty();
+    engineStore.markChannelsDirty(touchedFixtures(map));
   }
 
   return {

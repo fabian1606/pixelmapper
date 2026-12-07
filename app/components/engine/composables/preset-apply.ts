@@ -117,9 +117,10 @@ function resetPresetChannels(preset: Preset, fixtures: Fixture[]): void {
  * fixtures. See `recolorPreset` for the color model. No state is stored here —
  * the override is a fixture-state mutation (tracked for display/Step back in
  * `color-override-ops.ts`); any preset (re-)activation reloads the snapshot.
+ * Returns the fixtures it wrote (engine sync hint).
  */
-export function applyRGBOverride(preset: Preset, fixtures: Fixture[], rgb: RGB | null): void {
-  recolorPreset(preset, fixtures, rgb);
+export function applyRGBOverride(preset: Preset, fixtures: Fixture[], rgb: RGB | null): Set<Fixture> {
+  return recolorPreset(preset, fixtures, rgb);
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────

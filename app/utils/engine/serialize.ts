@@ -1,28 +1,25 @@
 import { Fixture, type FixtureKindInstance, type FixtureSource } from './core/fixture'
 import { FixtureGroup, type SceneNode } from './core/group'
-import { collectFixtures, isMemberOf } from './scene-tree'
+import { collectFixtures, nonMembers } from './scene-tree'
 import type { Channel, ChannelRenderInfo } from './core/channel'
 import type { MotionRange } from './core/motion-range'
 import { Beam } from './core/beam'
 import type { Preset } from './preset-types'
 import type { ModifierInstance } from './types'
 import type { LivePage, MovingHeadPosition } from '~/utils/live/types'
-import { reactive } from 'vue'
 import type { Effect } from '~/utils/effects/types'
 import type { LayerAssignment } from '~/utils/layers/types'
 import { cloneEffects } from '~/utils/effects/defaults'
 import { dedupeEffects } from '~/utils/effects/effect-list'
 import { cloneJson, rebuildKindFixture } from '~/utils/kinds/kind-host'
 import type { ProjectRequirement } from '~/utils/extensions/requires'
-import { migrateModifiersDeep } from '~/utils/persistence/migrations/v3-distribution'
+import { shareChaserTimings } from './timing-intern'
 
 // ─── Schema version ───────────────────────────────────────────────────────────
 
 /**
- * Persisted format version (ADR D24). Version 2 introduced modifier
- * instances backed by content plugins; version 3 replaced their direction
- * fields with a distribution (ADR A20; v2 snapshots are migrated on load).
- * Version-1 projects and presets are not migrated.
+ * Persisted format version (ADR D24). Only this version opens; older
+ * snapshots are not migrated (no users yet, no migrations).
  */
 export const SCHEMA_VERSION = 3
 
@@ -205,6 +202,60 @@ export function serializeNode(node: SceneNode): SerializedNode {
   return serializeFixture(node as Fixture)
 }
 
+/** Every top-level snapshot field except the scene tree. */
+export type ProjectHead = Omit<ProjectSnapshot, 'sceneNodes'>
+
+/**
+ * Inputs of a snapshot (the live project state). `serializeProject` takes
+ * them positionally; the save path builds the head and the scene separately.
+ */
+export interface ProjectParts {
+  sceneNodes: SceneNode[]
+  savedPresets: Preset[]
+  globalBases: Record<string, number>
+  modifiers: ModifierInstance[]
+  livePages?: LivePage[]
+  liveControllers?: import('~/utils/live/types').LiveControllerInstance[]
+  selectedPresetId?: string | null
+  globalBpm?: number
+  clockEpoch?: number
+  activeSectionMembers?: Record<string, string[]>
+  savedPositions?: MovingHeadPosition[]
+  requires?: ProjectRequirement[]
+  extensionData?: Record<string, Record<string, unknown>>
+  effects?: readonly Effect[]
+  /** Active layer assignments (preset-layers plan §7). */
+  activeLayers?: readonly LayerAssignment[]
+}
+
+/** The head of a snapshot (plain JSON-safe copies of every field but the scene). */
+export function serializeHead(parts: ProjectParts): ProjectHead {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    savedPresets: JSON.parse(JSON.stringify(parts.savedPresets)),
+    globalBases: { ...parts.globalBases },
+    modifiers: JSON.parse(JSON.stringify(parts.modifiers)),
+    livePages: JSON.parse(JSON.stringify(parts.livePages ?? [])),
+    liveControllers: JSON.parse(JSON.stringify(parts.liveControllers ?? [])),
+    savedPositions: JSON.parse(JSON.stringify(parts.savedPositions ?? [])),
+    selectedPresetId: parts.selectedPresetId ?? null,
+    globalBpm: parts.globalBpm ?? 120,
+    clockEpoch: parts.clockEpoch ?? Date.now(),
+    activeSectionMembers: parts.activeSectionMembers ?? {},
+    requires: (parts.requires ?? []).map(r => ({ ...r })),
+    extensionData: parts.extensionData ? cloneJson(parts.extensionData) : undefined,
+    effects: cloneEffects(parts.effects ?? []),
+    // Omitted when empty, so snapshots without layers stay byte-identical.
+    ...(parts.activeLayers && parts.activeLayers.length > 0 ? { activeLayers: cloneLayerAssignments(parts.activeLayers) } : {}),
+  }
+}
+
+/** Full snapshot of `parts` (object graph; the save path uses `SnapshotDoc` instead). */
+export function serializeProjectParts(parts: ProjectParts): ProjectSnapshot {
+  const { schemaVersion, ...rest } = serializeHead(parts)
+  return { schemaVersion, sceneNodes: parts.sceneNodes.map(serializeNode), ...rest }
+}
+
 export function serializeProject(
   sceneNodes: SceneNode[],
   savedPresets: Preset[],
@@ -222,25 +273,10 @@ export function serializeProject(
   effects: readonly Effect[] = [],
   activeLayers: readonly LayerAssignment[] = [],
 ): ProjectSnapshot {
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    sceneNodes: sceneNodes.map(serializeNode),
-    savedPresets: JSON.parse(JSON.stringify(savedPresets)),
-    globalBases: { ...globalBases },
-    modifiers: JSON.parse(JSON.stringify(modifiers)),
-    livePages: JSON.parse(JSON.stringify(livePages)),
-    liveControllers: JSON.parse(JSON.stringify(liveControllers)),
-    savedPositions: JSON.parse(JSON.stringify(savedPositions)),
-    selectedPresetId,
-    globalBpm,
-    clockEpoch,
-    activeSectionMembers,
-    requires: requires.map(r => ({ ...r })),
-    extensionData: extensionData ? cloneJson(extensionData) : undefined,
-    effects: cloneEffects(effects),
-    // Omitted when empty, so snapshots without layers stay byte-identical.
-    ...(activeLayers.length > 0 ? { activeLayers: cloneLayerAssignments(activeLayers) } : {}),
-  }
+  return serializeProjectParts({
+    sceneNodes, savedPresets, globalBases, modifiers, livePages, liveControllers, selectedPresetId,
+    globalBpm, clockEpoch, activeSectionMembers, savedPositions, requires, extensionData, effects, activeLayers,
+  })
 }
 
 /** JSON copy of assignments; malformed entries (no preset id / no fixtures) are dropped. */
@@ -280,8 +316,20 @@ function migrateLegacyChannel(data: SerializedChannel): { role: Channel['role'];
   return { role: data.role }
 }
 
+/** Live channel of serialized data (the chaser config is copied). */
 export function deserializeChannel(data: SerializedChannel): Channel {
+  return channelOf(data, false)
+}
+
+/**
+ * Live channel of serialized data. `owned` = `data` is a fresh parse that
+ * nobody else holds (the chaser config is taken over instead of copied).
+ */
+function channelOf(data: SerializedChannel, owned: boolean): Channel {
   const migrated = migrateLegacyChannel(data)
+  const chaserConfig = owned ? data.chaserConfig : JSON.parse(JSON.stringify(data.chaserConfig))
+  // Equal step / fade timings share one frozen object (never mutated in place).
+  shareChaserTimings(chaserConfig)
   return {
     type: data.type,
     addressOffset: data.addressOffset,
@@ -296,11 +344,25 @@ export function deserializeChannel(data: SerializedChannel): Channel {
     rangeMin: data.rangeMin ?? 0,
     rangeMax: data.rangeMax ?? 255,
     beamId: data.beamId,
-    chaserConfig: reactive(JSON.parse(JSON.stringify(data.chaserConfig))),
+    chaserConfig,
   }
 }
 
+/** Live fixture of serialized data (nested data is copied). */
 export function deserializeFixture(data: SerializedFixture): Fixture {
+  return fixtureOf(data, false)
+}
+
+/**
+ * Live fixture of a fresh parse that nobody else holds (fragment loads):
+ * chaser configs are taken over instead of copied.
+ */
+export function deserializeFixtureOwned(data: SerializedFixture): Fixture {
+  return fixtureOf(data, true)
+}
+
+/** Shared body of the fixture deserializers. */
+function fixtureOf(data: SerializedFixture, owned: boolean): Fixture {
   const f = new Fixture(data.id, [], data.startAddress)
   f.name = data.name
   f.fixturePosition = { ...data.fixturePosition }
@@ -316,7 +378,7 @@ export function deserializeFixture(data: SerializedFixture): Fixture {
   f.fixtureType = data.fixtureType
   f.oflKey = data.oflKey
   if (data.source) f.source = { ...data.source }
-  f.channels = data.channels.map(deserializeChannel)
+  f.channels = data.channels.map(ch => channelOf(ch, owned))
   f.beams = data.beams.map(b => new Beam(b.id, b.localX, b.localY, b.localZ ?? 0))
 
   if (data.extensionData) f.extensionData = cloneJson(data.extensionData)
@@ -358,35 +420,30 @@ export function deserializeSceneNodes(data: readonly SerializedNode[]): SceneNod
   if (!pendingLinks.length) return nodes
   const byId = new Map(collectFixtures(nodes).map(f => [String(f.id), f]))
   for (const [group, ids] of pendingLinks) {
-    for (const id of ids) {
-      const fixture = byId.get(String(id))
-      if (fixture && !isMemberOf(fixture, group)) group.addLink(fixture)
-    }
+    // One member set per group (was a deep member walk per link); same links
+    // as `if (!isMemberOf(f, group)) group.addLink(f)` per id.
+    const fixtures = ids.map(id => byId.get(String(id))).filter((f): f is Fixture => !!f)
+    group.addLinks(nonMembers(group, fixtures))
   }
   return nodes
 }
 
 /**
- * Brings a snapshot to `SCHEMA_VERSION`: v2 → v3 migrates every modifier
- * instance (live list, presets), and former built-in hashes are redirected.
- * The legacy `pinnedModifiers` field (pinned-modifier UI, removed with the
- * modifier UI in effect-editor Phase 1, D2) is dropped. Throws
- * `IncompatibleProjectError` for other versions.
+ * Checks the schema version (throws `IncompatibleProjectError` for any other
+ * version; there are no migrations). Returns the snapshot unchanged.
  */
 export function migrateSnapshot(snapshot: ProjectSnapshot): ProjectSnapshot {
-  if (snapshot?.schemaVersion !== SCHEMA_VERSION && snapshot?.schemaVersion !== 2) throw new IncompatibleProjectError(snapshot?.schemaVersion)
-  // Legacy pinned modifiers are discarded (no UI uses them any more).
-  const { pinnedModifiers: _legacyPinned, ...rest } = snapshot as ProjectSnapshot & { pinnedModifiers?: unknown }
-  // Deep and idempotent: also redirects former built-in hashes in v3 snapshots (plan M6.5).
-  return {
-    ...rest,
-    schemaVersion: SCHEMA_VERSION,
-    modifiers: migrateModifiersDeep(snapshot.modifiers ?? []),
-    savedPresets: migrateModifiersDeep(snapshot.savedPresets ?? []),
-  }
+  checkSchemaVersion(snapshot?.schemaVersion)
+  return snapshot
 }
 
-export function deserializeProject(snapshot: ProjectSnapshot): {
+/** Throws `IncompatibleProjectError` unless `version` is `SCHEMA_VERSION`. */
+export function checkSchemaVersion(version: unknown): void {
+  if (version !== SCHEMA_VERSION) throw new IncompatibleProjectError(version)
+}
+
+/** Live state of a snapshot (what `applyProjectSnapshot` installs). */
+export interface RestoredProject {
   sceneNodes: SceneNode[]
   savedPresets: Preset[]
   globalBases: Record<string, number>
@@ -401,29 +458,37 @@ export function deserializeProject(snapshot: ProjectSnapshot): {
   extensionData: Record<string, Record<string, unknown>> | undefined
   effects: Effect[]
   activeLayers: LayerAssignment[]
-} {
-  snapshot = migrateSnapshot(snapshot)
+}
+
+/** Live state of a snapshot head (everything but the scene; checks the version). */
+export function deserializeHead(head: ProjectHead): Omit<RestoredProject, 'sceneNodes'> {
+  checkSchemaVersion(head?.schemaVersion)
   // Old live modifiers are dropped on load (effect-editor plan D10): the
   // effect editor replaces them, no migration. Duplicate effect ids (two
   // clients creating the same id is impossible, but a broken merge is not)
   // keep the first occurrence.
   const modifiers: ModifierInstance[] = []
-  const effects = dedupeEffects(cloneEffects(snapshot.effects ?? []))
+  const effects = dedupeEffects(cloneEffects(head.effects ?? []))
   return {
-    sceneNodes: deserializeSceneNodes(snapshot.sceneNodes),
-    savedPresets: JSON.parse(JSON.stringify(snapshot.savedPresets)),
+    savedPresets: JSON.parse(JSON.stringify(head.savedPresets ?? [])),
     // Dimmers always start off; ignore any persisted DIMMER base from older projects.
-    globalBases: { ...snapshot.globalBases, DIMMER: 0 },
+    globalBases: { ...head.globalBases, DIMMER: 0 },
     modifiers,
-    livePages: JSON.parse(JSON.stringify(snapshot.livePages ?? [])),
-    selectedPresetId: snapshot.selectedPresetId ?? null,
-    globalBpm: snapshot.globalBpm ?? 120,
-    clockEpoch: snapshot.clockEpoch ?? Date.now(),
-    activeSectionMembers: snapshot.activeSectionMembers ?? {},
-    savedPositions: JSON.parse(JSON.stringify(snapshot.savedPositions ?? [])),
-    requires: (snapshot.requires ?? []).map(r => ({ ...r })),
-    extensionData: snapshot.extensionData ? cloneJson(snapshot.extensionData) : undefined,
+    livePages: JSON.parse(JSON.stringify(head.livePages ?? [])),
+    selectedPresetId: head.selectedPresetId ?? null,
+    globalBpm: head.globalBpm ?? 120,
+    clockEpoch: head.clockEpoch ?? Date.now(),
+    activeSectionMembers: head.activeSectionMembers ?? {},
+    savedPositions: JSON.parse(JSON.stringify(head.savedPositions ?? [])),
+    requires: (head.requires ?? []).map(r => ({ ...r })),
+    extensionData: head.extensionData ? cloneJson(head.extensionData) : undefined,
     effects,
-    activeLayers: cloneLayerAssignments(snapshot.activeLayers),
+    activeLayers: cloneLayerAssignments(head.activeLayers),
   }
+}
+
+export function deserializeProject(snapshot: ProjectSnapshot): RestoredProject {
+  const { sceneNodes, ...head } = snapshot
+  const restored = deserializeHead(head)
+  return { sceneNodes: deserializeSceneNodes(sceneNodes), ...restored }
 }

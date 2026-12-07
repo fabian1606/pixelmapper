@@ -97,10 +97,10 @@ describe('engine start without a project (zero fixtures)', () => {
     for (const d of [...layouts, ...dispatched.filter(p => p.packetType === TYPE_CHAN_BIN)]) {
       expect(d.data.byteLength).toBeGreaterThan(0);
     }
-    // v3 empty layout: f32 metersPerUnit + u16 count = 0.
+    // v4 empty layout: f32 metersPerUnit + u32 count = 0.
     const last = layouts.at(-1)!;
-    expect(last.data.byteLength).toBe(6);
-    expect(new DataView(last.data.buffer).getUint16(4, true)).toBe(0);
+    expect(last.data.byteLength).toBe(8);
+    expect(new DataView(last.data.buffer).getUint32(4, true)).toBe(0);
   });
 
   const ROOT = join(__dirname, '../..');

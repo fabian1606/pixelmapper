@@ -13,10 +13,11 @@ use crate::motion_front::{curve_at, fill_level, hash01, RandomOrigins};
 /// Engine with one DIMMER (value 200) per (x, y) position.
 fn dimmers_xy(points: &[(f32, f32)]) -> EffectEngine {
     let mut w = W::default();
-    w.f32(12.0).u16(points.len() as u16);
+    // Layout packet 0x14 v4 (u32 counts, indices and fine bytes).
+    w.f32(12.0).u32(points.len() as u32);
     for (g, &(x, y)) in points.iter().enumerate() {
-        w.u16(g as u16).u32(1000 + g as u32).u16(1);
-        w.u16(g as u16).u8(13).f32(x).f32(y).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(0);
+        w.u32(g as u32).u32(1000 + g as u32).u32(1);
+        w.u32(g as u32).u8(13).f32(x).f32(y).f32(0.0).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(0);
     }
     let mut e = EffectEngine::new();
     assert_eq!(e.dispatch_bin(0x14, &w.0), points.len() as i32);

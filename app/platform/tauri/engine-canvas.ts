@@ -10,6 +10,7 @@
  */
 import type { EngineCanvasHost, EngineEvent } from '../../utils/engine/engine-host';
 import type { EngineFailure } from '../../utils/engine/engine-abi';
+import { PreviewBufferPool } from '../../utils/engine/preview-buffer-pool';
 
 /** The part of `Worker` the canvas host uses (tests inject a fake). */
 export interface CanvasWorkerLike {
@@ -27,7 +28,9 @@ function spawnCanvasWorker(): CanvasWorkerLike {
 /** Messages the canvas worker posts. */
 type CanvasWorkerMessage =
   | { type: 'canvas.captured'; requestId: number; png?: ArrayBuffer; error?: string }
-  | { type: 'canvas.error'; failure: EngineFailure };
+  | { type: 'canvas.error'; failure: EngineFailure }
+  /** A drawn frame's DMX buffer handed back for reuse. */
+  | { type: 'frame.buffer'; buffer: ArrayBuffer };
 
 export class PreviewCanvasHost implements EngineCanvasHost {
   private worker: CanvasWorkerLike | null = null;
@@ -37,6 +40,8 @@ export class PreviewCanvasHost implements EngineCanvasHost {
   private readonly state = new Map<string, Record<string, unknown>>();
   private readonly captures = new Map<number, { resolve: (b: Blob) => void; reject: (e: Error) => void }>();
   private captureSeq = 0;
+  /** DMX buffers the canvas worker handed back (reused for the next frames). */
+  private readonly frameBuffers = new PreviewBufferPool();
 
   /**
    * @param report Reports canvas failures (as non-fatal `engine.failed`).
@@ -58,6 +63,11 @@ export class PreviewCanvasHost implements EngineCanvasHost {
   /** Sends one canvas message; the latest payload per type is kept. */
   post(type: string, payload: Record<string, unknown>): void {
     this.state.set(type, payload);
+    this.worker?.postMessage({ type, ...payload });
+  }
+
+  /** Sends one canvas message without keeping it (scene patches). */
+  send(type: string, payload: Record<string, unknown>): void {
     this.worker?.postMessage({ type, ...payload });
   }
 
@@ -85,7 +95,8 @@ export class PreviewCanvasHost implements EngineCanvasHost {
    */
   draw(dmx: Uint8Array, elapsedMs: number): void {
     if (!this.worker || !this.hasCanvas) return;
-    const copy = dmx.slice();
+    // A buffer the worker handed back when one fits (no new 1 MB per frame).
+    const copy = this.frameBuffers.copy(dmx);
     this.worker.postMessage({ type: 'frame', dmx: copy.buffer, elapsedMs }, [copy.buffer]);
   }
 
@@ -123,6 +134,10 @@ export class PreviewCanvasHost implements EngineCanvasHost {
 
   /** Routes one worker message. */
   private handleMessage(m: CanvasWorkerMessage): void {
+    if (m.type === 'frame.buffer') {
+      this.frameBuffers.give(m.buffer);
+      return;
+    }
     if (m.type === 'canvas.error') {
       this.report({ type: 'engine.failed', failure: m.failure });
       return;

@@ -3,6 +3,14 @@ import type { SceneNode } from '~/utils/engine/core/group';
 import { type SerializableCommand, registerCommand } from './serializable-command';
 
 export class RenameNodeCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'RenameNode';
   description = 'Rename Item';
   private oldName: string;

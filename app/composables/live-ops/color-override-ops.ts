@@ -61,8 +61,8 @@ export function applyRGBToActivePreset(rgb: RGB | null): void {
   const preset = engineStore.savedPresets.find((p: any) => p.id === presetId);
   if (!preset) return;
   const resolved = resolvePreset(preset, engineStore.savedPresets);
-  applyRGBOverride(resolved, engineStore.flatFixtures, rgb);
-  engineStore.markChannelsDirty?.();
+  // Only the recolored fixtures changed (sync hint).
+  engineStore.markChannelsDirty?.(applyRGBOverride(resolved, engineStore.flatFixtures, rgb));
 }
 
 /**
@@ -79,8 +79,9 @@ export function setColorOverride(key: string, rgb: RGB | null): void {
   trackOverride(key, rgb);
   if (preset) {
     const resolved = resolvePreset(preset, engineStore.savedPresets);
-    trace('color.apply', () => applyRGBOverride(resolved, engineStore.flatFixtures, rgb));
-    engineStore.flushEngineOutput?.();
+    // Only the recolored fixtures changed (sync hint).
+    const touched = trace('color.apply', () => applyRGBOverride(resolved, engineStore.flatFixtures, rgb));
+    engineStore.flushEngineOutput?.(touched);
   }
   mark('color.flush.done');
   measure('color.total-sync', 'color.start', 'color.flush.done');
@@ -112,7 +113,7 @@ registerLiveOp<ColorOverridePayload>('color.override', {
     const preset = engineStore.savedPresets.find((p: any) => p.id === key);
     if (!preset) return;
     const resolved = resolvePreset(preset, engineStore.savedPresets);
-    applyRGBOverride(resolved, engineStore.flatFixtures, rgb);
-    engineStore.markChannelsDirty?.();
+    // Only the recolored fixtures changed (sync hint).
+    engineStore.markChannelsDirty?.(applyRGBOverride(resolved, engineStore.flatFixtures, rgb));
   },
 });

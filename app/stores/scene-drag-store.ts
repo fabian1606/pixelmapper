@@ -52,6 +52,8 @@ export const useSceneDragStore = defineStore('scene-drag', () => {
   const target = shallowRef<DropTarget | null>(null);
 
   const isDragging = computed(() => dragged.value.length > 0);
+  /** The dragged nodes as a set, built once per drag for every `resolveMove` of it. */
+  const draggedSet = computed(() => new Set(dragged.value));
   /** True while Alt is held over a group the dragged fixtures can be linked into. */
   const linkMode = shallowRef(false);
 
@@ -59,7 +61,7 @@ export const useSceneDragStore = defineStore('scene-drag', () => {
   const pendingMove = computed(() => {
     const t = target.value;
     if (!t || !config || dragged.value.length === 0) return null;
-    return resolveMove(config.rootNodes(), dragged.value, t);
+    return resolveMove(config.rootNodes(), dragged.value, t, draggedSet.value);
   });
 
   /** Group the pending drop lands in (null for the scene root or no drop). */
@@ -67,7 +69,7 @@ export const useSceneDragStore = defineStore('scene-drag', () => {
 
   /** Resolved move for an arbitrary target (dragover runs before `target` updates). */
   function pendingMoveFor(next: DropTarget): ResolvedMove | null {
-    return config ? resolveMove(config.rootNodes(), dragged.value, next) : null;
+    return config ? resolveMove(config.rootNodes(), dragged.value, next, draggedSet.value) : null;
   }
 
   /** Called by the sidebar on setup. */
@@ -95,7 +97,7 @@ export const useSceneDragStore = defineStore('scene-drag', () => {
   /** Accepts the drag over the current element when `next` is a valid drop. */
   function accept(e: DragEvent, next: DropTarget | null) {
     if (!config || dragged.value.length === 0) return;
-    if (!next || !resolveMove(config.rootNodes(), dragged.value, next)) {
+    if (!next || !resolveMove(config.rootNodes(), dragged.value, next, draggedSet.value)) {
       setTarget(null);
       return;
     }
@@ -148,11 +150,6 @@ export const useSceneDragStore = defineStore('scene-drag', () => {
     linkMode.value = false;
   }
 
-  /** True while `node` is part of the drag. */
-  function isDragged(node: SceneNode) {
-    return dragged.value.includes(node);
-  }
-
   /** Before / after indicator for a sidebar row (null when not targeted). */
   function dropPositionFor(node: SceneNode): DropPosition | null {
     return target.value?.node === node ? target.value.position : null;
@@ -172,7 +169,6 @@ export const useSceneDragStore = defineStore('scene-drag', () => {
     onDragLeave,
     onDrop,
     onDragEnd,
-    isDragged,
     dropPositionFor,
   };
 });

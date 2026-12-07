@@ -55,11 +55,40 @@ export function stripSlots(slots: readonly EspStripLayout[]): Uint8Array {
   return frame(TYPE_STRIP_SLOTS, p);
 }
 
-/** Rendered pixel bytes (RGB/RGBW per logical pixel) of one strip slot. */
+/** Most strip slots (slot index / count byte; `MAX_STRIP_SLOTS` of the connector). */
+export const MAX_STRIP_SLOTS = 255;
+/** Most pixel bytes of one pixel frame (u16 packet length minus slot + count). */
+export const MAX_PIXEL_FRAME_BYTES = 0xffff - 3;
+
+/**
+ * Why a slot cannot be sent as a pixel frame (index or length do not fit
+ * the firmware format), or null. Same rule and text as the connector's
+ * `pixelFrameProblem`: such slots are skipped and reported once instead of
+ * wrapping onto another slot.
+ */
+export function pixelFrameProblem(slot: number, byteLength: number): string | null {
+  if (slot < 0 || slot >= MAX_STRIP_SLOTS) return `strip slot ${slot + 1} not sent: the node protocol carries at most ${MAX_STRIP_SLOTS} slots`;
+  if (byteLength > MAX_PIXEL_FRAME_BYTES) return `strip slot ${slot + 1} not sent: ${byteLength} bytes exceed the ${MAX_PIXEL_FRAME_BYTES}-byte pixel frame`;
+  return null;
+}
+
+/**
+ * Rendered pixel bytes (RGB/RGBW per logical pixel) of one strip slot, in
+ * one allocation (same bytes as `frame(TYPE_PIXEL_FRAME, [slot, count, …])`).
+ * Throws a RangeError where `pixelFrameProblem` reports a problem.
+ */
 export function pixelFrame(slot: number, bytes: Uint8Array): Uint8Array {
-  const p = new Uint8Array(3 + bytes.length);
-  p[0] = slot & 0xff;
-  u16(p, 1, bytes.length);
-  p.set(bytes, 3);
-  return frame(TYPE_PIXEL_FRAME, p);
+  const problem = pixelFrameProblem(slot, bytes.length);
+  if (problem) throw new RangeError(problem);
+  const len = 3 + bytes.length;
+  const out = new Uint8Array(5 + len);
+  out[0] = 0xaa;
+  out[1] = 0x55;
+  out[2] = TYPE_PIXEL_FRAME;
+  out[3] = len & 0xff;
+  out[4] = (len >> 8) & 0xff;
+  out[5] = slot;
+  u16(out, 6, bytes.length);
+  out.set(bytes, 8);
+  return out;
 }

@@ -16,7 +16,7 @@ import { startProjectSession, syncBlocker, type ProjectSession } from '~/utils/s
 import { syncStatus } from '~/utils/sync/project-sync-service';
 import { SyncPosition } from '~/utils/sync/sync-position';
 import { makeState } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, cloudMeta, FakePort, readWorking } from '~/utils/sync/sync-test-kit';
+import { appendRow, cloudMeta, FakePort, readWorking, plainOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /** Projects that never sync: local-only, signed out, other account (ADR 0004 D3, D14, D15). */
@@ -30,7 +30,7 @@ let session: ProjectSession | null = null;
 
 /** Start a session for `meta` as `userId`. */
 function start(meta: LocalProjectMeta, userId: string | null): ProjectSession {
-  const opened: OpenedProject = { meta, position: SyncPosition.at(0), base: null, outboxOrder: 0, backlog: false };
+  const opened: OpenedProject = { meta, position: SyncPosition.at(0), base: null, outboxOrder: 0, backlog: false, replayed: 0 };
   session = startProjectSession({
     projectId: PID,
     store,
@@ -107,7 +107,7 @@ describe('local-only project', () => {
     const s = start(meta, 'u-me');
     port.state.globalBpm = 133;
     port.state.modifiers = [{ id: 'M', plugin: 'p', strength: 1, params: { speed: 2 } } as never];
-    const closedState = port.capture();
+    const closedState = plainOf(port.capture());
     await s.close();
     session = null;
 

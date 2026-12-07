@@ -68,8 +68,8 @@ function effect(fixtures: Fixture[], segments: MotionSegment[]): Effect {
 /** Reader at the first segment's kind byte of a one-effect, one-segment packet (1 type, 1 mask byte). */
 function atKind(packet: Uint8Array): Reader {
   const r = new Reader(packet.subarray(5));
-  expect(r.u8()).toBe(8); // packet version
-  r.skip(2 + 4 + 1 + 1 + 2 + 1 + 2 * (13 + 1 + 4)); // count, key, types, mask, timings
+  expect(r.u8()).toBe(9); // packet version
+  r.skip(4 + 4 + 1 + 1 + 4 + 1 + 2 * (13 + 1 + 4) + 9); // count, key, types, mask, timings, chaser cycles
   expect(r.u16()).toBe(1); // one segment
   r.skip(8 + 1 + 1 + 2); // start, end, view, blend, row
   return r;
@@ -77,7 +77,8 @@ function atKind(packet: Uint8Array): Reader {
 
 /** The v7 tail after the (empty) rank list. */
 function tail(r: Reader) {
-  r.skip(1 + 1 + 24 + 16 + 2 + 1 + 4 + 1 + 1 + 2 + 2); // kind … ranks (none)
+  r.skip(1 + 1 + 24 + 16 + 2 + 1 + 4 + 1 + 1 + 4); // kind … rank count
+  r.skip(r.u32() * 12); // rank entries (u32 fixture index, head, rank)
   const head = { pass: r.u8(), arms: r.u8(), twist: r.f32(), mode: r.u8(), sequence: r.u8(), count: r.u8(), seed: r.u32() };
   const bounds = [r.f32(), r.f32(), r.f32(), r.f32()].map(v => Math.round(v * 1000) / 1000);
   const origins = Array.from({ length: r.u16() }, () => [r.f32(), r.f32()].map(v => Math.round(v * 1000) / 1000));

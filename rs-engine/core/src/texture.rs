@@ -231,16 +231,15 @@ impl Texture {
     /// Texture value `n` 0–1 of a sample (`Texture::sample`). `time_mode`:
     /// the texture layer runs in time mode (strobe rate in Hz).
     pub fn value(&self, s: &Sample, beat_time: f32, time_ms: f32, time_mode: bool) -> f32 {
-        match self.kind {
-            TextureKind::Noise => Noise::from_params(&self.params).value_with_arrow(s.seed, self.key, s.x, s.y, beat_time, self.arrow),
-            TextureKind::Sparkle => {
-                let level = sparkle(&self.params, s.seed, beat_time);
-                match self.sparkle_mode {
-                    SparkleMode::Flash => level,
-                    SparkleMode::Dropout => 1.0 - level,
-                }
-            }
-            TextureKind::Strobe => wave(&self.params, self.wave_shape, self.wave_offset, self.arrow, s, beat_time, time_ms, time_mode),
+        self.prepare(1.0).value(s, beat_time, time_ms, time_mode)
+    }
+
+    /// Sparkle value of a head's flash `level` (flash or dropout).
+    #[inline]
+    pub fn sparkle_value(&self, level: f32) -> f32 {
+        match self.sparkle_mode {
+            SparkleMode::Flash => level,
+            SparkleMode::Dropout => 1.0 - level,
         }
     }
 
@@ -250,6 +249,36 @@ impl Texture {
             Anchor::Progress => 1.0,
             Anchor::Front => mask.clamp(0.0, 1.0),
             Anchor::Space => area_weight(self.area, x, y),
+        }
+    }
+
+    /// The texture with its frame strength `k` and its noise params decoded
+    /// once (the effects stage calls `value` per head).
+    pub fn prepare(&self, k: f32) -> PreparedTexture<'_> {
+        PreparedTexture { tex: self, k, noise: Noise::from_params(&self.params) }
+    }
+}
+
+/// A texture active in the current frame (see `Texture::prepare`).
+#[derive(Debug, Clone, Copy)]
+pub struct PreparedTexture<'a> {
+    pub tex: &'a Texture,
+    /// Strength at the frame's texture progress.
+    pub k: f32,
+    noise: Noise,
+}
+
+impl PreparedTexture<'_> {
+    /// Texture value `n` 0–1 of a sample (`Texture::sample`), with the
+    /// noise params decoded ahead. `time_mode`: the texture layer runs in
+    /// time mode (strobe rate in Hz).
+    #[inline]
+    pub fn value(&self, s: &Sample, beat_time: f32, time_ms: f32, time_mode: bool) -> f32 {
+        let tex = self.tex;
+        match tex.kind {
+            TextureKind::Noise => self.noise.value_with_arrow(s.seed, tex.key, s.x, s.y, beat_time, tex.arrow),
+            TextureKind::Sparkle => tex.sparkle_value(sparkle(&tex.params, s.seed, beat_time)),
+            TextureKind::Strobe => wave(&tex.params, tex.wave_shape, tex.wave_offset, tex.arrow, s, beat_time, time_ms, time_mode),
         }
     }
 }
@@ -273,6 +302,13 @@ pub fn sparkle_decay_beats(decay: f32) -> f32 {
 }
 
 /// Sparkle level 0–1 of a head at `beat_time` (see the module header).
+///
+/// The level is the maximum of `(1 − age / decay)²` over the flashes of
+/// the slots `now − back ..= now` with `0 ≤ age < decay`. Flash times grow
+/// with the slot index (`t0 = (k + jitter) / 8`, jitter < 1) and the term
+/// shrinks monotonically with the age, so the maximum is the term of the
+/// newest flash that already started: the scan runs from `now` backwards
+/// and stops there (same value as scanning every slot, fewer hashes).
 pub fn sparkle(params: &[f32; TEXTURE_PARAM_COUNT], seed: u32, beat_time: f32) -> f32 {
     let density = params[sparkle_param::DENSITY].clamp(0.0, 1.0);
     if density <= 0.0 {
@@ -282,21 +318,24 @@ pub fn sparkle(params: &[f32; TEXTURE_PARAM_COUNT], seed: u32, beat_time: f32) -
     let slot_len = 1.0 / SPARKLE_SLOTS_PER_BEAT;
     let now = (beat_time * SPARKLE_SLOTS_PER_BEAT).floor() as i64;
     let back = (decay * SPARKLE_SLOTS_PER_BEAT).ceil() as i64 + 1;
-    let mut level = 0.0f32;
-    for k in (now - back)..=now {
+    let mut k = now;
+    while k >= now - back {
         let ku = k as i32 as u32;
-        if hash01(seed, ku.wrapping_mul(2).wrapping_add(11)) >= density {
-            continue;
+        if hash01(seed, ku.wrapping_mul(2).wrapping_add(11)) < density {
+            let t0 = (k as f32 + hash01(seed, ku.wrapping_mul(2).wrapping_add(12))) * slot_len;
+            let age = beat_time - t0;
+            if age >= 0.0 {
+                if age >= decay {
+                    return 0.0; // this and every older flash has decayed
+                }
+                let f = 1.0 - age / decay;
+                return 0.0f32.max(f * f);
+            }
+            // age < 0 (not started) or NaN (ignored, as `max` ignores it).
         }
-        let t0 = (k as f32 + hash01(seed, ku.wrapping_mul(2).wrapping_add(12))) * slot_len;
-        let age = beat_time - t0;
-        if age < 0.0 || age >= decay {
-            continue;
-        }
-        let f = 1.0 - age / decay;
-        level = level.max(f * f);
+        k -= 1;
     }
-    level
+    0.0
 }
 
 /// Strobe state 0 / 1 of a head (see the module header): the hard wave
@@ -366,7 +405,7 @@ impl Noise {
     }
 
     /// Shaped random steps of one key at (jittered) time `t`.
-    fn steps(&self, key: u32, t: f32) -> f32 {
+    pub fn steps(&self, key: u32, t: f32) -> f32 {
         let kf = t.floor();
         let f = t - kf;
         let k = kf as i32 as u32;
@@ -391,24 +430,83 @@ impl Noise {
     pub fn value_with_arrow(&self, seed: u32, tex_seed: u32, x: f32, y: f32, beat_time: f32, arrow: Option<(f32, f32, f32, f32)>) -> f32 {
         let r = beat_time * self.rate;
         // Timing jitter per key (sync 1: everything steps on the beat).
-        let t = r + hash01(seed, 1) * (1.0 - self.sync);
-        let mut v = self.steps(seed, t);
+        let t = r + self.jitter(seed);
+        let v = self.steps(seed, t);
         if self.coherence > 0.0 {
             // Patches on the stage (the plugin's spatial branch at the base size).
-            let o = (tex_seed & 0xff) as f32 * 0.37;
-            let (px, py, s) = match arrow {
-                // Arrow: patch size = arrow length, drift along it.
-                Some(a) if [a.0, a.1, a.2, a.3].iter().all(|v| v.is_finite()) => {
-                    let (dx, dy, len) = arrow_axis(a);
-                    let shift = self.drift * len * NOISE_DRIFT_PATCHES_PER_BEAT * beat_time;
-                    (x - dx * shift, y - dy * shift, 1.0 / len)
-                }
-                _ => (x, y, lerp(8.0, 2.5, self.coherence)),
-            };
-            let coh = noise3(px * s + o, py * s + o, r * 0.35) * 0.7 + 0.5;
-            v = lerp(v, self.shape(coh), self.coherence);
+            let (px, py) = self.patch_point_at(tex_seed, x, y, arrow, beat_time);
+            let coh = noise3(px, py, r * 0.35) * 0.7 + 0.5;
+            return self.blend_patch(v, coh);
         }
         v.clamp(0.0, 1.0)
+    }
+
+    // ── Split evaluation (effects stage caches the static parts) ──
+
+    /// Step clock per beat (`r = beat_time × rate`).
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
+    /// True when the patch (coherence) branch runs.
+    pub fn has_patches(&self) -> bool {
+        self.coherence > 0.0
+    }
+
+    /// Timing jitter of a key (static per head).
+    pub fn jitter(&self, seed: u32) -> f32 {
+        hash01(seed, 1) * (1.0 - self.sync)
+    }
+
+    /// Shaped random values of steps `k` and `k + 1` of a key.
+    pub fn step_pair(&self, key: u32, k: u32) -> (f32, f32) {
+        let a = self.shape(hash01(key, k.wrapping_mul(2).wrapping_add(7)));
+        let b = self.shape(hash01(key, k.wrapping_add(1).wrapping_mul(2).wrapping_add(7)));
+        (a, b)
+    }
+
+    /// `steps` from its step pair at fraction `f` of step `k`.
+    #[inline]
+    pub fn steps_from(&self, a: f32, b: f32, f: f32) -> f32 {
+        let w = 1.0 - self.hardness;
+        if f < 1.0 - w {
+            return a;
+        }
+        lerp(a, b, smooth((f - (1.0 - w)) / w.max(1e-3)))
+    }
+
+    /// Patch-space point of a sample without an arrow (static per head and texture).
+    pub fn patch_point(&self, tex_seed: u32, x: f32, y: f32) -> (f32, f32) {
+        self.patch_point_at(tex_seed, x, y, None, 0.0)
+    }
+
+    /// Patch-space point of a sample at `beat_time`: without a (finite)
+    /// arrow the base patch size; with one the patch size is the arrow
+    /// length and the patches drift along it (module header).
+    pub fn patch_point_at(&self, tex_seed: u32, x: f32, y: f32, arrow: Option<(f32, f32, f32, f32)>, beat_time: f32) -> (f32, f32) {
+        let o = (tex_seed & 0xff) as f32 * 0.37;
+        let (px, py, s) = match valid_arrow(arrow) {
+            // Arrow: patch size = arrow length, drift along it.
+            Some(a) => {
+                let (dx, dy, len) = arrow_axis(a);
+                let shift = self.drift * len * NOISE_DRIFT_PATCHES_PER_BEAT * beat_time;
+                (x - dx * shift, y - dy * shift, 1.0 / len)
+            }
+            None => (x, y, lerp(8.0, 2.5, self.coherence)),
+        };
+        (px * s + o, py * s + o)
+    }
+
+    /// True when the patch point does not move with the clock (no arrow, or
+    /// no drift): the effects cache may then keep it per head.
+    pub fn patch_is_static(&self, arrow: Option<(f32, f32, f32, f32)>) -> bool {
+        valid_arrow(arrow).is_none() || self.drift == 0.0
+    }
+
+    /// Mixes the patch value `coh` into the step value `v` (final clamp included).
+    #[inline]
+    pub fn blend_patch(&self, v: f32, coh: f32) -> f32 {
+        lerp(v, self.shape(coh), self.coherence).clamp(0.0, 1.0)
     }
 }
 
@@ -417,6 +515,11 @@ impl Noise {
 /// Linear interpolation.
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+/// The arrow when every coordinate is finite (a non-finite arrow counts as none).
+fn valid_arrow(arrow: Option<(f32, f32, f32, f32)>) -> Option<(f32, f32, f32, f32)> {
+    arrow.filter(|a| [a.0, a.1, a.2, a.3].iter().all(|v| v.is_finite()))
 }
 
 /// Hermite smoothstep on [0, 1].
@@ -502,9 +605,84 @@ pub fn perlin2(x: f32, y: f32) -> f32 {
 
 /// 3D noise from two offset 2D slices, roughly [-1, 1].
 pub fn noise3(x: f32, y: f32, z: f32) -> f32 {
+    let (zf, t) = noise3_z(z);
+    lerp(noise3_slice(x, y, zf), noise3_slice(x, y, zf + 1.0), t)
+}
+
+/// Slice index `zf` and blend `t` of `noise3` at `z` (same for all points).
+#[inline]
+pub fn noise3_z(z: f32) -> (f32, f32) {
     let zf = z.floor();
-    let t = fade(z - zf);
-    let a = perlin2(x + zf * 17.31, y + zf * 31.17);
-    let b = perlin2(x + (zf + 1.0) * 17.31, y + (zf + 1.0) * 31.17);
+    (zf, fade(z - zf))
+}
+
+/// The 2D slice of `noise3` at slice index `zf`.
+#[inline]
+pub fn noise3_slice(x: f32, y: f32, zf: f32) -> f32 {
+    perlin2(x + zf * 17.31, y + zf * 31.17)
+}
+
+/// `noise3` from its two slices and the blend `t`.
+#[inline]
+pub fn noise3_mix(a: f32, b: f32, t: f32) -> f32 {
     lerp(a, b, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The full scan over every slot of the window (the formulation before
+    /// the early exit), as the reference for `sparkle`.
+    fn sparkle_full_scan(params: &[f32; TEXTURE_PARAM_COUNT], seed: u32, beat_time: f32) -> f32 {
+        let density = params[sparkle_param::DENSITY].clamp(0.0, 1.0);
+        if density <= 0.0 {
+            return 0.0;
+        }
+        let decay = sparkle_decay_beats(params[sparkle_param::DECAY]);
+        let slot_len = 1.0 / SPARKLE_SLOTS_PER_BEAT;
+        let now = (beat_time * SPARKLE_SLOTS_PER_BEAT).floor() as i64;
+        let back = (decay * SPARKLE_SLOTS_PER_BEAT).ceil() as i64 + 1;
+        let mut level = 0.0f32;
+        for k in (now - back)..=now {
+            let ku = k as i32 as u32;
+            if hash01(seed, ku.wrapping_mul(2).wrapping_add(11)) >= density {
+                continue;
+            }
+            let t0 = (k as f32 + hash01(seed, ku.wrapping_mul(2).wrapping_add(12))) * slot_len;
+            let age = beat_time - t0;
+            if age < 0.0 || age >= decay {
+                continue;
+            }
+            let f = 1.0 - age / decay;
+            level = level.max(f * f);
+        }
+        level
+    }
+
+    /// The early-exit scan gives the full scan's value bit for bit.
+    #[test]
+    fn sparkle_equals_full_scan() {
+        let mut params = [0.0f32; TEXTURE_PARAM_COUNT];
+        let mut checked = 0;
+        for (d, &density) in [0.05f32, 0.3, 0.5, 0.9, 1.0].iter().enumerate() {
+            for &decay in &[0.0f32, 0.1, 0.5, 1.0] {
+                params[sparkle_param::DENSITY] = density;
+                params[sparkle_param::DECAY] = decay;
+                for seed in 0..200u32 {
+                    let seed = seed.wrapping_mul(0x9e37_79b9) ^ d as u32;
+                    for step in -40..400 {
+                        let beat = step as f32 * 0.0173 + seed as f32 * 1e-9;
+                        assert_eq!(sparkle(&params, seed, beat).to_bits(), sparkle_full_scan(&params, seed, beat).to_bits(), "density {density}, decay {decay}, seed {seed}, beat {beat}");
+                        checked += 1;
+                    }
+                    // Large clocks (f32 slot times round) and odd values.
+                    for &beat in &[1.0e5f32 + seed as f32 * 0.37, 3.0e6, -7.25, f32::NAN, f32::INFINITY] {
+                        assert_eq!(sparkle(&params, seed, beat).to_bits(), sparkle_full_scan(&params, seed, beat).to_bits(), "seed {seed}, beat {beat}");
+                    }
+                }
+            }
+        }
+        assert!(checked > 100_000);
+    }
 }

@@ -1,6 +1,5 @@
 import type { OflFixture, OflMatrix, OflMatrixChannelInsert } from './types';
 import { resolveOflChannel, buildRenderRanges, computeOpenDefault } from './capability-map';
-import { reactive } from 'vue';
 import { Fixture } from '../engine/core/fixture';
 import type { Channel } from '../engine/core/channel';
 import { Beam } from '../engine/core/beam';
@@ -280,14 +279,15 @@ export function createFixtureFromOfl(
         beamId: item.beamId,
         oflCapabilities: [],
         oflWheels: {},
-        chaserConfig: reactive({
+        // Plain object: UI re-reads values via engineStore.channelValuesTick.
+        chaserConfig: {
           stepValues: [fineDefault],
           stepsCount: 1,
           activeEditStep: 0,
           isPlaying: false,
           stepDuration: { mode: 'beat', timeMs: 1000, beatValue: 1, beatOffset: 0 },
           fadeDuration: { mode: 'beat', timeMs: 0, beatValue: 0, beatOffset: 0 },
-        }),
+        },
       });
       continue;
     }
@@ -367,14 +367,15 @@ export function createFixtureFromOfl(
       oflCapabilities: caps,
       oflWheels: oflFixture.wheels ?? {},
       renderInfo,
-      chaserConfig: reactive({
+      // Plain object: UI re-reads values via engineStore.channelValuesTick.
+      chaserConfig: {
         stepValues: [coarseDefault],
         stepsCount: 1,
         activeEditStep: 0,
         isPlaying: false,
         stepDuration: { mode: 'beat', timeMs: 1000, beatValue: 1, beatOffset: 0 },
         fadeDuration: { mode: 'beat', timeMs: 0, beatValue: 0, beatOffset: 0 },
-      }),
+      },
     });
   }
 

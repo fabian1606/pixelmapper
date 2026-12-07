@@ -5,7 +5,6 @@
  * the extension API `commands.setFixtureMode`) and lists the modes of a
  * fixture's definition.
  */
-import { reactive } from 'vue';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import type { Channel } from '~/utils/engine/core/channel';
 import type { SceneNode } from '~/utils/engine/core/group';
@@ -49,9 +48,9 @@ export async function listFixtureModes(fixture: Fixture): Promise<FixtureModeOpt
   });
 }
 
-/** Deep copy of a channel's chaser config (reactive, like freshly built channels). */
+/** Deep copy of a channel's chaser config (a plain object, like freshly built channels). */
 function cloneChaser(config: Channel['chaserConfig']): Channel['chaserConfig'] {
-  return config ? reactive(JSON.parse(JSON.stringify(config))) : config;
+  return config ? JSON.parse(JSON.stringify(config)) : config;
 }
 
 /**

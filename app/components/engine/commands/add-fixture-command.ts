@@ -24,6 +24,11 @@ export class AddFixturesCommand implements SerializableCommand {
     this.rootNodes.push(...this.newNodes);
   }
 
+  /** No existing fixture changes: the engine store sees the new ones in its fixture list. */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   undo() {
     for (const node of this.newNodes) {
       const idx = this.rootNodes.indexOf(node);

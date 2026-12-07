@@ -1,6 +1,7 @@
 import type { Command } from '../composables/use-history';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { type SerializableCommand, registerCommand } from './serializable-command';
+import { createIdLookup } from '~/utils/engine/id-index';
 
 export interface FixturePositionSnapshot {
   id: string | number;
@@ -45,10 +46,22 @@ export class MoveFixtureCommand implements SerializableCommand {
     return { before: this.before, after: this.after };
   }
 
+  /** Fixtures moved by the last execute / undo. */
+  private moved: Fixture[] = [];
+
+  /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+  touchedFixtures(): Fixture[] {
+    return this.moved;
+  }
+
   private applySnapshots(snapshots: FixturePositionSnapshot[]) {
+    // One id index per apply (was a fixture scan per snapshot).
+    const byId = createIdLookup(this.fixtures, snapshots.length);
+    this.moved = [];
     for (const snap of snapshots) {
-      const f = this.fixtures.find(f => f.id === snap.id);
+      const f = byId(snap.id);
       if (f) {
+        this.moved.push(f);
         f.fixturePosition.x = snap.x;
         f.fixturePosition.y = snap.y;
         if (snap.z !== undefined) f.positionZ = snap.z;
@@ -58,8 +71,7 @@ export class MoveFixtureCommand implements SerializableCommand {
 }
 
 registerCommand('MoveFixture', (payload, ctx) => {
-  const fixtures = ctx.flatFixtures.filter(f =>
-    payload.after.some((s: FixturePositionSnapshot) => s.id === f.id)
-  );
+  const afterIds = new Set(payload.after.map((s: FixturePositionSnapshot) => s.id));
+  const fixtures = ctx.flatFixtures.filter(f => afterIds.has(f.id));
   return new MoveFixtureCommand(fixtures, payload.before, payload.after);
 });

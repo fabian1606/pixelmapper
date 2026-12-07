@@ -92,6 +92,8 @@ export interface EngineCanvasHost {
    * the host keeps the latest payload per type for respawns.
    */
   post(type: string, payload: Record<string, unknown>): void;
+  /** Sends one canvas message that is NOT kept for respawns (scene patches). */
+  send(type: string, payload: Record<string, unknown>): void;
   /** Captures the editor canvas as PNG (agent `screenshot`); rejects after `timeoutMs`. */
   capture(timeoutMs?: number): Promise<Blob>;
 }

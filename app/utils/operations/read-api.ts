@@ -171,12 +171,27 @@ function collectGroups(nodes: readonly SceneNode[], parentId: string | number | 
   }
 }
 
+// ── Fixture lookup ──────────────────────────────
+
+/**
+ * Same result as `flatFixtures.find(f => f.id === id) ?? null`, through the
+ * engine store's fixture index (ops call `fixture(id)` / `fixtureDetail(id)`
+ * once per target; a scan per call was O(targets · fixtures)).
+ */
+function findLiveFixture(store: ReturnType<typeof useEngineStore>, id: string | number): Fixture | null {
+  const hit = store.getFixtureById(id);
+  // Guard: Map keys use SameValueZero (`NaN` matches `NaN`, `===` does not)
+  // and an id changed in place before the next flush; fall back to the scan.
+  if (hit && hit.id !== id) return (store.flatFixtures as Fixture[]).find(f => f.id === id) ?? null;
+  return hit ?? null;
+}
+
 // ── Implementation ──────────────────────────────
 
 /** Creates the read API over the engine and live-mode stores. */
 export function createCoreReadApi(): CoreReadApi {
   const engine = () => useEngineStore();
-  const findFixture = (id: string | number) => (engine().flatFixtures as Fixture[]).find(f => f.id === id) ?? null;
+  const findFixture = (id: string | number) => findLiveFixture(engine(), id);
 
   return {
     bpm: () => engine().baseBpm,

@@ -175,6 +175,23 @@ describe('WsFramesDriver', () => {
     expect(socket.frames).toHaveLength(3);
   });
 
+  it('skips slots the firmware cannot address (index ≥ 255) and reports them once', () => {
+    const s = sink();
+    const spec = s.spec as WsFramesSinkSpec;
+    spec.slots = Array.from({ length: 257 }, (_, i) => ({ start: i, count: 1, layout: { pin: 1, chipType: 'WS2812B', ledCount: 1, groupSize: 1, ledsPerMeter: 30 } }));
+    driver.setSinks([s]);
+    attach();
+    driver.frame(DMX, 1);
+    driver.frame(DMX, 2);
+    // Layout once (capped at 255 slots), then 255 pixel frames per frame; slots 255/256 never wrap onto 0/1.
+    expect(socket.types().filter(t => t === TYPE_PIXEL_FRAME)).toHaveLength(510);
+    expect(socket.frames.filter(f => f[2] === TYPE_PIXEL_FRAME).map(f => f[5]).filter(i => i === 0)).toHaveLength(2);
+    expect(log.errors).toEqual([
+      'ws-1: strip slot 256 not sent: the node protocol carries at most 255 slots',
+      'ws-1: strip slot 257 not sent: the node protocol carries at most 255 slots',
+    ]);
+  });
+
   it('serves the last ws-frames sink of the URL and stops after dispose', () => {
     driver.setSinks([sink('a'), sink('b')]);
     attach();

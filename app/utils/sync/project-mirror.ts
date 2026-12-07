@@ -1,6 +1,7 @@
 import type { LocalProjectMeta, ProjectStore } from '~/utils/persistence/project-store';
 import { loadProject as loadRemoteProject, type RemoteClient, type RemoteProjectHead } from '~/utils/sync/remote-api';
 import { packSnapshot, SyncPosition, unpackSnapshot, type StoredSyncSnapshot } from '~/utils/sync/sync-position';
+import { docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import { pullAll, pushRows } from '~/utils/sync/sync-transport';
 import { isCurrentAccount } from '~/utils/auth/current-account';
 
@@ -81,9 +82,10 @@ export async function mirrorHeadless(
     return false;
   }
   const position = SyncPosition.at(snapshotSequence);
+  const doc = docFromSnapshot(snapshot);
   await store.putProject(nextMeta(snapshotSequence));
-  await store.putBaseSnapshot(head.id, packSnapshot(snapshot, position), snapshotSequence);
-  await store.putWorkingSnapshot(head.id, packSnapshot(snapshot, position, 0));
+  await store.putBaseSnapshot(head.id, packSnapshot(doc, position), snapshotSequence);
+  await store.putWorkingSnapshot(head.id, packSnapshot(doc, position, 0));
   return true;
 }
 

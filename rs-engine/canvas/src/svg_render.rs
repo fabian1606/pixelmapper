@@ -27,7 +27,7 @@ pub fn parse_svg(svg_data: &str, beams: &[FixtureBeam]) -> Option<SvgCachedFixtu
 }
 
 fn beam_color(fixture: &FixtureCanvasData, beam: &FixtureBeam, dmx: &[u8], t_sec: f64) -> Color {
-    crate::render::fixture_color(fixture, &crate::render::PhotoRefs::from_beam(beam), dmx, t_sec)
+    crate::photometry::fixture_color(fixture, &crate::photometry::PhotoRefs::from_beam(beam), dmx, t_sec)
 }
 
 fn usvg_color_to_femto(paint: &usvg::Paint, opacity: f32) -> Option<Color> {

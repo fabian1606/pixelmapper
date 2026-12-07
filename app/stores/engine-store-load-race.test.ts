@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { ref } from 'vue';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { snapshotFromDoc, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /**
@@ -103,8 +104,9 @@ async function projectSnapshot(): Promise<ProjectSnapshot> {
   return serializeProject([a, b], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [], [], null, 128);
 }
 
-/** Fixture ids of a stored/serialized snapshot (flattened). */
-function fixtureIds(snap: { sceneNodes?: unknown[] } | null | undefined): Array<string | number> {
+/** Fixture ids of a stored/serialized snapshot (flattened; stored docs are materialized). */
+function fixtureIds(input: { sceneNodes?: unknown[] } | { doc: SnapshotDoc } | null | undefined): Array<string | number> {
+  const snap = input && 'doc' in input ? snapshotFromDoc(input.doc) : input;
   const out: Array<string | number> = [];
   const walk = (nodes: unknown[]) => {
     for (const n of nodes as Array<{ _type?: string; id: string | number; children?: unknown[] }>) {
@@ -124,8 +126,9 @@ async function seedLocalCopy(ps: ProjectStoreModule, origin: 'local' | 'cloud'):
     id: PID, name: 'Race', origin, ownerUserId: origin === 'cloud' ? USER : null,
     serverCursor: 0, createdAt: 1, updatedAt: 1, lastSyncedAt: null,
   });
-  await store.putBaseSnapshot(PID, snap, 0);
-  await store.putWorkingSnapshot(PID, snap);
+  const { docFromSnapshot } = await import('~/utils/sync/snapshot-doc/snapshot-doc');
+  await store.putBaseSnapshot(PID, { doc: docFromSnapshot(snap) }, 0);
+  await store.putWorkingSnapshot(PID, { doc: docFromSnapshot(snap) });
   if (origin === 'cloud') server.addSnapshot(PID, snap, 0);
   return snap;
 }
@@ -231,5 +234,62 @@ describe('safety gate: nothing is persisted before the project state is applied'
     expect(await store.getOutbox(PID)).toEqual([]);
     expect(server.rowsOf(PID)).toHaveLength(1);
     expect(server.snapshots.filter(s => s.project_id === PID)).toHaveLength(1);
+  });
+});
+
+describe('save fragments after the open (1M channels: no full re-serialization)', () => {
+  it('the fragment cache is current right after the open (the post-load flush marks nothing stale)', async () => {
+    const { es, ps } = await loadModules();
+    await seedLocalCopy(ps, 'local');
+    const engineStore = await reloadOnProjectPage(es);
+    expect(engineStore.flatFixtures.map(f => f.id)).toEqual(['fx-a', 'fx-b']);
+    // A deadline in the past: true only when no fixture needs a rebuild.
+    expect(engineStore.prewarmProjectDoc(0)).toBe(true);
+    // A real edit still marks its fixture stale.
+    engineStore.flushEngineOutput([engineStore.flatFixtures[0]!]);
+    expect(engineStore.prewarmProjectDoc(0)).toBe(false);
+  });
+});
+
+describe('engine sync after the open (1M channels: no second whole-project sync)', () => {
+  /**
+   * Opens the seeded local copy with the engine already ready; returns how
+   * often a fixture's layout was compared with the engine's copy after the
+   * apply's own sync (a whole-project sync compares every fixture again).
+   */
+  async function openCountingCompares(es: EngineStoreModule): Promise<{ compares: number; engineStore: ReturnType<EngineStoreModule['useEngineStore']> }> {
+    const { ModelShadow } = await import('~/stores/engine-sync/model-shadow');
+    const engineStore = es.useEngineStore();
+    const init = engineStore.initEngine();
+    engineReady();
+    await init;
+    await settle();
+    const diffLayout = vi.spyOn(ModelShadow.prototype, 'diffLayout');
+    await engineStore.loadProject(PID);
+    // Past the flush throttle's trailing window (16 ms).
+    await new Promise<void>(r => setTimeout(r, 40));
+    await settle();
+    const compares = diffLayout.mock.calls.length;
+    diffLayout.mockRestore();
+    return { compares, engineStore };
+  }
+
+  it('nothing replayed: the fixtures are not compared again after the apply', async () => {
+    const { es, ps } = await loadModules();
+    await seedLocalCopy(ps, 'local');
+    const { compares, engineStore } = await openCountingCompares(es);
+    expect(engineStore.flatFixtures.map(f => f.id)).toEqual(['fx-a', 'fx-b']);
+    // The apply adds both fixtures (no compare); nothing else compares them.
+    expect(compares).toBe(0);
+  });
+
+  it('rows replayed on top of the snapshot: the open compares every fixture again', async () => {
+    const { es, ps } = await loadModules();
+    await seedLocalCopy(ps, 'local');
+    const store = await ps.getProjectStore();
+    // A pending outbox row the working snapshot does not reflect.
+    await store.appendOutbox({ id: 'row-1', projectId: PID, kind: 'live-op', type: 'engine.bpm', payload: { bpm: 140 }, enqueuedAt: Date.now() });
+    const { compares } = await openCountingCompares(es);
+    expect(compares).toBe(2);
   });
 });

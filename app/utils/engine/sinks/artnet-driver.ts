@@ -20,12 +20,17 @@
  * broadcast) never enter the table: the bridge rejects a table with one
  * bad route as a whole. The bridge limits the rate per node (RefreshRate,
  * keepalive), so the driver sends every frame.
+ *
+ * Scale (1,960 universes ≈ 1 MB per frame): the entries of a frame set are
+ * planned once per route change / frame length (`plan`), and every frame
+ * only copies the 512-byte universes into a reused buffer (`encode`); route
+ * ids are allocated with a moving cursor, so a rebuild is linear.
  */
 import type { ArtNetSinkSpec, ArtNetSinkTarget } from '@pixelmapper/extension-api';
 import type { SinkAssignment } from '../engine-host';
 import type { SinkDriver, SinkDriverContext } from './sink-runtime';
 import type { RelaySocket } from './relay-socket';
-import { encodeFrameSet, type FrameSetEntry } from './frame-set';
+import { universeFrameSetSize, writeUniverseFrameSet } from './frame-set';
 
 /** First command id of the worker (upper half of uint32; the backend counts from 1). */
 export const WORKER_ID_BASE = 0x80000000;
@@ -107,6 +112,14 @@ export class ArtNetDriver implements SinkDriver {
   private interfaces: NetInterface[] = [];
   /** Targets already reported as refused (per connector + target, once). */
   private refused = new Set<string>();
+  /** Scan start of `allocate` during a rebuild. */
+  private freeCursor = 1;
+  /** Frame-set plan: route id and DMX offset per entry, for frames of `planLength` bytes (−1 = stale). */
+  private planRoutes = new Uint16Array(0);
+  private planOffsets = new Uint32Array(0);
+  private planLength = -1;
+  /** Frame-set buffer reused between frames (see `encode`). */
+  private buffer: Uint8Array | null = null;
   private readonly intercept = (text: string) => this.onText(text);
 
   constructor(private readonly ctx: SinkDriverContext) {}
@@ -139,17 +152,10 @@ export class ArtNetDriver implements SinkDriver {
       if (!this.sendRoutes(socket)) return this.dropAll();
     }
     if (this.outputs.length === 0) return;
-    const entries: FrameSetEntry[] = [];
-    const seen = new Set<number>();
-    const universes = dmx.length / 512;
-    for (const o of this.outputs) {
-      if (seen.has(o.route) || o.universe < 1 || o.universe > universes) continue;
-      seen.add(o.route);
-      const offset = (o.universe - 1) * 512;
-      entries.push({ route: o.route, data: dmx.subarray(offset, offset + 512) });
-    }
-    if (entries.length === 0) return;
-    const result = socket.sendFrame(encodeFrameSet(entries, this.sync));
+    if (dmx.length !== this.planLength) this.plan(dmx.length);
+    const count = this.planRoutes.length;
+    if (count === 0) return;
+    const result = socket.sendFrame(this.encode(socket, dmx));
     for (const s of this.sinks) {
       if (result === 'sent') this.ctx.sent(s.connectorId, now);
       else this.ctx.dropped(s.connectorId);
@@ -171,6 +177,48 @@ export class ArtNetDriver implements SinkDriver {
     socket?.interceptors.delete(this.intercept);
     this.socket = null;
     this.sinks = [];
+    this.buffer = null;
+  }
+
+  // ── Frame set ────────────────────────────────
+
+  /**
+   * Plans the frame set for a rendered frame of `length` bytes: per route the
+   * first output whose universe lies inside the frame, in output order (the
+   * entries the per-frame loop used to collect). Recomputed only when the
+   * outputs or the frame length change.
+   */
+  private plan(length: number): void {
+    const universes = length / 512;
+    const seen = new Set<number>();
+    const routes: number[] = [];
+    const offsets: number[] = [];
+    for (const o of this.outputs) {
+      if (seen.has(o.route) || o.universe < 1 || o.universe > universes) continue;
+      seen.add(o.route);
+      routes.push(o.route);
+      offsets.push((o.universe - 1) * 512);
+    }
+    this.planRoutes = Uint16Array.from(routes);
+    this.planOffsets = Uint32Array.from(offsets);
+    this.planLength = length;
+  }
+
+  /**
+   * Writes this frame's frame set. The previous buffer is reused while the
+   * socket holds nothing back (`bufferedAmount` 0: everything sent before
+   * has left the WebSocket, whatever its copy semantics); otherwise a new
+   * one is allocated and becomes the reusable buffer.
+   */
+  private encode(socket: RelaySocket, dmx: Uint8Array): Uint8Array {
+    const size = universeFrameSetSize(this.planRoutes.length);
+    let out = this.buffer;
+    if (!out || out.length !== size || socket.bufferedAmount > 0) {
+      out = new Uint8Array(size);
+      this.buffer = out;
+    }
+    writeUniverseFrameSet(out, this.planRoutes, this.planOffsets, dmx, this.sync);
+    return out;
   }
 
   // ── Routes ───────────────────────────────────
@@ -181,6 +229,9 @@ export class ArtNetDriver implements SinkDriver {
     const outputs: Output[] = [];
     const used = new Set<number>();
     for (const r of this.routes.values()) used.add(r.id);
+    // Smallest id that may still be free: `used` only grows during a
+    // rebuild, so the scan never restarts at 1 (linear instead of O(n²)).
+    this.freeCursor = 1;
     for (const s of this.sinks) {
       for (const { universe, target } of s.spec.routes) {
         const key = targetKey(target);
@@ -198,20 +249,28 @@ export class ArtNetDriver implements SinkDriver {
         outputs.push({ connectorId: s.connectorId, universe, route: route.id });
       }
     }
-    const changed = next.size !== this.routes.size || [...next].some(([k, r]) => this.routes.get(k)?.id !== r.id);
+    let changed = next.size !== this.routes.size;
+    if (!changed) {
+      for (const [k, r] of next) {
+        if (this.routes.get(k)?.id !== r.id) { changed = true; break; }
+      }
+    }
     this.routes = next;
     this.outputs = outputs;
+    this.planLength = -1;
     if (changed) this.dirty = true;
   }
 
-  /** Next free route id (not in `used`), or 0 when all are taken. */
+  /** Smallest free route id (not in `used`) from `freeCursor` on, or 0 when all are taken. */
   private allocate(used: Set<number>): number {
-    for (let id = 1; id <= MAX_ROUTE; id++) {
+    for (let id = this.freeCursor; id <= MAX_ROUTE; id++) {
       if (!used.has(id)) {
         used.add(id);
+        this.freeCursor = id + 1;
         return id;
       }
     }
+    this.freeCursor = MAX_ROUTE + 1;
     return 0;
   }
 

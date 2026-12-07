@@ -116,6 +116,7 @@ pub fn curve_at(lut: &[f32], t: f32) -> f32 {
 
 /// Fill level of a sample at spatial `s` (clamped to 0–1) with the front at
 /// `q` and an edge of width `w` (0 = hard): 0 at q = 0, 1 everywhere at q = 1.
+#[inline]
 pub fn fill_level(q: f32, s: f32, w: f32) -> f32 {
     let s = s.clamp(0.0, 1.0);
     if q >= 1.0 {
@@ -136,6 +137,7 @@ pub fn fill_level(q: f32, s: f32, w: f32) -> f32 {
 impl Segment {
     /// Front position 0–1 at local progress `local`: the easing curve when
     /// set, else the easing enum.
+    #[inline]
     pub fn ease(&self, local: f32) -> f32 {
         if self.curve.len() >= 2 { curve_at(&self.curve, local) } else { self.easing.apply(local) }
     }
@@ -149,11 +151,13 @@ impl Segment {
     }
 
     /// True when Fill / Clear applies (travel, expand, rotate).
+    #[inline]
     pub fn fills(&self) -> bool {
         self.pass != Pass::Through && matches!(self.kind, MotionKind::Travel | MotionKind::Expand | MotionKind::Rotate)
     }
 
     /// Level 0–1 of Fill (or the inverse for Clear) at front `q`, spatial `s`.
+    #[inline]
     pub fn pass_level(&self, q: f32, s: f32) -> f32 {
         let fill = fill_level(q, s, self.edge());
         if self.pass == Pass::Clear { 1.0 - fill } else { fill }
@@ -168,6 +172,12 @@ impl Segment {
     /// at motion progress `p` for the sample at (x, y) (0 outside the window).
     pub fn expand_many(&self, p: f32, x: f32, y: f32) -> f32 {
         let Some(local) = window(self.start, self.end, p) else { return 0.0 };
+        self.expand_many_at(local, x, y)
+    }
+
+    /// `expand_many` at local progress `local` inside the window (the
+    /// per-sample half; the effects cache passes the frame's progress).
+    pub fn expand_many_at(&self, local: f32, x: f32, y: f32) -> f32 {
         let radius = self.radius.max(1e-4);
         let s_of = |o: (f32, f32)| ((x - o.0).powi(2) + (y - o.1).powi(2)).sqrt() / radius;
         let fills = self.pass != Pass::Through;
@@ -206,6 +216,7 @@ impl Segment {
 
     /// Travel / expand Through level: `repeat` full passes over s 0–1
     /// (phase = q × (repeat + 1) − s, dark outside 0..repeat).
+    #[inline]
     pub fn through_level(&self, q: f32, s: f32, repeat: f32) -> f32 {
         let phase = q * (repeat + 1.0) - s;
         if phase < 0.0 || phase >= repeat { 0.0 } else { self.envelope.level(phase - phase.floor()) }

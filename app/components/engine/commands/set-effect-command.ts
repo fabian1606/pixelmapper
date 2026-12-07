@@ -41,6 +41,14 @@ export interface SetEffectPayload {
 
 /** Creates, replaces or deletes one effect as one undoable step. */
 export class SetEffectCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = SET_EFFECT_COMMAND_TYPE;
   private readonly before: Effect | null;
   private readonly after: Effect | null;

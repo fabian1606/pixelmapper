@@ -21,6 +21,8 @@ import {
   createDoubleClickTracker,
 } from '~/utils/engine/selection-logic';
 import { isCoveredBySelection } from '~/utils/engine/scene-tree';
+import { indexById } from '~/utils/engine/id-index';
+import { firstLiveFixtureIn } from '~/utils/engine/live-fixture-lookup';
 import {
   resolveAlignmentContext,
   buildAlignmentSession,
@@ -78,7 +80,8 @@ function handleSelect(id: string | number | null, mods: SelectionModifiers) {
     return;
   }
 
-  const fixture = flatFixtures.value.find(f => f.id === id);
+  // The store's fixture index (first match, as `flatFixtures.find`).
+  const fixture = engineStore.getFixtureById(id);
   if (!fixture) {
     selectedIds.value = new Set([id]);
     return;
@@ -97,10 +100,10 @@ function handleSelect(id: string | number | null, mods: SelectionModifiers) {
 // as the 2D canvas (use-selection.ts), just projected through the 3D camera.
 function handleShiftClick(id: string | number | null) {
   if (id === null || !manager) return;
-  const orderedIds = flatFixtures.value.map(f => f.id);
+  // Through the store's fixture index (was an id list + scans per click).
   let anchor = rangeAnchorId;
-  if (anchor === null || !orderedIds.includes(anchor)) {
-    anchor = orderedIds.find(fid => selectedIds.value.has(fid)) ?? null;
+  if (anchor === null || !engineStore.getFixtureById(anchor)) {
+    anchor = firstLiveFixtureIn(engineStore, selectedIds.value)?.id ?? null;
   }
   if (anchor === null || anchor === id) {
     selectedIds.value = new Set([id]);
@@ -262,9 +265,13 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
     }
 
     const dragged: Array<{ id: string | number; x: number; y: number; z: number }> = [];
+    // Moved fixtures: the store syncs only these (sync hint).
+    const moved: Fixture[] = [];
     for (const snap of dragPositionsBefore) {
-      const f = flatFixtures.value.find(x => x.id === snap.id);
+      // The store's fixture index (a scan per dragged fixture per move before).
+      const f = engineStore.getFixtureById(snap.id);
       if (!f) continue;
+      moved.push(f);
       // World meters → normalized stage fractions (x→X, y→Z, height→Y).
       f.fixturePosition.x = snap.x + applied[0]! / STAGE_SIZE_METERS;
       f.fixturePosition.y = snap.y + applied[2]! / STAGE_SIZE_METERS;
@@ -274,13 +281,18 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
     if (dragged.length > 0) liveBus.dispatch('fixture.drag', { fixtures: dragged });
     // Busts the layout fingerprint → layoutRevision bump → our rebuild watch
     // updates the 3D meshes; the 2D view stays live in parallel.
-    engineStore.triggerCanvasSync();
+    engineStore.triggerCanvasSync(moved);
     return applied;
   }
+  // Rotated fixtures (sync hint); stays undefined (= unknown) outside a rotation.
+  let rotated: Fixture[] | undefined;
   if (mode === 'rotate' && dragRotationsBefore) {
+    rotated = [];
     for (const snap of dragRotationsBefore) {
-      const f = flatFixtures.value.find(x => x.id === snap.id);
+      // The store's fixture index (first match per id).
+      const f = engineStore.getFixtureById(snap.id);
       if (!f) continue;
+      rotated.push(f);
       const target = dragRotationTargets?.get(f.id);
       if (target) applyRotationDelta(f, target, delta.rotationDeg);
       else f.rotation = wrapDeg(snap.rotation + delta.rotationDeg);
@@ -290,22 +302,25 @@ function handleDragMove(mode: GizmoMode, delta: TransformDelta): number[] | void
   }
   // Busts the layout fingerprint → layoutRevision bump → our rebuild watch
   // updates the 3D meshes; the 2D view stays live in parallel.
-  engineStore.triggerCanvasSync();
+  engineStore.triggerCanvasSync(rotated);
 }
 
 function handleDragEnd(mode: GizmoMode) {
   const all = flatFixtures.value;
   if (mode === 'translate' && dragPositionsBefore) {
+    // Set / first-snapshot index instead of a snapshot scan per fixture.
+    const draggedIds = new Set(dragPositionsBefore.map(s => s.id));
     const after: FixturePositionSnapshot[] = all
-      .filter(f => dragPositionsBefore!.some(s => s.id === f.id))
+      .filter(f => draggedIds.has(f.id))
       .map(f => ({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y, z: f.positionZ || 0 }));
     history.execute(new MoveFixtureCommand(all, dragPositionsBefore, after));
   } else if (mode === 'rotate' && dragRotationsBefore) {
+    const beforeById = indexById(dragRotationsBefore);
     const after: FixtureRotationSnapshot[] = all
-      .filter(f => dragRotationsBefore!.some(s => s.id === f.id))
+      .filter(f => beforeById.has(f.id))
       .map((f) => {
         const snap: FixtureRotationSnapshot = { id: f.id, rotation: f.rotation || 0, tiltX: f.tiltX || 0, rollZ: f.rollZ || 0 };
-        if (dragRotationsBefore!.find(s => s.id === f.id)?.x !== undefined) {
+        if (beforeById.get(f.id)?.x !== undefined) {
           snap.x = f.fixturePosition.x;
           snap.y = f.fixturePosition.y;
         }

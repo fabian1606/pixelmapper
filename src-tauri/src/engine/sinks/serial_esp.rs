@@ -22,9 +22,11 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use super::esp_protocol::{encode_dmx_frames, ColorChannels, ColorEncoder};
+use super::esp_protocol::{encode_dmx_frames, unaddressable_universes, ColorChannels, ColorEncoder, MAX_ESP_UNIVERSE};
 use super::serial_port_writer::{Job, PortWriterThread};
 use super::{Emit, SinkStats};
+use crate::engine::clock::system_now_ms;
+use crate::engine::events::EngineEvent;
 use crate::serial::{SerialPorts, SerialWriter};
 
 // ── Spec (`SerialEsp*SinkSpec` in output-sinks.ts) ───
@@ -130,11 +132,15 @@ impl SerialEspOutputs {
                     if s.spec != *spec {
                         s.encoder = Encoder::from_spec(spec);
                         s.spec = spec.clone();
+                        self.report_unaddressable(id, spec);
                     }
                     s
                 }
                 None => match self.start(id, spec) {
-                    Ok(s) => s,
+                    Ok(s) => {
+                        self.report_unaddressable(id, spec);
+                        s
+                    }
                     Err(e) => {
                         problems.push((id.clone(), e));
                         continue;
@@ -147,6 +153,19 @@ impl SerialEspOutputs {
         // `old` now holds removed sinks: dropping them stops their threads.
         drop(old);
         (accepted, problems)
+    }
+
+    /// Reports universes an `esp-dmx` spec maps above 255 once per new or
+    /// changed spec (non-fatal): they are skipped, never wrapped (`esp_protocol.rs`).
+    fn report_unaddressable(&self, id: &str, spec: &SerialEspSinkSpec) {
+        let SerialEspSinkSpec::EspDmx { universes, .. } = spec else { return };
+        let bad = unaddressable_universes(universes);
+        if bad.is_empty() {
+            return;
+        }
+        let list = bad.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        let message = format!("universe {list} not sent: the ESP serial protocol carries universes 1–{MAX_ESP_UNIVERSE}");
+        (self.emit)(EngineEvent::SinkError { connector_id: id.to_string(), message, fatal: false, at: system_now_ms() });
     }
 
     /// Resolves the token and starts the writer thread.

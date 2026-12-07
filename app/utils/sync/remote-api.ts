@@ -1,5 +1,8 @@
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import { invokeRemote, type RemoteClient } from '~/utils/sync/remote-api-invoke';
+import { SERVER_SNAPSHOT_MAX_BYTES } from '~/utils/sync/snapshot-doc/server-body';
+import { snapshotWireBody } from '~/utils/sync/wire/snapshot-codec';
+import { decodeChangePayload } from '~/utils/sync/wire/change-codec';
 import type {
   CreateProjectInput,
   CreateProjectResult,
@@ -9,6 +12,7 @@ import type {
   PushAck,
   PushChangeInput,
   RemoteChange,
+  RemoteError,
   RemoteProject,
   RemoteProjectHead,
   RemoteResult,
@@ -73,9 +77,31 @@ export function pushChanges(
 
 // ── Projects ─────────────────────────────────────────────────────────────────
 
+/** Error result of a snapshot the server cannot take (see `server-body.ts`). */
+function tooLarge(bytes: number): { ok: false; error: RemoteError } {
+  const mb = (n: number) => `${(n / 1024 / 1024).toFixed(0)} MB`;
+  return {
+    ok: false,
+    error: {
+      kind: 'too-large',
+      status: null,
+      message: `Project snapshot too large for the server (${mb(bytes)}, limit ${mb(SERVER_SNAPSHOT_MAX_BYTES)})`,
+      retryable: false,
+    },
+  };
+}
+
 /** Creates (or idempotently returns) a project, optionally with an initial snapshot. */
-export function createProject(client: RemoteClient, input: CreateProjectInput): Promise<RemoteResult<CreateProjectResult>> {
-  return invokeRemote(client, 'create-project', { ...input }, (data) => {
+export async function createProject(client: RemoteClient, input: CreateProjectInput): Promise<RemoteResult<CreateProjectResult>> {
+  const { snapshot, ...fields } = input;
+  let body: Record<string, unknown> | { json: string } = fields;
+  if (snapshot) {
+    // Plain JSON when it fits, else compact (`wire/snapshot-codec.ts`).
+    const built = await snapshotWireBody(fields, snapshot);
+    if (built.json === null) return tooLarge(built.bytes);
+    body = { json: built.json };
+  }
+  return invokeRemote(client, 'create-project', body, (data) => {
     const d = asRecord(data);
     const project = parseProject(d);
     if (!d || !project) return null;
@@ -114,27 +140,33 @@ export function listProjectsForSync(client: RemoteClient): Promise<RemoteResult<
 // ── Snapshots ────────────────────────────────────────────────────────────────
 
 /** Stores a snapshot at `sequenceNumber`, optionally labelled (D5). */
-export function saveSnapshot(client: RemoteClient, input: SaveSnapshotInput): Promise<RemoteResult<SnapshotMeta>> {
-  return invokeRemote(client, 'save-snapshot', { ...input }, data => parseSnapshotMeta(data));
+export async function saveSnapshot(client: RemoteClient, input: SaveSnapshotInput): Promise<RemoteResult<SnapshotMeta>> {
+  const { snapshot, ...fields } = input;
+  // Built from the doc's fragments, never as an object graph: plain JSON
+  // when it fits the server limit, else compact (`wire/snapshot-codec.ts`).
+  const built = await snapshotWireBody(fields, snapshot);
+  if (built.json === null) return tooLarge(built.bytes);
+  return invokeRemote(client, 'save-snapshot', { json: built.json }, data => parseSnapshotMeta(data));
 }
 
 /** Latest snapshot plus the change tail after it. */
 export function loadProject(client: RemoteClient, projectId: string): Promise<RemoteResult<LoadProjectResult>> {
   return invokeRemote(client, 'load-project', { projectId }, (data) => {
     const d = asRecord(data);
-    const tail = parseChanges(d?.tail);
-    if (!d || !tail) return null;
-    const snapshotSequence = num(d.snapshotSequence, 0);
-    const tailEnd = tail.length > 0 ? tail[tail.length - 1]!.sequenceNumber : snapshotSequence;
-    const latestSequence = num(d.latestSequence, tailEnd);
-    return {
-      snapshot: (asRecord(d.snapshot) as ProjectSnapshot | null) ?? null,
-      snapshotSequence,
-      tail,
-      latestSequence,
-      tailTruncated: tailEnd < latestSequence,
-    };
+    const fields = parseLoadFields(d);
+    if (!d || !fields) return null;
+    return { snapshot: (asRecord(d.snapshot) as ProjectSnapshot | null) ?? null, ...fields };
   });
+}
+
+/** Everything of a `load-project` body but the snapshot (null when malformed). */
+export function parseLoadFields(d: Record<string, unknown> | null): Omit<LoadProjectResult, 'snapshot'> | null {
+  const tail = parseChanges(d?.tail);
+  if (!d || !tail) return null;
+  const snapshotSequence = num(d.snapshotSequence, 0);
+  const tailEnd = tail.length > 0 ? tail[tail.length - 1]!.sequenceNumber : snapshotSequence;
+  const latestSequence = num(d.latestSequence, tailEnd);
+  return { snapshotSequence, tail, latestSequence, tailTruncated: tailEnd < latestSequence };
 }
 
 // ── Parsing helpers ──────────────────────────────────────────────────────────
@@ -149,7 +181,20 @@ function num(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-/** snake_case change rows → `RemoteChange[]`; null if not an array of rows. */
+/**
+ * The payload of a stored change: the wire form decoded (`wire/change-codec.ts`).
+ * A corrupt compressed payload stays as stored: its replay then fails and is
+ * logged like any other unreadable change, instead of failing the whole page.
+ */
+function readPayload(type: string, payload: unknown): unknown {
+  try { return decodeChangePayload(type, payload); }
+  catch (err) {
+    console.warn(`[sync] unreadable "${type}" payload:`, err);
+    return payload;
+  }
+}
+
+/** snake_case change rows → `RemoteChange[]` (payloads decoded); null if not an array of rows. */
 function parseChanges(value: unknown): RemoteChange[] | null {
   if (!Array.isArray(value)) return null;
   const out: RemoteChange[] = [];
@@ -161,7 +206,7 @@ function parseChanges(value: unknown): RemoteChange[] | null {
       changeId: typeof r.change_id === 'string' ? r.change_id : '',
       userId: typeof r.user_id === 'string' ? r.user_id : '',
       commandType: r.command_type,
-      payload: r.payload,
+      payload: readPayload(r.command_type, r.payload),
       createdAt: typeof r.created_at === 'string' ? r.created_at : '',
     });
   }

@@ -1,6 +1,7 @@
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { type SerializableCommand, registerCommand } from './serializable-command';
 import { useEngineStore } from '~/stores/engine-store';
+import { createIdLookup } from '~/utils/engine/id-index';
 
 export interface ChannelRangeState {
   rangeMin: number;
@@ -57,7 +58,14 @@ export class SetChannelRangeCommand implements SerializableCommand {
         channel.defaultValue = state[which].defaultValue!;
       }
     }
-    useEngineStore().flushEngineOutput();
+    useEngineStore().flushEngineOutput(this.touchedFixtures());
+  }
+
+  /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+  touchedFixtures(): Fixture[] {
+    const out = new Set<Fixture>();
+    for (const ref of this.snapshots.keys()) out.add(ref.fixture);
+    return [...out];
   }
 
   execute() { this.apply('after'); }
@@ -66,8 +74,10 @@ export class SetChannelRangeCommand implements SerializableCommand {
 
 registerCommand('SetChannelRange', (payload, ctx) => {
   const snapshots: RangeSnapshotMap = new Map();
+  // One id index per replay instead of a fixture scan per changed channel.
+  const byId = createIdLookup(ctx.flatFixtures, payload.changes.length);
   for (const change of payload.changes) {
-    const fixture = ctx.flatFixtures.find(f => f.id === change.fixtureId);
+    const fixture = byId(change.fixtureId);
     if (!fixture) continue;
     snapshots.set(
       { fixture, channelIndex: change.channelIndex },

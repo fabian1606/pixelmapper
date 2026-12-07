@@ -12,6 +12,7 @@ import {
   unlinkFixtures,
   type LinkSnapshot,
 } from '~/utils/engine/scene-tree';
+import { insertAscending, positionsInContainers, removeFromContainers } from '~/utils/engine/scene-tree-batch';
 import type { LayerAssignment } from '~/utils/layers/types';
 import { dropFixturesFromAssignments, restoreFixturesToAssignments, type DroppedFixtures } from '~/utils/layers/fixture-removal';
 import { sameAssignments } from '../composables/preset-slots';
@@ -39,6 +40,14 @@ interface RestorePoint {
  * restored precisely on undo.
  */
 export class DeleteNodesCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'DeleteNodes';
   description = 'Delete Items';
 
@@ -63,24 +72,13 @@ export class DeleteNodesCommand implements SerializableCommand {
   execute() {
     this.linkSnapshot = captureLinks(this.rootNodes);
     // 1. Record original locations BEFORE any removal to ensure indices are correct
-    this.restorePoints = this.nodesToDelete.map(node => {
-      const parent = node.parent;
-      const index = parent ? parent.children.indexOf(node) : this.rootNodes.indexOf(node);
-      return { node, parent, index };
-    });
+    //    (one pass per sibling list, same result as an `indexOf` per node).
+    const placed = this.nodesToDelete.map(node => ({ node, parent: node.parent }));
+    const indexes = positionsInContainers(this.rootNodes, placed);
+    this.restorePoints = placed.map((p, i) => ({ ...p, index: indexes[i]! }));
 
-    // 2. Remove nodes from current locations
-    // We sort by index descending if they share a parent to avoid indexing issues,
-    // but our group.removeChild handles it by reference, and splice for root is also safe
-    // as long as we don't rely on the indices during the removal loop.
-    for (const { node, parent } of this.restorePoints) {
-      if (parent) {
-        parent.removeChild(node);
-      } else {
-        const idx = this.rootNodes.indexOf(node);
-        if (idx !== -1) this.rootNodes.splice(idx, 1);
-      }
-    }
+    // 2. Remove nodes from their recorded locations (bulk, one pass per list).
+    removeFromContainers(this.rootNodes, this.restorePoints);
 
     // 3. Links: deleted fixtures leave every group they were linked into,
     //    deleted groups drop their links (the snapshot brings both back).
@@ -104,16 +102,8 @@ export class DeleteNodesCommand implements SerializableCommand {
     // 3. Restore nodes to original positions.
     // Important: restore in the original order or sort by index to reconstruct array properly.
     const sortedPoints = [...this.restorePoints].sort((a, b) => a.index - b.index);
-
-    for (const pt of sortedPoints) {
-      if (pt.parent) {
-        pt.parent.insertChildAt(pt.node, pt.index);
-      } else {
-        const safeIndex = Math.min(pt.index, this.rootNodes.length);
-        this.rootNodes.splice(safeIndex, 0, pt.node);
-        pt.node.parent = null;
-      }
-    }
+    // Group: `insertChildAt(node, index)`; root: `splice(min(index, length))`.
+    insertAscending(this.rootNodes, sortedPoints, { insertChildAt: true, clampRoot: true, clampGroup: false, clampZero: false });
     restoreLinks(this.linkSnapshot);
 
     // Layer assignments: exactly as before when nothing changed them since,
@@ -132,9 +122,10 @@ export class DeleteNodesCommand implements SerializableCommand {
 registerCommand('DeleteNodes', (payload, ctx) => {
   function findNodes(ids: (string | number)[], nodes: SceneNode[]): SceneNode[] {
     const found: SceneNode[] = [];
+    const wanted = new Set(ids);
     function walk(list: SceneNode[]) {
       for (const n of list) {
-        if (ids.includes(n.id)) found.push(n);
+        if (wanted.has(n.id)) found.push(n);
         if (n instanceof FixtureGroup) walk(n.children);
       }
     }

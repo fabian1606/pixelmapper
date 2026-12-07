@@ -1,4 +1,3 @@
-import type { ProjectSnapshot } from '~/utils/engine/serialize';
 import type { LocalProjectMeta, ProjectStore } from '~/utils/persistence/project-store';
 import { createProject, type RemoteClient } from '~/utils/sync/remote-api';
 import type { RemoteError } from '~/utils/sync/remote-api-types';
@@ -43,7 +42,7 @@ export async function uploadLocalProject(
     id: meta.id,
     name: meta.name,
     ...(meta.description ? { description: meta.description } : {}),
-    ...(snapshot ? { snapshot } : {}),
+    ...(snapshot ? { snapshot: snapshot.doc } : {}),
   };
   // 503 = a concurrent create of the same id is still running (lost
   // response + retry): wait briefly and ask again. The server then returns
@@ -69,7 +68,7 @@ export async function uploadLocalProject(
   };
   // Meta first (putBaseSnapshot only updates the cursor of existing meta).
   await store.putProject(next);
-  if (snapshot) await store.putBaseSnapshot(meta.id, snapshot as ProjectSnapshot, cursor);
+  if (snapshot) await store.putBaseSnapshot(meta.id, snapshot, cursor);
   return { ok: true, meta: next };
 }
 

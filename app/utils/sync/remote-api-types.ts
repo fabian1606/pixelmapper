@@ -1,4 +1,5 @@
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import type { SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 
 /**
  * Typed request/response shapes of the sync edge functions (ADR 0004, WP-SERVER).
@@ -14,6 +15,8 @@ import type { ProjectSnapshot } from '~/utils/engine/serialize';
  * - `server`: 5xx or relay failure → retry with backoff.
  * - `invalid-response`: 2xx with an unexpected body (e.g. function not deployed yet).
  * - `aborted`: the caller cancelled the request (`AbortSignal`); says nothing about connectivity.
+ * - `too-large`: the request was not sent: its snapshot exceeds what the server accepts
+ *   (`SERVER_SNAPSHOT_MAX_BYTES`).
  * - `unknown`: anything else.
  */
 export type RemoteErrorKind =
@@ -26,6 +29,7 @@ export type RemoteErrorKind =
   | 'server'
   | 'invalid-response'
   | 'aborted'
+  | 'too-large'
   | 'unknown';
 
 export interface RemoteError {
@@ -106,7 +110,7 @@ export interface CreateProjectInput {
   name: string;
   description?: string;
   /** Initial state stored as snapshot at sequence 0 (local → cloud upload, D14). */
-  snapshot?: ProjectSnapshot;
+  snapshot?: SnapshotDoc;
   /** Label of the initial snapshot (server default: "Uploaded"). */
   snapshotLabel?: string;
 }
@@ -133,7 +137,7 @@ export interface RemoteProjectHead extends RemoteProject {
 
 export interface SaveSnapshotInput {
   projectId: string;
-  snapshot: ProjectSnapshot;
+  snapshot: SnapshotDoc;
   /** Last change sequence number contained in `snapshot`. */
   sequenceNumber: number;
   /** e.g. "before offline sync" (D5); max 200 chars. */

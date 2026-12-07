@@ -27,6 +27,7 @@
 import { computed, watch } from 'vue';
 import type { ComputedRef } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
+import { liveFixtureByStringId } from '~/utils/engine/live-fixture-lookup';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import { useHistory } from '~/components/engine/composables/use-history';
 import { assignMembers } from '~/utils/effects/effect-identity';
@@ -124,15 +125,23 @@ export function useEffectMembership(): EffectMembership {
   const targetLabel = computed(() => {
     const effect = target.value;
     if (!effect || effect.layer === 'steps') return '';
-    const names = new Map(engineStore.flatFixtures.map(f => [f.id, f.name] as const));
+    // The label names at most one fixture: look it up on demand (LAST fixture
+    // with the id, as the id → name map built here before) instead of
+    // mapping every fixture on each run. Reading the list keeps the tracking.
+    const fixtures = engineStore.flatFixtures;
     const selected = new Set(active.fixtures.value.map(f => f.id));
-    const members = effectMembersLabel(effect.fixtureIds, selected, id => names.get(id), engineStore.sceneNodes);
+    const nameOf = (id: FixtureId): string | undefined => {
+      for (let i = fixtures.length - 1; i >= 0; i--) if (fixtures[i]!.id === id) return fixtures[i]!.name;
+      return undefined;
+    };
+    const members = effectMembersLabel(effect.fixtureIds, selected, nameOf, engineStore.sceneNodes);
     return members ? `${LAYER_NAMES[effect.layer]} · ${members}` : LAYER_NAMES[effect.layer];
   });
 
   /** The model's fixture for a canvas id (the hit test may answer with strings). */
   function fixtureOf(fixtureId: FixtureId) {
-    return engineStore.flatFixtures.find(f => String(f.id) === String(fixtureId)) ?? null;
+    // The store's fixture index (same first match as the `String(id)` scan).
+    return liveFixtureByStringId(engineStore, fixtureId) ?? null;
   }
 
   /** Node a click on `fixtureId` works on (group first, deeper on a double-click). */

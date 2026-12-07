@@ -8,6 +8,7 @@ import { chaserStepLengths } from '~/utils/effects/timing';
 import { splitSingleStep } from '~/utils/effects/step-edits';
 import { groupsInput, singleStepSpan } from '~/utils/effects/timeline-layout';
 import { useActiveEffect } from '~/composables/effects/use-active-effect';
+import { useEngineStore } from '~/stores/engine-store';
 import type { Playback } from '~/utils/effects/types';
 
 export function useChaserSteps(
@@ -19,8 +20,11 @@ export function useChaserSteps(
   const { captureChannels, commitChannels } = historyTools;
   const tabChannelFilter = extractTabChannelFilter(props);
   const active = useActiveEffect();
+  const engineStore = useEngineStore();
 
   const activeChaserConfig = computed<ChannelChaserConfig>(() => {
+    // Chaser configs are plain objects: re-read on every channel value change.
+    void engineStore.channelValuesTick;
     let maxSteps = 1;
     let maxActiveStep = 0;
     let isPlaying = true;

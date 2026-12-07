@@ -7,6 +7,7 @@ import type { LocalProjectMeta, OutboxEntry, ProjectStore } from '~/utils/persis
 import type { ProjectStatePort, ReplayableChange } from '~/utils/sync/project-state-port';
 import type { OutboxAccess, SyncDeps } from '~/utils/sync/sync-context';
 import { packSnapshot, unpackSnapshot, type StoredSyncSnapshot, type SyncPosition } from '~/utils/sync/sync-position';
+import { docFromSnapshot, snapshotFromDoc, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import type { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /**
@@ -35,12 +36,12 @@ export class FakePort implements ProjectStatePort {
     this.state = clone(state);
   }
 
-  capture(): ProjectSnapshot {
-    return clone(this.state);
+  capture(): SnapshotDoc {
+    return docFromSnapshot(clone(this.state));
   }
 
-  apply(snapshot: ProjectSnapshot): void {
-    this.state = clone(snapshot);
+  apply(doc: SnapshotDoc): void {
+    this.state = snapshotFromDoc(doc);
   }
 
   replay(change: ReplayableChange): boolean {
@@ -120,19 +121,34 @@ export function appendRow(store: ProjectStore, projectId: string, id: string, ty
 
 /** Store base (and optionally working) snapshot at `position`. */
 export async function seedBase(store: ProjectStore, projectId: string, snapshot: ProjectSnapshot, position: SyncPosition): Promise<void> {
-  await store.putBaseSnapshot(projectId, packSnapshot(clone(snapshot), position), position.cursor);
+  await store.putBaseSnapshot(projectId, packSnapshot(docFromSnapshot(clone(snapshot)), position), position.cursor);
+}
+
+/** A stored snapshot as plain `ProjectSnapshot` + position. */
+function materialize(stored: StoredSyncSnapshot | null) {
+  if (!stored) return null;
+  const { snapshot, ...rest } = unpackSnapshot(stored, -1);
+  return { snapshot: snapshotFromDoc(snapshot), ...rest };
 }
 
 /** Stored base snapshot split into snapshot + position (null if missing). */
 export async function readBase(store: ProjectStore, projectId: string) {
-  const stored = await store.getBaseSnapshot(projectId) as StoredSyncSnapshot | null;
-  return stored ? unpackSnapshot(stored, -1) : null;
+  return materialize(await store.getBaseSnapshot(projectId));
 }
 
 /** Stored working snapshot split into snapshot + position (null if missing). */
 export async function readWorking(store: ProjectStore, projectId: string) {
-  const stored = await store.getWorkingSnapshot(projectId) as StoredSyncSnapshot | null;
-  return stored ? unpackSnapshot(stored, -1) : null;
+  return materialize(await store.getWorkingSnapshot(projectId));
+}
+
+/** Doc of a plain snapshot (tests build states as `ProjectSnapshot`s). */
+export function docOf(snapshot: ProjectSnapshot): SnapshotDoc {
+  return docFromSnapshot(clone(snapshot));
+}
+
+/** Plain snapshot of a doc. */
+export function plainOf(doc: SnapshotDoc): ProjectSnapshot {
+  return snapshotFromDoc(doc);
 }
 
 // ── Engine deps ──────────────────────────────────────────────────────────────

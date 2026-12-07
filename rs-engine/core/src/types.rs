@@ -121,6 +121,12 @@ pub struct ChaserConfig {
     /// unit (0 = none).
     #[serde(default)]
     pub cycle: f32,
+    /// v4 (ABI 13): the steps' own section in `step_duration`'s unit as the
+    /// host computes it (sum of the step lengths in f64, sent as f32; 0 =
+    /// static: stopped, one step or no length). Effect cycles keep a longer
+    /// own section (chaser_cycles.rs); nothing else reads it.
+    #[serde(default)]
+    pub section: f32,
 }
 
 /// One DMX channel slot known to the engine (from the layout packet).
@@ -144,11 +150,9 @@ pub struct RenderTarget {
     /// v1.3: height above the floor (normalized like x/y).
     #[serde(rename = "worldZ", default)]
     pub world_z: f32,
-    #[serde(rename = "chaserConfig")]
-    pub chaser_config: Option<ChaserConfig>,
     /// 0 = fine byte of another channel, 1–3 = coarse channel resolution.
     pub resolution: u8,
-    /// Absolute DMX indices of fine/ultra-fine bytes (0xFFFF = none).
+    /// Absolute DMX indices of fine/ultra-fine bytes (`bin_protocol::NO_FINE_BYTE` = none).
     #[serde(rename = "fineOffsets")]
     pub fine_offsets: [usize; 2],
     #[serde(rename = "rangeMin")]

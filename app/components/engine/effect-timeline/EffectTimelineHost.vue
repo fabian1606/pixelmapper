@@ -111,6 +111,7 @@ const showButton = computed(() => panelOpen.value && !timelineOpen.value);
 const steps = computed(() => {
   void channelsRevision.value;
   void history.version.value;
+  void engineStore.channelValuesTick; // plain chaser configs: every value change
   const cat = active.category.value;
   return cat ? representativeChaser(active.fixtures.value, cat) : null;
 });
@@ -134,6 +135,7 @@ function groupLabel(effect: Effect, selected: ReadonlySet<string | number>): str
 const availableCategories = computed<ChannelCategoryKey[]>(() => {
   void channelsRevision.value;
   void history.version.value;
+  void engineStore.channelValuesTick; // plain chaser configs: every value change
   const fixtures = active.fixtures.value;
   const counts = getAvailableCategories(fixtures);
   const programmed = programmedCategories(fixtures, effects.value);
@@ -152,6 +154,7 @@ interface OtherCategory {
 const others = computed<OtherCategory[]>(() => {
   void channelsRevision.value;
   void history.version.value;
+  void engineStore.channelValuesTick; // plain chaser configs: every value change
   const cat = active.category.value;
   if (!allChannels.value || !cat || availableCategories.value.length < 2) return [];
   const ids = active.fixtures.value.map(f => f.id);

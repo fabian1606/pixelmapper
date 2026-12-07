@@ -11,6 +11,10 @@ import {
   type RemoteClient,
 } from '~/utils/sync/remote-api';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { docFromSnapshot, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
+
+/** An empty snapshot doc (no head fields, no scene). */
+const EMPTY_DOC: SnapshotDoc = { head: {} as SnapshotDoc['head'], nodes: [] };
 
 // ── Mock client ──────────────────────────────────────────────────────────────
 
@@ -84,7 +88,7 @@ describe('error classification', () => {
     [503, 'server', true],
   ] as const)('HTTP %i → %s', async (status, kind, retryable) => {
     const { client } = mockClient({ data: null, error: httpError(status, { error: `boom ${status}` }) });
-    const res = await saveSnapshot(client, { projectId: PID, snapshot: {} as ProjectSnapshot, sequenceNumber: 1 });
+    const res = await saveSnapshot(client, { projectId: PID, snapshot: EMPTY_DOC, sequenceNumber: 1 });
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.error).toMatchObject({ kind, status, retryable, message: `boom ${status}` });
@@ -156,8 +160,10 @@ describe('createProject', () => {
       error: null,
     });
     const snapshot = { version: 2 } as unknown as ProjectSnapshot;
-    const res = await createProject(client, { id: PID, name: 'Show', snapshot });
-    expect(invoke).toHaveBeenCalledWith('create-project', { body: { id: PID, name: 'Show', snapshot } });
+    const res = await createProject(client, { id: PID, name: 'Show', snapshot: docFromSnapshot(snapshot) });
+    // Snapshot bodies are prebuilt JSON text (from the doc's fragments).
+    expect(invoke).toHaveBeenCalledWith('create-project', { body: expect.any(String), headers: { 'Content-Type': 'application/json' } });
+    expect(JSON.parse(invoke.mock.calls[0]![1]!.body as unknown as string)).toEqual({ id: PID, name: 'Show', snapshot: { version: 2, sceneNodes: [] } });
     expect(res).toEqual({
       ok: true,
       data: { project: { id: PID, name: 'Show', description: null, createdAt: 'c', updatedAt: 'u' }, created: false, snapshot: null },
@@ -206,11 +212,9 @@ describe('saveSnapshot', () => {
       data: { id: 's1', sequence_number: 12, label: 'before offline sync', created_at: 'c' },
       error: null,
     });
-    const snapshot = {} as ProjectSnapshot;
-    const res = await saveSnapshot(client, { projectId: PID, snapshot, sequenceNumber: 12, label: 'before offline sync' });
-    expect(invoke).toHaveBeenCalledWith('save-snapshot', {
-      body: { projectId: PID, snapshot, sequenceNumber: 12, label: 'before offline sync' },
-    });
+    const res = await saveSnapshot(client, { projectId: PID, snapshot: EMPTY_DOC, sequenceNumber: 12, label: 'before offline sync' });
+    expect(invoke).toHaveBeenCalledWith('save-snapshot', { body: expect.any(String), headers: { 'Content-Type': 'application/json' } });
+    expect(JSON.parse(invoke.mock.calls[0]![1]!.body as unknown as string)).toEqual({ projectId: PID, snapshot: { sceneNodes: [] }, sequenceNumber: 12, label: 'before offline sync' });
     expect(res).toEqual({ ok: true, data: { id: 's1', sequenceNumber: 12, label: 'before offline sync', createdAt: 'c' } });
   });
 });

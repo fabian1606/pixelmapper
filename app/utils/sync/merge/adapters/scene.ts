@@ -2,6 +2,7 @@ import type { SerializedNode } from '~/utils/engine/serialize';
 import type { EntityId, MergeConflict } from '../types';
 import { registerRebaseAdapter, passThroughAdapter, type RebaseAdapter } from './registry';
 import { checkOverwrite, findNode, ok, removeConflict, skip } from './helpers';
+import { indexSceneNodes, type SceneNodeIndex } from './node-index';
 
 /**
  * Rebase adapters for the scene tree (`ProjectSnapshot.sceneNodes`):
@@ -26,10 +27,13 @@ interface LinkPayload { groupId: EntityId; fixtureId: EntityId }
  */
 export const deleteNodesAdapter: RebaseAdapter = (payload: DeleteNodesPayload, { current, previous }) => {
   const conflicts: MergeConflict[] = [];
+  // One walk per tree and call instead of one per deleted id.
+  const nodes = indexSceneNodes(current.sceneNodes);
+  const previousNodes = previous ? indexSceneNodes(previous.sceneNodes) : undefined;
   const nodeIds = (payload.nodeIds ?? []).filter((id) => {
-    const node = findNode(current.sceneNodes, id);
+    const node = nodes.get(id);
     if (!node) return false;
-    const before = previous ? findNode(previous.sceneNodes, id) : undefined;
+    const before = previousNodes ? previousNodes.get(id) : undefined;
     const conflict = removeConflict(before, node, id, [id]);
     if (conflict) conflicts.push(conflict);
     return !conflict;
@@ -43,33 +47,39 @@ export const deleteNodesAdapter: RebaseAdapter = (payload: DeleteNodesPayload, {
  * where the first remaining node is). Skip if none is left.
  */
 export const groupNodesAdapter: RebaseAdapter = (payload: GroupNodesPayload, { current }) => {
-  const nodeIds = (payload.nodeIds ?? []).filter(id => findNode(current.sceneNodes, id));
+  const nodes = indexSceneNodes(current.sceneNodes);
+  const nodeIds = (payload.nodeIds ?? []).filter(id => nodes.get(id));
   if (nodeIds.length === 0) return skip(payload, 'nodes to group no longer exist');
-  const linkIds = payload.linkIds?.filter(id => nodeIds.includes(id));
+  // Set membership = `includes` (both SameValueZero), without a scan per link.
+  const kept = new Set(nodeIds);
+  const linkIds = payload.linkIds?.filter(id => kept.has(id));
   return ok(linkIds ? { ...payload, nodeIds, linkIds } : { ...payload, nodeIds });
 };
 
-/** True when `id` is a group in the serialized tree. */
-const isGroupId = (nodes: SerializedNode[], id: EntityId) => findNode(nodes, id)?._type === 'group';
+/** True when `id` is a group in the indexed tree. */
+const isGroupId = (nodes: SceneNodeIndex, id: EntityId) => nodes.get(id)?._type === 'group';
 
-/** True when `id` is a fixture in the serialized tree. */
-const isFixtureId = (nodes: SerializedNode[], id: EntityId) => {
-  const node = findNode(nodes, id);
+/** True when `id` is a fixture in the indexed tree. */
+const isFixtureId = (nodes: SceneNodeIndex, id: EntityId) => {
+  const node = nodes.get(id);
   return !!node && node._type !== 'group';
 };
 
 /** `AddLinks`: link only fixtures that still exist; skip if the group or all fixtures are gone. */
 export const addLinksAdapter: RebaseAdapter = (payload: AddLinksPayload, { current }) => {
-  if (!isGroupId(current.sceneNodes, payload.groupId)) return skip(payload, `group ${payload.groupId} no longer exists`);
-  const fixtureIds = (payload.fixtureIds ?? []).filter(id => isFixtureId(current.sceneNodes, id));
+  const nodes = indexSceneNodes(current.sceneNodes);
+  if (!isGroupId(nodes, payload.groupId)) return skip(payload, `group ${payload.groupId} no longer exists`);
+  const fixtureIds = (payload.fixtureIds ?? []).filter(id => isFixtureId(nodes, id));
   if (fixtureIds.length === 0) return skip(payload, 'fixtures to link no longer exist');
   return ok({ ...payload, fixtureIds });
 };
 
 /** `RemoveLink` / `MakePrimary`: skip if the group or the fixture is gone. */
 export const linkAdapter: RebaseAdapter = (payload: LinkPayload, { current }) => {
-  if (!isGroupId(current.sceneNodes, payload.groupId)) return skip(payload, `group ${payload.groupId} no longer exists`);
-  if (!isFixtureId(current.sceneNodes, payload.fixtureId)) return skip(payload, `fixture ${payload.fixtureId} no longer exists`);
+  // Two single lookups: plain walks are cheaper than building an index.
+  if (findNode(current.sceneNodes, payload.groupId)?._type !== 'group') return skip(payload, `group ${payload.groupId} no longer exists`);
+  const fixture = findNode(current.sceneNodes, payload.fixtureId);
+  if (!fixture || fixture._type === 'group') return skip(payload, `fixture ${payload.fixtureId} no longer exists`);
   return ok(payload);
 };
 
@@ -88,7 +98,8 @@ export const moveNodesAdapter: RebaseAdapter = (payload: MoveNodesPayload, { cur
   if (payload.parentId != null && findNode(current.sceneNodes, payload.parentId)?._type !== 'group') {
     return skip(payload, `target group ${payload.parentId} no longer exists`);
   }
-  const nodeIds = (payload.nodeIds ?? []).filter(id => findNode(current.sceneNodes, id));
+  const nodes = indexSceneNodes(current.sceneNodes);
+  const nodeIds = (payload.nodeIds ?? []).filter(id => nodes.get(id));
   if (nodeIds.length === 0) return skip(payload, 'nodes to move no longer exist');
   return ok({ ...payload, nodeIds });
 };

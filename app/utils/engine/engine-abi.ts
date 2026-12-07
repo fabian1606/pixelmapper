@@ -12,7 +12,7 @@
  * `rs-engine/core/src/lib.rs` (checked by `engine-abi.test.ts`). Bump both
  * on every incompatible change to the `WasmEngine` API or a packet format.
  */
-export const ENGINE_ABI_VERSION = 12;
+export const ENGINE_ABI_VERSION = 14;
 // 2: chaser packet 0x15 v2, effects packet 0x17 (TYPE_EFFECTS_BIN), `WasmEngine.beat_time`.
 // 3: effects packet 0x17 v2 (spot width, pattern rank count, texture area).
 // 4: intensity packet 0x18 (TYPE_INTENSITY_BIN), tempo layers (align_beat, base_beat_time, speed_time, request_speed, speed).
@@ -22,8 +22,12 @@ export const ENGINE_ABI_VERSION = 12;
 // 8: per-element view faces: effects packet 0x17 v5 (view byte per motion segment and texture).
 // 9: element blend modes: effects packet 0x17 v6 (blend byte + timeline row per motion segment and texture).
 // 10: final output in the engine (ADR 0005 D1): overrides packet 0x19, highlight packet 0x1A, `WasmEngine.set_wall_clock`.
-// 11: motion features: effects packet 0x17 v7 (pulse kind, pass, rotate arms/twist, expand origins, easing curve LUT).
-// 12: texture features: effects packet 0x17 v8 (texture units, sparkle mode, wave shape / offset, arrow).
+// 11 (effect editor): motion features: effects packet 0x17 v7 (pulse kind, pass, rotate arms/twist, expand origins, easing curve LUT).
+// 12 (effect editor): texture features: effects packet 0x17 v8 (texture units, sparkle mode, wave shape / offset, arrow).
+// 11 (perf): no project size limit: u32 counts and indices in layout 0x14 v4, channels 0x15 v3, modifiers 0x16 v4, effects 0x17 v7.
+// 12 (perf): edit deltas: channels delta 0x1B, layout delta 0x1C, intensity map 0x18 (replaces the factor list) + factors 0x1D.
+// 13 (perf): effects packet 0x17 v8 (chaser cycles per effect; the engine derives the member chasers' common cycle).
+// 14: both lines merged: effects packet 0x17 v9 (u32 counts, chaser cycles, motion + texture features, u32 texture unit table).
 
 /** `WasmEngine` methods the worker and previews call. */
 export const REQUIRED_ENGINE_METHODS = [
@@ -34,9 +38,10 @@ export const REQUIRED_ENGINE_METHODS = [
 
 /** `WasmCanvas` methods the worker (and the hit-test mirror in FixtureCanvas.vue) calls. */
 export const REQUIRED_CANVAS_METHODS = [
-  'init_gl', 'draw', 'sync_fixtures', 'set_camera', 'set_viewport', 'set_world',
-  'set_marquee', 'set_selected', 'set_remote_selections', 'set_effect_focus',
-  'set_face', 'hit_test_stack',
+  'init_gl', 'sync_scene', 'patch_scene', 'prepare_frame', 'dmx_input', 'render_prepared',
+  'set_camera', 'set_viewport', 'set_world',
+  'move_scene', 'set_marquee', 'set_selected_keys', 'set_remote_selections', 'set_effect_focus',
+  'set_face', 'hit_test_stack', 'set_hit_test_only',
 ] as const;
 
 /** How to fix a broken engine build (shown with every failure). */

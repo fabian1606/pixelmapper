@@ -168,6 +168,25 @@ describe('TauriEngineHost', () => {
     ]);
   });
 
+  it('never coalesces delta packets (0x1B, 0x1C)', async () => {
+    const { host } = createHost();
+    await host.ready;
+    await flush();
+    invoke.mockClear();
+    let release!: () => void;
+    invoke.mockImplementationOnce(() => new Promise<void>((r) => { release = r; }));
+    host.dispatch(0x19, new Uint8Array([0])); // in flight
+    host.dispatch(0x1c, new Uint8Array([1]));
+    host.dispatch(0x1c, new Uint8Array([2]));
+    host.dispatch(0x1b, new Uint8Array([3]));
+    host.dispatch(0x1b, new Uint8Array([4]));
+    host.dispatch(0x1d, new Uint8Array([5])); // factors: a full replacement
+    host.dispatch(0x1d, new Uint8Array([6]));
+    release();
+    await flush();
+    expect(invoke.mock.calls.map(c => [...(c[1] as Uint8Array)])).toEqual([[0], [1], [2], [3], [4], [6]]);
+  });
+
   it('copies payloads when queued', async () => {
     const { host } = createHost();
     const packet = new Uint8Array([1, 2]);
@@ -292,6 +311,28 @@ describe('TauriEngineHost', () => {
     expect(req.type).toBe('canvas.capture');
     w.reply({ type: 'canvas.captured', requestId: req.requestId, png: new Uint8Array([137, 80]).buffer });
     expect((await shot).type).toBe('image/png');
+  });
+
+  it('reuses the frame buffers the canvas worker hands back; previews keep their own recycled buffers', async () => {
+    const { host, channel, workers } = createHost();
+    await host.ready;
+    const seen: Uint8Array[] = [];
+    host.onPreview(p => seen.push(p.dmx));
+    host.canvas.init({} as OffscreenCanvas);
+    const w = workers[0]!;
+    const frame = (v: number) => channel().onmessage(encodePreview({ seq: v, elapsedMs: 0, wallMs: 0, clock: CLOCK, dmx: new Uint8Array(8).fill(v) }));
+    frame(1);
+    const first = w.messages.at(-1)!.dmx as ArrayBuffer;
+    // The worker hands the drawn frame's buffer back: the next frame is copied into it.
+    w.reply({ type: 'frame.buffer', buffer: first });
+    frame(2);
+    expect(w.messages.at(-1)!.dmx).toBe(first);
+    expect([...new Uint8Array(first)]).toEqual([2, 2, 2, 2, 2, 2, 2, 2]);
+    // Previews: two buffers in turn, the latest intact after the next one.
+    frame(3);
+    expect(seen[2]!.buffer).toBe(seen[0]!.buffer);
+    expect([...seen[1]!]).toEqual([2, 2, 2, 2, 2, 2, 2, 2]);
+    expect([...seen[2]!]).toEqual([3, 3, 3, 3, 3, 3, 3, 3]);
   });
 
   it('unsubscribes on page unload and then ignores the channel', async () => {

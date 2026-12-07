@@ -30,14 +30,17 @@ struct Speed(u8, f32, f32, f32);
 /// Beat speed of `beats` with `offset`.
 fn beats(beats: f32, offset: f32) -> Speed { Speed(1, 500.0, beats, offset) }
 
+/// u32 "none" sentinel of the layout fine bytes and the rank-entry head (every head).
+const NF: u32 = 0xFFFF_FFFF;
+
 /// Fixtures with one channel list each: (dmx, type) at x = `xs[i]`, y = 0.5.
 fn layout(fixtures: &[(f32, Vec<(u16, u8)>)]) -> Vec<u8> {
     let mut w = W::default();
-    w.f32(12.0).u16(fixtures.len() as u16);
+    w.f32(12.0).u32(fixtures.len() as u32);
     for (g, (x, chs)) in fixtures.iter().enumerate() {
-        w.u16(g as u16).u32(1000 + g as u32).u16(chs.len() as u16);
+        w.u32(g as u32).u32(1000 + g as u32).u32(chs.len() as u32);
         for &(dmx, ty) in chs {
-            w.u16(dmx).u8(ty).f32(*x).f32(0.5).f32(0.0).u8(1).u16(0xFFFF).u16(0xFFFF).u8(0).u8(255).u16(0);
+            w.u32(dmx.into()).u8(ty).f32(*x).f32(0.5).f32(0.0).u8(1).u32(NF).u32(NF).u8(0).u8(255).u32(0);
         }
     }
     w.0
@@ -52,23 +55,26 @@ struct Chaser {
     playback: u8,
     cycle: f32,
     lengths: Vec<f32>,
+    /// v4: own steps section as the host sends it (0 = static).
+    section: f32,
 }
 
 /// A static chaser (one step) of `v`.
 fn fixed(v: f32) -> Chaser {
-    Chaser { values: vec![v], playing: false, step: beats(1.0, 0.0), fade: beats(0.0, 0.0), playback: 0, cycle: 0.0, lengths: vec![] }
+    Chaser { values: vec![v], playing: false, step: beats(1.0, 0.0), fade: beats(0.0, 0.0), playback: 0, cycle: 0.0, lengths: vec![], section: 0.0 }
 }
 
-/// Channels packet (v2): every `(dmx, chaser)` its own entry.
+/// Channels packet (v3): every `(dmx, chaser)` its own entry.
 fn channels(entries: &[(u16, &Chaser)]) -> Vec<u8> {
     let mut w = W::default();
-    w.u16(entries.len() as u16);
+    w.u32(entries.len() as u32);
     for (dmx, c) in entries {
-        w.u16(1).u16(*dmx);
+        w.u32(1).u32((*dmx).into());
         w.u8(c.values.len() as u8).u8(0).u8(c.playing as u8).speed(c.step).speed(c.fade);
         for &v in &c.values { w.f32(v); }
         w.u8(c.playback).f32(c.cycle).u8(c.lengths.len() as u8);
         for &l in &c.lengths { w.f32(l); }
+        w.f32(c.section);
     }
     w.0
 }
@@ -181,35 +187,40 @@ struct Fx {
     mask: Vec<u8>,
     motion: (Speed, u8, f32),
     texture: (Speed, u8, f32),
+    /// v8: chaser cycles `[beats, ms]` (`None` = flag 0).
+    chaser: Option<[f32; 2]>,
     segs: Vec<Seg>,
     texs: Vec<Tex>,
 }
 
 /// An effect on all fixtures and intensity types with a 4-beat motion and texture.
 fn fx(segs: Vec<Seg>) -> Fx {
-    Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), segs, texs: vec![] }
+    Fx { types: vec![], mask: vec![], motion: (beats(4.0, 0.0), 0, 0.0), texture: (beats(4.0, 0.0), 0, 0.0), chaser: None, segs, texs: vec![] }
 }
 
-/// Effects packet (0x17 v8: view, blend and row per segment and texture;
-/// pass, arms, twist, origins and curve per segment; texture tail).
+/// Effects packet (0x17 v9: view, blend and row per segment and texture;
+/// u32 counts and ranks; chaser cycles; pass, arms, twist, origins and
+/// curve per segment; texture tail with a u32 unit table).
 fn effects(list: &[Fx]) -> Vec<u8> {
     let mut w = W::default();
-    w.u8(8).u16(list.len() as u16);
+    w.u8(9).u32(list.len() as u32);
     for (i, e) in list.iter().enumerate() {
         w.u32(0xabc0 + i as u32).u8(e.types.len() as u8);
         for &t in &e.types { w.u8(t); }
-        w.u16(e.mask.len() as u16);
+        w.u32(e.mask.len() as u32);
         for &m in &e.mask { w.u8(m); }
         for (speed, playback, cycle) in [e.motion, e.texture] {
             w.speed(speed).u8(playback).f32(cycle);
         }
+        let [cb, ct] = e.chaser.unwrap_or([0.0, 0.0]);
+        w.u8(e.chaser.is_some() as u8).f32(cb).f32(ct);
         w.u16(e.segs.len() as u16);
         for s in &e.segs {
             w.f32(s.start).f32(s.end).u8(s.view).u8(s.blend).u16(s.row).u8(s.kind).u8(s.front).f32(s.origin.0).f32(s.origin.1).f32(s.target.0).f32(s.target.1).f32(s.radius).f32(s.width);
             for v in s.env { w.f32(v); }
-            w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u16(s.rank_count).u16((s.ranks.len() + s.head_ranks.len()) as u16);
-            for &(f, r) in &s.ranks { w.u16(f).u16(0xFFFF).u16(r); }
-            for &(f, h, r) in &s.head_ranks { w.u16(f).u16(h).u16(r); }
+            w.u16(s.repeat).u8(s.easing).f32(s.strength).u8(0).u8(1).u32(s.rank_count.into()).u32((s.ranks.len() + s.head_ranks.len()) as u32);
+            for &(f, r) in &s.ranks { w.u32(f.into()).u32(NF).u32(r.into()); }
+            for &(f, h, r) in &s.head_ranks { w.u32(f.into()).u32(h.into()).u32(r.into()); }
             w.u8(s.pass).u8(s.arms).f32(s.twist).u8(s.origin_mode).u8(s.sequence).u8(s.count).u32(s.seed);
             for v in s.bounds { w.f32(v); }
             w.u16(s.origins.len() as u16);
@@ -226,10 +237,11 @@ fn effects(list: &[Fx]) -> Vec<u8> {
             let x = &t.ext;
             w.u8(x.unit).u8(x.sparkle_mode).u8(x.wave_shape).u8(x.wave_offset).u8(x.arrow.is_some() as u8);
             for v in x.arrow.unwrap_or([0.0; 4]) { w.f32(v); }
-            w.u16(x.units.len() as u16);
+            w.u32(x.units.len() as u32);
             for &(id, ux, uy, ph) in &x.units { w.u32(id).f32(ux).f32(uy).f32(ph); }
-            w.u16(x.entries.len() as u16);
-            for &(f, h, u) in &x.entries { w.u16(f).u16(h).u16(u); }
+            w.u32(x.entries.len() as u32);
+            // Head 0xFFFF in the fixtures = every head (wire 0xFFFFFFFF).
+            for &(f, h, u) in &x.entries { w.u32(f.into()).u32(if h == 0xFFFF { NF } else { h.into() }).u32(u.into()); }
         }
     }
     w.0
@@ -585,7 +597,7 @@ fn chaser(c: Chaser) -> EffectEngine {
 
 /// A playing 4-step chaser (10, 20, 30, 40), 1 beat per step, no fade.
 fn steps4() -> Chaser {
-    Chaser { values: vec![10.0, 20.0, 30.0, 40.0], playing: true, step: beats(1.0, 0.0), fade: beats(0.0, 0.0), playback: 0, cycle: 0.0, lengths: vec![] }
+    Chaser { values: vec![10.0, 20.0, 30.0, 40.0], playing: true, step: beats(1.0, 0.0), fade: beats(0.0, 0.0), playback: 0, cycle: 0.0, lengths: vec![], section: 4.0 }
 }
 
 #[test]
@@ -626,6 +638,60 @@ fn chaser_cycle_restarts_with_the_effect() {
     assert_eq!(at(&mut e, 6.5, 0), 10.0); // restart
 }
 
+// ── Effect chaser cycles (0x17 v8, chaser_cycles.rs) ──
+
+/// An effect on the DIMMER channels without elements carrying chaser cycles `[beats, ms]`.
+fn cycle_fx(chaser: [f32; 2]) -> Fx {
+    Fx { types: vec![13], chaser: Some(chaser), ..fx(vec![]) }
+}
+
+#[test]
+fn effect_chaser_cycle_restarts_the_steps() {
+    // Same result as the chaser's own cycle of 6 (`chaser_cycle_restarts_with_the_effect`).
+    let mut e = chaser(steps4());
+    assert_eq!(e.dispatch_bin(0x17, &effects(&[cycle_fx([6.0, 0.0])])), 1);
+    assert_eq!(at(&mut e, 5.5, 0), 20.0);
+    assert_eq!(at(&mut e, 6.5, 0), 10.0);
+    // A re-sent config (own cycle 0) keeps the effect's cycle.
+    assert_eq!(e.dispatch_bin(0x15, &channels(&[(0, &steps4())])), 1);
+    assert_eq!(at(&mut e, 6.5, 0), 10.0);
+    // So does a layout resync (carried slots).
+    e.dispatch_bin(0x14, &layout(&[(0.0, vec![(0, 13)])]));
+    assert_eq!(at(&mut e, 6.5, 0), 10.0);
+    // Without the effect the steps run free again.
+    assert_eq!(e.dispatch_bin(0x17, &effects(&[])), 0);
+    assert_eq!(at(&mut e, 6.5, 0), 30.0);
+}
+
+#[test]
+fn effect_chaser_cycle_keeps_longer_own_steps_and_units() {
+    // Effect cycle 2 < own section 4: the cycle is the own section (a
+    // ping-pong chaser then never runs backward).
+    let mut e = chaser(Chaser { playback: 1, ..steps4() });
+    assert_eq!(at(&mut e, 4.5, 0), 40.0);
+    e.dispatch_bin(0x17, &effects(&[cycle_fx([2.0, 0.0])]));
+    assert_eq!(at(&mut e, 4.5, 0), 10.0);
+    // Time-mode steps take the ms cycle (none here: own section 4000 ms).
+    let mut t = chaser(Chaser { step: Speed(0, 1000.0, 1.0, 0.0), playback: 1, section: 4000.0, ..steps4() });
+    t.dispatch_bin(0x17, &effects(&[cycle_fx([6.0, 0.0])]));
+    t.render(4500.0, 16.0);
+    assert_eq!(t.render_buffer[0], 10.0);
+    // Two effects: the longest cycle per unit.
+    let mut m = chaser(steps4());
+    m.dispatch_bin(0x17, &effects(&[cycle_fx([5.0, 0.0]), cycle_fx([6.0, 9000.0])]));
+    assert_eq!(at(&mut m, 6.5, 0), 10.0);
+}
+
+#[test]
+fn effect_chaser_cycle_needs_type_and_fixture() {
+    // Other channel type, other fixture, no chaser cycles: the steps run free.
+    for effect in [Fx { types: vec![0], ..cycle_fx([6.0, 0.0]) }, Fx { mask: vec![0b10], ..cycle_fx([6.0, 0.0]) }, Fx { chaser: None, ..cycle_fx([6.0, 0.0]) }] {
+        let mut e = chaser(steps4());
+        e.dispatch_bin(0x17, &effects(&[effect]));
+        assert_eq!(at(&mut e, 6.5, 0), 30.0);
+    }
+}
+
 #[test]
 fn chaser_offset_and_time_mode() {
     let mut e = chaser(Chaser { step: beats(1.0, 1.0), ..steps4() });
@@ -655,19 +721,18 @@ fn legacy_infinite_speed_is_static() {
 #[test]
 fn bad_effect_packets_are_rejected() {
     let mut e = dimmers(&[0.0]);
-    assert_eq!(e.dispatch_bin(0x17, &[3, 0, 0]), -1); // old version 3 (no view byte)
-    assert_eq!(e.dispatch_bin(0x17, &[4, 0, 0]), -1); // old version 4 (view byte per effect)
-    assert_eq!(e.dispatch_bin(0x17, &[5, 0, 0]), -1); // old version 5 (no blend / row)
-    assert_eq!(e.dispatch_bin(0x17, &[6, 0, 0]), -1); // old version 6 (no pass / origins / curve)
-    assert_eq!(e.dispatch_bin(0x17, &[7, 0, 0]), -1); // old version 7 (no texture tail)
-    assert_eq!(e.dispatch_bin(0x17, &[9, 0, 0]), -1); // unknown version
+    // Former versions (u16 counts and ranks, older element layouts, the
+    // two separate v8 lines) and unknown ones.
+    for version in [3u8, 4, 5, 6, 7, 8, 10] {
+        assert_eq!(e.dispatch_bin(0x17, &[version, 0, 0, 0, 0]), -1, "version {version}");
+    }
     let mut good = effects(&[fx(vec![travel()])]);
     good.push(0); // trailing byte
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
     good.pop();
     good.pop(); // truncated
     assert_eq!(e.dispatch_bin(0x17, &good), -1);
-    assert_eq!(e.dispatch_bin(0x17, &[8, 0, 0]), 0); // empty list
+    assert_eq!(e.dispatch_bin(0x17, &[9, 0, 0, 0, 0]), 0); // empty list
 }
 
 // ── Phase 5 ──────────────────────────────────────

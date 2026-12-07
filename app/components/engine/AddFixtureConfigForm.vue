@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { MAX_ADD_AMOUNT } from './add-fixture-limits';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -110,7 +111,7 @@ const isAddressOccupied = computed(() => {
         v-model.number="config.amount"
         type="number"
         min="1"
-        max="50"
+        :max="MAX_ADD_AMOUNT"
         class="h-10 bg-background w-20"
       />
     </div>

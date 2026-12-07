@@ -4,6 +4,8 @@ import type { Channel } from '~/utils/engine/core/channel';
 import { type SerializableCommand, registerCommand } from './serializable-command';
 import { reactive } from 'vue';
 import { useEngineStore } from '~/stores/engine-store';
+import { createIdLookup } from '~/utils/engine/id-index';
+import { jsonRoundTrip } from '~/utils/json-clone';
 
 export interface ChannelSnapshot {
   stepValues: number[];
@@ -26,8 +28,9 @@ export function createSnapshot(channel: Channel): ChannelSnapshot {
   return {
     stepValues: [...channel.chaserConfig.stepValues],
     colorValue: channel.colorValue,
-    // Snapshot the full chaserConfig (includes stepValues, timing, etc.)
-    chaserConfig: JSON.parse(JSON.stringify(channel.chaserConfig))
+    // Snapshot the full chaserConfig (includes stepValues, timing, etc.);
+    // same copy as a JSON round trip, without the string (hot per channel).
+    chaserConfig: jsonRoundTrip(channel.chaserConfig)
   };
 }
 
@@ -67,13 +70,20 @@ export class SetChannelValuesCommand implements SerializableCommand {
       const channel = ref.fixture.channels[ref.channelIndex];
       if (!channel) continue;
 
-      Object.assign(channel.chaserConfig, JSON.parse(JSON.stringify(state.after.chaserConfig)));
+      Object.assign(channel.chaserConfig, jsonRoundTrip(state.after.chaserConfig));
       channel.colorValue = state.after.colorValue;
     }
     // Rebuild + dispatch the channels packet so the render worker (and any DMX
     // connector, e.g. ArtNet) picks up the new base values. Without this, a
     // static-value edit only updates the canvas, never the DMX output.
-    useEngineStore().markChannelsDirty();
+    useEngineStore().markChannelsDirty(this.touchedFixtures());
+  }
+
+  /** Fixtures this command changes (engine store: sync only these; see `touchedFixturesOf`). */
+  touchedFixtures(): Fixture[] {
+    const out = new Set<Fixture>();
+    for (const ref of this.snapshots.keys()) out.add(ref.fixture);
+    return [...out];
   }
 
   undo() {
@@ -81,17 +91,19 @@ export class SetChannelValuesCommand implements SerializableCommand {
       const channel = ref.fixture.channels[ref.channelIndex];
       if (!channel) continue;
 
-      Object.assign(channel.chaserConfig, JSON.parse(JSON.stringify(state.before.chaserConfig)));
+      Object.assign(channel.chaserConfig, jsonRoundTrip(state.before.chaserConfig));
       channel.colorValue = state.before.colorValue;
     }
-    useEngineStore().markChannelsDirty();
+    useEngineStore().markChannelsDirty(this.touchedFixtures());
   }
 }
 
 registerCommand('SetChannelValues', (payload, ctx) => {
   const snapshots: SnapshotMap = new Map();
+  // One id index per replay instead of a fixture scan per changed channel.
+  const byId = createIdLookup(ctx.flatFixtures, payload.changes.length);
   for (const change of payload.changes) {
-    const fixture = ctx.flatFixtures.find(f => f.id === change.fixtureId);
+    const fixture = byId(change.fixtureId);
     if (!fixture) continue;
     snapshots.set(
       { fixture, channelIndex: change.channelIndex },

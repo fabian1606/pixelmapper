@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { MAX_ADD_AMOUNT } from './add-fixture-limits';
 import { computed, ref, watch } from 'vue';
 import {
   Dialog,
@@ -245,7 +246,7 @@ function handleAdd() {
   const channelCount = selectedMode.channels.length;
   let currentLocalAddress = config.value.address;
   let currentUniverse = config.value.universe;
-  const count = Math.max(1, Math.min(config.value.amount, 50));
+  const count = Math.max(1, Math.min(config.value.amount, MAX_ADD_AMOUNT));
 
   const fixtures: Fixture[] = [];
   for (let i = 0; i < count; i++) {

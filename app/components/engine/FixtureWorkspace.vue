@@ -36,14 +36,16 @@ const {
   handleAlign
 } = useWorkspaceOperations(sceneNodes, selectedIds, flatFixtures);
 
-const { selectedPresetId, getUnsavedChanges } = usePresets();
+const { selectedPresetId, hasUnsavedChanges: presetHasUnsavedChanges } = usePresets();
 // One-shot toolbar tools of the effect editor (Noise: added over the whole section).
 const { handleOneShotTool } = useCanvasEffectActions();
 const history = useHistory();
 
 const hasUnsavedChanges = computed(() => {
   history.version.value; // Force reactivity hook based on undo/redo command execution
-  return getUnsavedChanges(flatFixtures.value, engineStore.effects, sceneNodes.value).length > 0;
+  void engineStore.channelValuesTick; // plain chaser configs: every channel value change
+  // Only "any row?" matters here: no row labels, stops at the first difference.
+  return presetHasUnsavedChanges(flatFixtures.value, engineStore.effects);
 });
 
 const hasSelectedGroup = computed(() => {
@@ -65,7 +67,8 @@ const hasSelectedGroup = computed(() => {
 const singleSelectedFixture = computed(() => {
   if (selectedIds.value.size !== 1) return null;
   const id = Array.from(selectedIds.value)[0];
-  return flatFixtures.value.find(f => f.id === id) || null;
+  // The store's fixture index (first match, tracks the fixture list like the scan did).
+  return (id !== undefined && engineStore.getFixtureById(id)) || null;
 });
 
 const canEditType = computed(() => !!singleSelectedFixture.value?.definition);

@@ -1,4 +1,5 @@
-import { IncompatibleProjectError, serializeProject, type ProjectSnapshot } from '~/utils/engine/serialize';
+import { IncompatibleProjectError, serializeProject } from '~/utils/engine/serialize';
+import { docFromSnapshot, type SnapshotDoc } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import { flattenCommandTypes, type ProjectRequirement } from '~/utils/extensions/requires';
 import { defaultLivePage } from '~/utils/live/types';
 import type { LocalProjectMeta, OutboxEntry, ProjectStore } from '~/utils/persistence/project-store';
@@ -41,6 +42,12 @@ export interface OpenedProject {
   outboxOrder: number;
   /** Pending outbox rows exist → the first sync rebases. */
   backlog: boolean;
+  /**
+   * Changes replayed on top of the applied snapshot (outbox rows, server
+   * tail). 0: the live state is exactly the snapshot the apply flushed to
+   * the engine, so the open needs no further engine sync.
+   */
+  replayed: number;
 }
 
 export type OpenFailure = DownloadFailure | 'incompatible' | 'missing-extensions';
@@ -50,7 +57,7 @@ export type OpenResult = { ok: true; project: OpenedProject } | { ok: false; err
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 /** Apply a snapshot, mapping an incompatible schema to an error. */
-function applySnapshot(port: ProjectStatePort, snapshot: ProjectSnapshot): OpenFailure | null {
+function applySnapshot(port: ProjectStatePort, snapshot: SnapshotDoc): OpenFailure | null {
   try {
     port.apply(snapshot);
     return null;
@@ -72,8 +79,8 @@ function applySnapshot(port: ProjectStatePort, snapshot: ProjectSnapshot): OpenF
 export const DEFAULT_LIVE_PAGE_ID = 'default-page';
 
 /** State of a new project: no fixtures, presets or modifiers; one empty live page. */
-export function emptyProjectSnapshot(): ProjectSnapshot {
-  return serializeProject([], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [defaultLivePage({ id: DEFAULT_LIVE_PAGE_ID })]);
+export function emptyProjectSnapshot(): SnapshotDoc {
+  return docFromSnapshot(serializeProject([], [], { RED: 0, GREEN: 0, BLUE: 0, DIMMER: 0 }, [], [defaultLivePage({ id: DEFAULT_LIVE_PAGE_ID })]));
 }
 
 /** Replay outbox rows onto the live state (logged, never throws). */
@@ -95,11 +102,14 @@ function replayRows(port: ProjectStatePort, rows: OutboxEntry[]): void {
  * (created as meta only) opens with the empty default state.
  */
 export async function openFromLocal(host: OpenFlowHost, local: LocalOpenData | null, meta: LocalProjectMeta | null): Promise<OpenResult> {
-  const requires = local?.snapshot.requires ?? [];
+  const requires = local?.snapshot.head.requires ?? [];
   if (!host.gate(requires, (local?.replay ?? []).flatMap(r => flattenCommandTypes(r.type, r.payload)))) return { ok: false, error: 'missing-extensions' };
+  const doc = local?.snapshot ?? emptyProjectSnapshot();
+  // Parse the fixtures in slices first: the apply itself only assembles them.
+  await host.port.prepare?.(doc);
   await host.reset();
   // Meta-only local project (just created): the empty default state.
-  const failed = applySnapshot(host.port, local?.snapshot ?? emptyProjectSnapshot());
+  const failed = applySnapshot(host.port, doc);
   if (failed) return { ok: false, error: failed };
   if (local) replayRows(host.port, local.replay);
   return {
@@ -110,6 +120,7 @@ export async function openFromLocal(host: OpenFlowHost, local: LocalOpenData | n
       base: local?.base ?? null,
       outboxOrder: local?.outboxOrder ?? 0,
       backlog: (local?.outbox.length ?? 0) > 0,
+      replayed: local?.replay.length ?? 0,
     },
   };
 }
@@ -136,11 +147,13 @@ export async function openFromServer(host: OpenFlowHost, input: ServerOpenInput)
   const res = await downloadProject(client, projectId);
   if (!res.ok) return { ok: false, error: classifyDownloadError(res.error) };
   const data = res.data;
-  if (!host.gate(data.snapshot?.requires ?? [], data.tail.flatMap(c => flattenCommandTypes(c.commandType, c.payload)))) return { ok: false, error: 'missing-extensions' };
+  if (!host.gate(data.doc?.head.requires ?? [], data.tail.flatMap(c => flattenCommandTypes(c.commandType, c.payload)))) return { ok: false, error: 'missing-extensions' };
 
+  const doc = data.doc ?? emptyProjectSnapshot();
+  await host.port.prepare?.(doc);
   await host.reset();
   // No server snapshot yet: start from the empty state, not the previous project.
-  const failed = applySnapshot(host.port, data.snapshot ?? emptyProjectSnapshot());
+  const failed = applySnapshot(host.port, doc);
   if (failed) return { ok: false, error: failed };
   for (const c of data.tail) {
     try { host.port.replay({ type: c.commandType, payload: c.payload, userId: c.userId }); }
@@ -189,6 +202,7 @@ export async function openFromServer(host: OpenFlowHost, input: ServerOpenInput)
       base: { snapshot: baseSnapshot, position },
       outboxOrder,
       backlog: pending.length > 0,
+      replayed: data.tail.length + settled.inserted.length + pending.length,
     },
   };
 }

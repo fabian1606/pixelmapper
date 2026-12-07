@@ -14,6 +14,7 @@ import { storeToRefs } from 'pinia';
 import { useEngineStore } from '~/stores/engine-store';
 import { getProjectStore } from '~/utils/persistence/project-store';
 import { DEV_EFFECT_EDITOR_PROJECT_ID, devEffectEditorMeta, devEffectEditorSnapshot } from '~/utils/dev/effect-editor-seed';
+import { docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import ProjectEditor from '~/components/engine/ProjectEditor.vue';
 
 if (!import.meta.dev) throw createError({ statusCode: 404, statusMessage: 'Not found' });
@@ -37,7 +38,7 @@ onMounted(async () => {
     if (!exists || route.query.reset !== undefined) {
       if (exists) await store.deleteProject(DEV_EFFECT_EDITOR_PROJECT_ID);
       await store.putProject(devEffectEditorMeta());
-      await store.putWorkingSnapshot(DEV_EFFECT_EDITOR_PROJECT_ID, devEffectEditorSnapshot());
+      await store.putWorkingSnapshot(DEV_EFFECT_EDITOR_PROJECT_ID, { doc: docFromSnapshot(devEffectEditorSnapshot()) });
     }
     seeded.value = true;
     await engineStore.loadProject(DEV_EFFECT_EDITOR_PROJECT_ID);

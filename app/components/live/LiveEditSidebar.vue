@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { Play, Trash2, MapPin, Plus } from 'lucide-vue-next';
 import { useLiveModeStore } from '~/stores/live-mode-store';
 import { useEngineStore } from '~/stores/engine-store';
+import type { Fixture } from '~/utils/engine/core/fixture';
 import { useControllerStore } from '~/stores/controller-store';
 import { useHistory } from '~/components/engine/composables/use-history';
 import {
@@ -345,12 +346,17 @@ function savePosition() {
 function recallPosition(id: string) {
   const position = store.savedPositions.find(p => p.id === id);
   if (!position) return;
+  // Recalled fixtures: the store syncs only these (sync hint).
+  const recalled = new Set<Fixture>();
   for (const snap of position.snapshot) {
-    const fixture = (engineStore.flatFixtures as any[]).find(f => f.id === snap.fixtureId);
+    const fixture = (engineStore.flatFixtures as Fixture[]).find(f => f.id === snap.fixtureId);
     const ch = fixture?.channels[snap.channelOffset];
-    if (ch) ch.chaserConfig.stepValues = [snap.value];
+    if (ch) {
+      ch.chaserConfig.stepValues = [snap.value];
+      recalled.add(fixture!);
+    }
   }
-  engineStore.triggerCanvasSync?.();
+  engineStore.triggerCanvasSync?.(recalled);
 }
 
 function deletePosition(id: string) {

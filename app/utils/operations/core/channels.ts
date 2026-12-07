@@ -6,10 +6,11 @@
  */
 import { z } from 'zod';
 import type { Command } from '~/components/engine/composables/use-history';
-import { createCoreCommandFactory } from '~/utils/extensions/core-command-factory';
+import { buildSetChannelValuesCommand, createFixtureResolver } from '~/utils/extensions/core-command-factory';
 import { defineCoreOperation } from '../define';
 import type { CoreReadApi } from '../read-api';
 import { FixtureIdSchema, fixtureNotFound } from './shared';
+import { createIdResolver } from './fixture-lookup';
 
 /** Parses `#rrggbb` into normalized RGB. */
 function parseHex(hex: string): [number, number, number] {
@@ -59,22 +60,26 @@ export type ChannelWrite = z.infer<typeof WriteSchema>;
  */
 export function channelWriteCommands(read: CoreReadApi, writes: readonly ChannelWrite[]): { commands: Command[]; written: number } {
   const perFixture = new Map<string | number, Map<number, number>>();
+  // One fixture list + index per call (was a full `read.fixtures()` per id).
+  const storedId = createIdResolver(read);
   for (const w of writes) {
     for (const raw of w.fixtureIds) {
-      const id = read.fixtures().find(f => String(f.id) === String(raw))?.id;
-      if (id === undefined) throw new Error(fixtureNotFound(raw));
+      const id = storedId(raw);
+      if (id === null) throw new Error(fixtureNotFound(raw));
       const map = perFixture.get(id) ?? new Map<number, number>();
       for (const { channelIndex, value } of writesFor(read, id, w)) map.set(channelIndex, value);
       perFixture.set(id, map);
     }
   }
-  const factory = createCoreCommandFactory();
+  // Same commands as `commands.setChannelValues` per fixture, with one tree
+  // index for all fixtures instead of a tree walk each (same not-found error).
+  const resolve = createFixtureResolver();
   const commands: Command[] = [];
   let written = 0;
   for (const [fixtureId, map] of perFixture) {
     const values = [...map].map(([channelIndex, value]) => ({ channelIndex, value }));
     written += values.length;
-    commands.push(factory.setChannelValues({ fixtureId, values, description: 'Set channel values' }) as Command);
+    commands.push(buildSetChannelValuesCommand(resolve(fixtureId), values, 'Set channel values') as Command);
   }
   return { commands, written };
 }

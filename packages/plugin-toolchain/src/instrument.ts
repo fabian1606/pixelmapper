@@ -22,16 +22,16 @@ const B = binaryen as unknown as typeof binaryen & {
 const BUDGET = '~pm_budget';
 
 /** Fields of `getExpressionInfo` that hold child expressions. */
-const CHILD_FIELDS = [
+export const CHILD_FIELDS = [
   'condition', 'ifTrue', 'ifFalse', 'body', 'value', 'ptr', 'left', 'right', 'delta',
   'expected', 'replacement', 'timeout', 'notifyCount', 'vec', 'a', 'b', 'c', 'shift',
   'dest', 'source', 'size', 'tuple', 'ref', 'target',
 ] as const;
 /** Fields holding arrays of child expressions. */
-const CHILD_ARRAY_FIELDS = ['children', 'operands', 'catchBodies', 'values'] as const;
+export const CHILD_ARRAY_FIELDS = ['children', 'operands', 'catchBodies', 'values'] as const;
 
 /** Expression ids without child expressions. */
-const LEAF_IDS = new Set<number>([
+export const LEAF_IDS = new Set<number>([
   binaryen.NopId, binaryen.UnreachableId, binaryen.ConstId, binaryen.LocalGetId,
   binaryen.GlobalGetId, binaryen.MemorySizeId, binaryen.AtomicFenceId, binaryen.DataDropId,
   binaryen.RefNullId, binaryen.RefFuncId,

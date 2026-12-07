@@ -10,7 +10,7 @@ import { BEFORE_SYNC_LABEL } from '~/utils/sync/sync-push';
 import { restoreBeforeSync } from '~/utils/sync/sync-restore';
 import { pushRows } from '~/utils/sync/sync-transport';
 import { makeState } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, FakePort, makeDeps, readBase } from '~/utils/sync/sync-test-kit';
+import { appendRow, FakePort, makeDeps, readBase, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer, RESTORE_MARKER } from '~/utils/sync/sync-test-server';
 
 /**
@@ -172,7 +172,7 @@ describe('restore-snapshot marker', () => {
 describe('snapshot rules', () => {
   it('save-snapshot above the latest change is rejected (400)', async () => {
     server.insert(PID, 'engine.bpm', { bpm: 1 });
-    const res = await saveSnapshot(server.client, { projectId: PID, snapshot: makeState(), sequenceNumber: 99 });
+    const res = await saveSnapshot(server.client, { projectId: PID, snapshot: docOf(makeState()), sequenceNumber: 99 });
     expect(!res.ok && res.error.kind).toBe('bad-request');
     expect(server.snapshots).toEqual([]);
   });

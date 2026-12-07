@@ -6,7 +6,7 @@ import type { RemoteClient } from '~/utils/sync/remote-api';
 import { SyncEngine } from '~/utils/sync/sync-engine';
 import { SyncPosition } from '~/utils/sync/sync-position';
 import { makeState, mod } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, FakePort, makeDeps, readBase, seedBase, setModifiers } from '~/utils/sync/sync-test-kit';
+import { appendRow, FakePort, makeDeps, readBase, seedBase, setModifiers, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer } from '~/utils/sync/sync-test-server';
 
 /**
@@ -59,7 +59,7 @@ async function engineWithPending(over: Parameters<typeof makeDeps>[4] = {}) {
   await appendRow(store, PID, 'own-1', 'engine.bpm', { bpm: 130 }, 'live-op');
   const port = new FakePort(makeState({ globalBpm: 130 }));
   const deps = makeDeps(server, store, port, PID, over);
-  engine = new SyncEngine(deps, { base: { snapshot: base, position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: false });
+  engine = new SyncEngine(deps, { base: { snapshot: docOf(base), position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: false });
   return { port, deps, engine };
 }
 
@@ -169,7 +169,7 @@ describe('onRebased', () => {
     server.insert(PID, 'SetModifiers', setModifiers([A1], [A1, B]));
     const onRebased = vi.fn();
     engine = new SyncEngine(makeDeps(server, store, port, PID, { onRebased }), {
-      base: { snapshot: base, position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: true,
+      base: { snapshot: docOf(base), position: SyncPosition.at(0) }, live: SyncPosition.at(0), backlog: true,
     });
     await engine.requestSync();
     expect(port.state.modifiers).toEqual([A4, B]);

@@ -4,7 +4,7 @@ import { reportNetworkSuccess } from '~/utils/sync/connectivity';
 import { SyncEngine, type RemoteInsert } from '~/utils/sync/sync-engine';
 import { SyncPosition } from '~/utils/sync/sync-position';
 import { makeState, mod } from '~/utils/sync/merge/adapters/test-state';
-import { appendRow, FakePort, makeDeps, setModifiers } from '~/utils/sync/sync-test-kit';
+import { appendRow, FakePort, makeDeps, setModifiers, docOf } from '~/utils/sync/sync-test-kit';
 import { FakeSyncServer, type ServerRow } from '~/utils/sync/sync-test-server';
 
 /**
@@ -42,7 +42,7 @@ beforeEach(() => {
   port = new FakePort(makeState());
   const deps = makeDeps(server, store, port, PID);
   engine = new SyncEngine(deps, {
-    base: { snapshot: makeState(), position: SyncPosition.at(0) },
+    base: { snapshot: docOf(makeState()), position: SyncPosition.at(0) },
     live: SyncPosition.at(0),
     backlog: false,
   });
@@ -121,7 +121,7 @@ describe('realtime with pending offline changes', () => {
     port = new FakePort(makeState({ modifiers: [A4] }));
     engine.stop();
     engine = new SyncEngine(makeDeps(server, store, port, PID), {
-      base: { snapshot: base, position: SyncPosition.at(0) },
+      base: { snapshot: docOf(base), position: SyncPosition.at(0) },
       live: SyncPosition.at(0),
       backlog: true,
     });

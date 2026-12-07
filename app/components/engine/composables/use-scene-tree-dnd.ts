@@ -1,5 +1,4 @@
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
-import { isSelfOrDescendant } from '../commands/move-nodes-command';
 
 /**
  * Pure helpers for scene-tree drag & drop (sidebar rows + 2D canvas drop
@@ -52,25 +51,57 @@ export function positionInRow(e: DragEvent, node: SceneNode, expanded: boolean):
   return 'inside';
 }
 
-/** Turns a drop target into parent + index, or null when the drop is invalid. */
-export function resolveMove(root: SceneNode[], nodes: SceneNode[], target: DropTarget): ResolvedMove | null {
+/** Number of `list` entries that are not in `moved` (= `list.filter(n => !moved.has(n)).length`). */
+function countKept(list: readonly SceneNode[], moved: ReadonlySet<SceneNode>): number {
+  let kept = 0;
+  for (const n of list) if (!moved.has(n)) kept++;
+  return kept;
+}
+
+/**
+ * Position of `node` in `list` without the `moved` entries
+ * (= `list.filter(n => !moved.has(n)).indexOf(node)`, -1 when absent),
+ * stopping at `node` instead of copying the list.
+ */
+function keptIndexOf(list: readonly SceneNode[], moved: ReadonlySet<SceneNode>, node: SceneNode): number {
+  let kept = 0;
+  for (const n of list) {
+    if (moved.has(n)) continue;
+    if (n === node) return kept;
+    kept++;
+  }
+  return -1;
+}
+
+/**
+ * Turns a drop target into parent + index, or null when the drop is invalid.
+ * `moved` = `new Set(nodes)`; callers resolving many targets for one drag
+ * (dragover fires continuously) pass it once instead of a new set per call.
+ */
+export function resolveMove(
+  root: SceneNode[],
+  nodes: SceneNode[],
+  target: DropTarget,
+  moved: ReadonlySet<SceneNode> = new Set(nodes),
+): ResolvedMove | null {
   if (nodes.length === 0) return null;
-  const moved = new Set(nodes);
-  // Never drop onto/into a dragged node or anything nested inside one.
-  if (target.node && nodes.some(n => isSelfOrDescendant(target.node, n))) return null;
+  // Never drop onto/into a dragged node or anything nested inside one: one
+  // walk up the target's ancestors (was an ancestor walk per dragged node).
+  for (let n: SceneNode | null = target.node; n; n = n.parent) {
+    if (moved.has(n)) return null;
+  }
 
   let parent: FixtureGroup | null;
   let index: number;
   if (!target.node) {
     parent = null;
-    index = root.filter(n => !moved.has(n)).length;
+    index = countKept(root, moved);
   } else if (target.position === 'inside' && target.node instanceof FixtureGroup) {
     parent = target.node;
-    index = parent.children.filter(n => !moved.has(n)).length;
+    index = countKept(parent.children, moved);
   } else {
     parent = target.node.parent;
-    const list = (parent ? parent.children : root).filter(n => !moved.has(n));
-    index = list.indexOf(target.node) + (target.position === 'after' ? 1 : 0);
+    index = keptIndexOf(parent ? parent.children : root, moved, target.node) + (target.position === 'after' ? 1 : 0);
   }
   return { nodes, parent, index };
 }

@@ -47,7 +47,8 @@ function createOutputPreview(): OutputPreview {
   const store = () => useEngineStore();
   return {
     setChannel(fixtureId, channelIndex, dmxValue) {
-      const fixture = store().flatFixtures.find(f => f.id === fixtureId);
+      // The store's fixture index (first match, as the scan it replaces).
+      const fixture = store().getFixtureById(fixtureId);
       const ch = fixture?.channels[channelIndex];
       if (!fixture || !ch) return;
       const idx = fixture.startAddress - 1 + ch.addressOffset;

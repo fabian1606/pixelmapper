@@ -3,7 +3,10 @@
  * Noise 1.x/2.x and Sequencer 1.x/2.x legacy mappings (plan M8.5, M9.6, modifier review).
  */
 import { describe, expect, it } from 'vitest';
-import { migrateModifiersDeep } from '~/utils/persistence/migrations/v3-distribution';
+import { migrateLegacyPlugin } from '../builtin-legacy';
+
+/** Former built-in hash redirect of one instance list (was `migrateModifiersDeep`, removed with the v3 migration). */
+const migrateModifiersDeep = <T,>(list: T[]): T[] => list.map(m => migrateLegacyPlugin(m as never) as T);
 import { sampleDistribution } from '~/utils/engine/distribution/sample';
 import { BUILTIN_BY_ALIAS } from '../builtin-index';
 import { migrateNoiseV1 } from './noise-v1';

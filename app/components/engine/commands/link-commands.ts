@@ -13,6 +13,7 @@ import type { Fixture } from '~/utils/engine/core/fixture';
 import {
   captureLinks,
   findNodeInTree,
+  indexNodesById,
   isMemberOf,
   pruneRedundantLinks,
   restoreLinks,
@@ -29,10 +30,11 @@ function findGroup(nodes: SceneNode[], id: string | number): FixtureGroup | null
   return node instanceof FixtureGroup ? node : null;
 }
 
-/** Looks fixtures up by id, skipping missing ids and groups. */
+/** Looks fixtures up by id, skipping missing ids and groups (one tree walk for many ids). */
 function findFixtures(nodes: SceneNode[], ids: (string | number)[]): Fixture[] {
+  const index = ids.length > 1 ? indexNodesById(nodes) : null;
   return ids
-    .map(id => findNodeInTree(nodes, id))
+    .map(id => (index ? index.get(id) : findNodeInTree(nodes, id)))
     .filter((n): n is Fixture => !!n && !(n instanceof FixtureGroup));
 }
 
@@ -40,6 +42,14 @@ function findFixtures(nodes: SceneNode[], ids: (string | number)[]): Fixture[] {
 
 /** Links fixtures into `group` at `index`; fixtures that are members already are skipped. */
 export class AddLinksCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'AddLinks';
   description = 'Link to Group';
 
@@ -56,12 +66,14 @@ export class AddLinksCommand implements SerializableCommand {
   }
 
   execute() {
-    this.added = this.fixtures.filter(f => !isMemberOf(f, this.group));
-    this.added.forEach((f, i) => this.group.addLink(f, this.index + i));
+    // Membership is decided against the group before any link is added.
+    const members = new Set(this.group.getAllFixtures());
+    this.added = this.fixtures.filter(f => !members.has(f));
+    this.group.insertLinksAt(this.added, this.index);
   }
 
   undo() {
-    for (const f of this.added) this.group.removeLink(f);
+    this.group.removeLinks(new Set(this.added));
   }
 }
 
@@ -75,6 +87,14 @@ registerCommand('AddLinks', (payload, ctx) => {
 
 /** Removes one fixture's link from a group (the fixture itself stays). */
 export class RemoveLinkCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'RemoveLink';
   description = 'Remove from Group';
 
@@ -111,6 +131,14 @@ registerCommand('RemoveLink', (payload, ctx) => {
  * member of it anyway (e.g. `group` is nested inside it).
  */
 export class MakePrimaryCommand implements SerializableCommand {
+  /**
+   * No fixture's engine fields (placement, patch, channels) change: the
+   * engine store's sync only re-checks the fixture list (see `touchedFixturesOf`).
+   */
+  touchedFixtures(): [] {
+    return [];
+  }
+
   readonly commandType = 'MakePrimary';
   description = 'Make Primary Group';
 

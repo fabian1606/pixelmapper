@@ -9,6 +9,7 @@ import { configureLoader, listAvailableExtensions } from '~/utils/extensions/loa
 import { createMemoryBundleCache } from '~/utils/extensions/extension-cache';
 import { BUILTIN_PLUGINS } from '~/utils/plugins/builtin-index';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
+import { docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
 import { buildProjectArchive, readProjectArchive, referencedPluginHashes } from './project-archive';
 import { importArchive } from './project-transfer';
 
@@ -36,7 +37,7 @@ describe('project archives', () => {
     const built = await buildFromCode({ manifest: { ...TEMPLATE_MANIFEST, name: 'Archived' }, source: { 'modifier.ts': TEMPLATE_SOURCE } });
     const pkg = built.pkg!;
     const bundle = { key: 'demo@1.2.0', id: 'demo', version: '1.2.0', js: 'export default {}', css: '.x{}', info: { displayName: 'Demo' } };
-    const bytes = buildProjectArchive({ name: 'Show', snapshot: snapshot(pkg.hash), plugins: [pkg], bundles: [bundle] });
+    const bytes = buildProjectArchive({ name: 'Show', snapshot: docFromSnapshot(snapshot(pkg.hash)), plugins: [pkg], bundles: [bundle] });
 
     const read = readProjectArchive(bytes);
     expect(read.project.name).toBe('Show');

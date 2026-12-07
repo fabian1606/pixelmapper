@@ -1,7 +1,8 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ProjectSnapshot } from '~/utils/engine/serialize';
-import type { LocalProjectMeta, NewOutboxEntry, ProjectStore } from './types';
+import { docFromSnapshot } from '~/utils/sync/snapshot-doc/snapshot-doc';
+import type { LocalProjectMeta, NewOutboxEntry, ProjectStore, StoredSnapshot } from './types';
 import { LEGACY_WAL_DB_NAME, LEGACY_WAL_STORE, migrateLegacyWal } from './legacy-wal-migration';
 
 /**
@@ -39,8 +40,8 @@ function meta(id: string, overrides: Partial<LocalProjectMeta> = {}): LocalProje
 }
 
 /** Minimal snapshot (only the shape matters to the store). */
-function snapshot(marker: string): ProjectSnapshot {
-  return { schemaVersion: 1, sceneNodes: [], savedPresets: [], pinnedModifiers: [], globalBases: { [marker]: 1 }, modifiers: [], effects: [] } as unknown as ProjectSnapshot;
+function snapshot(marker: string): StoredSnapshot {
+  return { doc: docFromSnapshot({ schemaVersion: 1, sceneNodes: [], savedPresets: [], pinnedModifiers: [], globalBases: { [marker]: 1 }, modifiers: [], effects: [] } as unknown as ProjectSnapshot) };
 }
 
 /** Outbox input with sensible defaults. */
@@ -120,8 +121,8 @@ export function runProjectStoreContract(name: string, harness: ProjectStoreHarne
         expect(await store.getWorkingSnapshot('p1')).toBeNull();
         await store.putBaseSnapshot('p1', snapshot('base'), 0);
         await store.putWorkingSnapshot('p1', snapshot('work'));
-        expect((await store.getBaseSnapshot('p1'))?.globalBases).toEqual({ base: 1 });
-        expect((await store.getWorkingSnapshot('p1'))?.globalBases).toEqual({ work: 1 });
+        expect((await store.getBaseSnapshot('p1'))?.doc.head.globalBases).toEqual({ base: 1 });
+        expect((await store.getWorkingSnapshot('p1'))?.doc.head.globalBases).toEqual({ work: 1 });
       });
 
       it('putBaseSnapshot advances meta.serverCursor', async () => {

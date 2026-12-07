@@ -52,10 +52,16 @@ import { Save } from 'lucide-vue-next';
 
 // ── Props & emits ────────────────────────────────────────────────────────────
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   fixtures: Fixture[];
   nodes?: SceneNode[];
-}>();
+  /**
+   * False while the panel is hidden (its tab is not shown): the template then
+   * keeps the last rendered unsaved-changes state instead of diffing every
+   * channel after each command for a list nobody sees.
+   */
+  active?: boolean;
+}>(), { active: true });
 
 const emit = defineEmits<{
   /** A row was clicked — selects those fixture IDs. */
@@ -76,9 +82,32 @@ const { selectedIds, activeLayers } = storeToRefs(engineStore);
 
 const unsavedChanges = computed(() => {
   history.version.value; // Re-evaluate on undo/redo
+  void engineStore.channelValuesTick; // ... and on every channel value change (plain chaser configs)
   return getUnsavedChanges(props.fixtures, engineStore.effects, props.nodes);
 });
 const hasUnsaved = computed(() => unsavedChanges.value.length > 0);
+/** True while a shortcut runs on the hidden panel: its action needs the live diff. */
+const forceLiveDiff = ref(false);
+/**
+ * What the panel shows and its layer composables read: the live diff while
+ * the panel is shown (or a shortcut acts on it), else the last one — a
+ * hidden panel diffs nothing after each command.
+ */
+const shownUnsavedChanges = computed<PresetCategory[]>(prev =>
+  (props.active || forceLiveDiff.value ? unsavedChanges.value : (prev ?? [])));
+
+/** Runs `fn` against the live diff, also while the panel is hidden (shortcuts). */
+function withLiveDiff<T>(fn: () => T): T {
+  forceLiveDiff.value = true;
+  try {
+    return fn();
+  } finally {
+    forceLiveDiff.value = false;
+  }
+}
+const shownHasUnsaved = computed(() => shownUnsavedChanges.value.length > 0);
+/** `canSaveActive` for the template: from the shown (possibly frozen) diff, so a hidden panel diffs nothing. */
+const shownCanSaveActive = computed(() => shownHasUnsaved.value || activeDiffersByLayers.value);
 
 /**
  * True while the active preset can be overwritten / get a variant: unsaved
@@ -88,6 +117,10 @@ const hasUnsaved = computed(() => unsavedChanges.value.length > 0);
  */
 const canSaveActive = computed(() => {
   if (hasUnsaved.value) return true;
+  return activeDiffersByLayers.value;
+});
+/** True while layers on top of the active preset change its look. */
+const activeDiffersByLayers = computed(() => {
   const id = selectedPresetId.value;
   const active = id ? savedPresets.value.find(p => p.id === id) ?? null : null;
   return presetDiffersByLayers(active, activeLayers.value ?? [], savedPresets.value);
@@ -123,7 +156,7 @@ const actions = usePresetActions({
   openPreset,
 });
 const layerSave = useLayerSave({
-  unsavedChanges,
+  unsavedChanges: shownUnsavedChanges,
   fixtures: () => props.fixtures,
   selectedFixtureIds: () => selectedFixtureIds.value,
   savedPresets,
@@ -151,7 +184,7 @@ const layerActions = useLayerActions({
 const { openLayer, layerEdit, onLayerContentClick, overwriteShortcut } = useLayersSide({
   savedPresets,
   activeLayers,
-  unsavedChanges,
+  unsavedChanges: shownUnsavedChanges,
   allFixtures: () => engineStore.flatFixtures,
   effects: () => engineStore.effects,
   history,
@@ -180,11 +213,11 @@ watch([selectedPresetId, lists.activeBaseId], () => {
 // ── Shortcuts ────────────────────────────────────────────────────────────────
 
 useShortcuts([
-  { id: 'design.savePreset', handler: () => quickSave() },
+  { id: 'design.savePreset', handler: () => withLiveDiff(quickSave) },
   // On the Layers side the open / only edited layer, else the active preset.
-  { id: 'design.overwritePreset', handler: () => overwriteShortcut() },
+  { id: 'design.overwritePreset', handler: () => withLiveDiff(overwriteShortcut) },
   // The layer of the effect panel's current tab (Values / Motion / Texture).
-  { id: 'design.saveLayer', handler: () => saveLayerOfCurrentTab() },
+  { id: 'design.saveLayer', handler: () => withLiveDiff(saveLayerOfCurrentTab) },
 ]);
 
 /**
@@ -258,8 +291,8 @@ function openContextMenu(e: MouseEvent, preset: Preset) {
 
 provide(PRESET_PANEL_CONTEXT, {
   selectedPresetId,
-  hasUnsaved,
-  canSaveActive,
+  hasUnsaved: shownHasUnsaved,
+  canSaveActive: shownCanSaveActive,
   openPreset,
   openLayer,
   rename,
@@ -311,7 +344,7 @@ defineExpose({
   <PmPanel id="presets" :manual="['header']" class="flex flex-col h-full overflow-hidden">
     <!-- Unsaved changes (above both sides) -->
     <div class="border-b border-border shrink-0">
-      <UnsavedChangesList :rows="unsavedChanges" @row-click="openRow" />
+      <UnsavedChangesList :rows="shownUnsavedChanges" @row-click="openRow" />
     </div>
 
     <!-- Presets | Layers -->
@@ -326,7 +359,7 @@ defineExpose({
           <Button
             variant="outline"
             class="mt-5 h-7 text-[10px] uppercase tracking-widest font-semibold gap-1.5"
-            :disabled="!hasUnsaved && !lists.hasActiveLayers.value"
+            :disabled="!shownHasUnsaved && !lists.hasActiveLayers.value"
             data-testid="save-preset"
             @click="quickSave"
             :title="`Save as new preset (${shortcutLabel('design.savePreset') ?? 'no shortcut'})`"

@@ -12,7 +12,7 @@ import { addOrigin, expandOrigins, moveOrigin, originModeOf, removeOrigin } from
 import type { MotionSegment, Vec2 } from '~/utils/effects/types';
 import type { ViewFace } from '~/utils/views/view-faces';
 import type { ExpandGlyph, ScreenPoint } from './glyph-geometry';
-import { clampToWorld } from './motion-gestures';
+import { clampToWorld, type WorldBounds } from './motion-gestures';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -49,14 +49,17 @@ export function extraOriginHandles(glyph: Pick<ExpandGlyph, 'extra'>): OriginHan
 
 // ── Patches ──────────────────────────────────────────────────────────────────
 
-/** Fields of an added origin at `p` (clamped into the world of `face`). */
-export function addOriginPatch(seg: MotionSegment, p: Vec2, face: ViewFace): Partial<MotionSegment> {
-  return { origins: addOrigin(seg, clampToWorld(p, face)).origins };
+/**
+ * Fields of an added origin at `p` (clamped into the world of `face`, grown
+ * to `bounds` around the effect's fixtures when given).
+ */
+export function addOriginPatch(seg: MotionSegment, p: Vec2, face: ViewFace, bounds?: WorldBounds): Partial<MotionSegment> {
+  return { origins: addOrigin(seg, clampToWorld(p, face, bounds)).origins };
 }
 
-/** Fields of origin `index` dragged to `p` (clamped into the world of `face`). */
-export function moveOriginPatch(seg: MotionSegment, index: number, p: Vec2, face: ViewFace): Partial<MotionSegment> {
-  return moveOrigin(seg, index, clampToWorld(p, face));
+/** Fields of origin `index` dragged to `p` (clamped as in `addOriginPatch`). */
+export function moveOriginPatch(seg: MotionSegment, index: number, p: Vec2, face: ViewFace, bounds?: WorldBounds): Partial<MotionSegment> {
+  return moveOrigin(seg, index, clampToWorld(p, face, bounds));
 }
 
 /**

@@ -158,6 +158,32 @@ impl ViewCache {
         *slot = Some(FaceCache { targets, heads, room });
     }
 
+    /// Re-projects the moved targets / heads (index ranges, positions from
+    /// `target_at` / `head_at`) of every cached face and recomputes each
+    /// face's room: the same values `ensure` builds from the new positions.
+    pub fn update_moved(
+        &mut self,
+        targets: &[std::ops::Range<usize>],
+        target_at: impl Fn(usize) -> (f32, f32, f32),
+        heads: &[std::ops::Range<usize>],
+        head_at: impl Fn(usize) -> (f32, f32, f32),
+        meters_per_unit: f32,
+    ) {
+        for (id, slot) in self.faces.iter_mut().enumerate() {
+            let Some(cache) = slot.as_mut() else { continue };
+            let face = ViewFace::from_id(id as u8);
+            for i in targets.iter().flat_map(|r| r.clone()) {
+                let (x, y, z) = target_at(i);
+                cache.targets[i] = face.project(x, y, z);
+            }
+            for h in heads.iter().flat_map(|r| r.clone()) {
+                let (x, y, z) = head_at(h);
+                cache.heads[h] = face.project(x, y, z);
+            }
+            cache.room = Room::from_points(cache.targets.iter().copied(), meters_per_unit);
+        }
+    }
+
     /// Cached projection of `face` (`None` for `top` or before `ensure`).
     pub fn face(&self, face: ViewFace) -> Option<&FaceCache> {
         if face == ViewFace::Top { None } else { self.faces[face.id() as usize].as_ref() }

@@ -23,7 +23,7 @@
 import type { Easing, MotionSegment, Vec2 } from '~/utils/effects/types';
 import { curveValue, expandOrigins, originModeOf, usesCurve } from '~/utils/effects/motion-features';
 import { setPatternLine } from '~/utils/effects/pattern';
-import { clampToWorld, MIN_EXPAND_RADIUS, ROTATE_DIRECTION_LENGTH } from './motion-gestures';
+import { clampToWorld, MIN_EXPAND_RADIUS, ROTATE_DIRECTION_LENGTH, type WorldBounds } from './motion-gestures';
 import type { ViewFace } from '~/utils/views/view-faces';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -255,11 +255,11 @@ export function handlesFor(glyph: Glyph): HandleView[] {
 
 /**
  * The segment fields a handle drag sets, with the pointer at `p`
- * (normalized world). Points are clamped into the world; a rotate keeps its
+ * (normalized world). Points are clamped into the world (`bounds`, default the 0–1 room); a rotate keeps its
  * start direction when its center moves; a radius has a minimum.
  */
-export function handleDragPatch(seg: MotionSegment, role: HandleRole, p: Vec2, face: ViewFace = 'top'): Partial<MotionSegment> {
-  const point = clampToWorld(p, face);
+export function handleDragPatch(seg: MotionSegment, role: HandleRole, p: Vec2, face: ViewFace = 'top', bounds?: WorldBounds): Partial<MotionSegment> {
+  const point = clampToWorld(p, face, bounds);
   switch (role) {
     case 'origin':
       if (seg.kind === 'rotate' && seg.target) {

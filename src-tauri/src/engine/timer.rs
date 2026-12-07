@@ -37,6 +37,11 @@ impl FrameTimer {
         self.next
     }
 
+    /// The deadline the next `wait` sleeps until (stage timings: wake-up lateness).
+    pub fn deadline(&self) -> Instant {
+        self.next
+    }
+
     /// Frames whose deadline was missed by more than a period.
     pub fn overruns(&self) -> u64 {
         self.overruns

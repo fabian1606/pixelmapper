@@ -1,5 +1,5 @@
 /**
- * Texture-feature tail of a texture in the effects packet (0x17 v8, ABI 12),
+ * Texture-feature tail of a texture in the effects packet (0x17 v9, ABI 14),
  * written after the texture's 8 param slots (rs-engine `bin_protocol.rs`
  * `parse_effects_bin`, `texture_units.rs`, `texture_wave.rs`):
  *
@@ -8,10 +8,10 @@
  *   u8 waveShape (0 hard, 1 soft, 2 pump)
  *   u8 waveOffset (0 none, 1 random, 2 alternate, 3 direction)
  *   u8 hasArrow; f32 fromX, fromY, toX, toY     (noise drift / wave direction; zeros without)
- *   u16 nUnits; { u32 id; f32 x, y; f32 phase }[nUnits]
- *   u16 nEntries; { u16 fixtureIndex; u16 head; u16 unit }[nEntries]   (head 0xFFFF = every head)
+ *   u32 nUnits; { u32 id; f32 x, y; f32 phase }[nUnits]
+ *   u32 nEntries; { u32 fixtureIndex; u32 head; u32 unit }[nEntries]   (head 0xFFFFFFFF = every head)
  *
- * 25 bytes + 16 per unit + 6 per entry. Units are resolved on the host
+ * 29 bytes + 16 per unit + 12 per entry. Units are resolved on the host
  * (`texture-units.ts`); heads without an entry keep their own value. Absent
  * fields encode as today's behaviour (no units, flash, hard, the offset
  * derived from `scatter`, no arrow).
@@ -30,7 +30,7 @@ export const WAVE_SHAPE_ID = { hard: 0, soft: 1, pump: 2 } as const;
 /** Wire ids of the wave offset. */
 export const WAVE_OFFSET_ID = { none: 0, random: 1, alternate: 2, direction: 3 } as const;
 /** Head of a unit entry that maps every head of the fixture. */
-const ALL_HEADS = 0xffff;
+const ALL_HEADS = 0xffffffff;
 
 /**
  * True when the arrow goes on the wire: a noise with a stored arrow or a
@@ -67,9 +67,10 @@ export function writeTextureTail(
   w.f32(arrow?.from.y ?? 0);
   w.f32(arrow?.to.x ?? 0);
   w.f32(arrow?.to.y ?? 0);
-  // Units, then the entries that point at them (layout index, head).
-  const units = (table?.units ?? []).slice(0, 0xffff);
-  w.u16(units.length);
+  // Units, then the entries that point at them (layout index, head);
+  // u32 counts and indices (packet v9: any number of pixels / fixtures).
+  const units = table?.units ?? [];
+  w.u32(units.length);
   for (const u of units) {
     w.u32(u.id >>> 0);
     w.f32(u.x);
@@ -78,12 +79,11 @@ export function writeTextureTail(
   }
   const entries = (table?.entries ?? [])
     .map(e => [indexOf(e.fixtureId), e.head ?? ALL_HEADS, e.unit] as const)
-    .filter((e): e is readonly [number, number, number] => e[0] !== undefined && e[2] < units.length)
-    .slice(0, 0xffff);
-  w.u16(entries.length);
+    .filter((e): e is readonly [number, number, number] => e[0] !== undefined && e[2] < units.length);
+  w.u32(entries.length);
   for (const [index, head, unit] of entries) {
-    w.u16(index);
-    w.u16(head);
-    w.u16(unit);
+    w.u32(index);
+    w.u32(head);
+    w.u32(unit);
   }
 }

@@ -25,6 +25,7 @@ import type { CoreReadApi, FixtureInfo } from '../read-api';
 import { paramProblems } from './modifier-params';
 import { applySpeed, directedAxis, SpeedSchema, SpreadSchema, spreadToDistribution, type Direction } from './modifier-spread';
 import { FixtureIdSchema, SignatureSchema } from './shared';
+import { indexByStringId } from './fixture-lookup';
 
 // ── Schemas ─────────────────────────────────────
 
@@ -98,18 +99,19 @@ export function targetFixtures(read: CoreReadApi, ids: ModifierInstance['targetF
   return all.filter(f => wanted.has(String(f.id)));
 }
 
-/** Expands explicit fixture / group ids to stored fixture ids; throws on unknown ids. */
-function explicitIds(read: CoreReadApi, targets: z.infer<typeof TargetsSchema>): Array<string | number> {
-  const fixtures = read.fixtures();
+/** Expands explicit fixture / group ids to stored fixture ids; throws on unknown ids. Exported for tests. */
+export function explicitIds(read: CoreReadApi, targets: z.infer<typeof TargetsSchema>): Array<string | number> {
+  // Per-call indexes (were a scan of all fixtures / groups per id).
+  const fixtures = indexByStringId(read.fixtures());
   const out = new Map<string, string | number>();
   for (const raw of targets.fixtureIds ?? []) {
-    const f = fixtures.find(x => String(x.id) === String(raw));
+    const f = fixtures.get(String(raw));
     if (!f) throw new Error(`fixture "${String(raw)}" not found (use fixtures.find to list ids)`);
     out.set(String(f.id), f.id);
   }
-  const groups = read.groups();
+  const groups = indexByStringId(read.groups());
   for (const raw of targets.groupIds ?? []) {
-    const g = groups.find(x => String(x.id) === String(raw));
+    const g = groups.get(String(raw));
     if (!g) throw new Error(`group "${String(raw)}" not found (groups are listed by the project digest)`);
     for (const id of g.fixtureIds) out.set(String(id), id);
   }
@@ -296,17 +298,20 @@ export function instanceFindings(read: CoreReadApi, m: ModifierInstance): Findin
     out.push(err('no-target-channels', 'scalar modifiers need channel types; pass targets.channelTypes (e.g. ["DIMMER"])'));
   }
   const fixtures = targetFixtures(read, m.targetFixtureIds);
-  const missing = (m.targetFixtureIds ?? []).filter(id => !fixtures.some(f => String(f.id) === String(id)));
+  // Id strings of the found targets, once (were a scan per id / rank).
+  const found = new Set(fixtures.map(f => String(f.id)));
+  const missing = (m.targetFixtureIds ?? []).filter(id => !found.has(String(id)));
   if (missing.length) out.push(err('unknown-fixture', `target fixtures not found: ${missing.map(String).join(', ')}`));
   const matching = fixtures.filter(f => offers(f, m.signature, m.targetChannels));
   if (matching.length === 0) {
     out.push(err('no-targets', `no target fixture offers ${m.signature}${m.signature === 'scalar' ? ` with channels ${m.targetChannels.join(', ')}` : ''}; check targets (fixtures.find with signature/channelType)`));
   }
   else if (matching.length < fixtures.length) {
-    const skipped = fixtures.filter(f => !matching.includes(f)).map(f => String(f.id));
+    const matchingSet = new Set(matching);
+    const skipped = fixtures.filter(f => !matchingSet.has(f)).map(f => String(f.id));
     out.push({ level: 'warning', code: 'targets-partly-unsupported', message: `fixtures ${skipped.join(', ')} do not offer ${m.signature} and stay unaffected`, entityIds: entity });
   }
-  const strayRanks = Object.keys(m.distribution.order.ranks).filter(id => !fixtures.some(f => String(f.id) === id));
+  const strayRanks = Object.keys(m.distribution.order.ranks).filter(id => !found.has(id));
   if (strayRanks.length) {
     out.push({ level: 'warning', code: 'ranks-not-targeted', message: `ranks name fixtures that are not targets and are ignored: ${strayRanks.join(', ')}`, entityIds: entity });
   }

@@ -59,7 +59,7 @@ On open, the snapshot's `requires` plus the owners of namespaced commands in the
 
 Scopes (`ScopeMap` in `packages/extension-api/src/scopes.ts`) are readonly views of domain state. Core components provide them with `provideScope(name, getter)` (`app/composables/extensions/provide-scope.ts`); every descendant reads them with `useScope(name)`. Each scope name has its own injection key, so a nested provider shadows only that scope.
 
-- Views are **fresh plain objects** built by projections in `app/utils/extensions/scope-views.ts` (`fixtureView`, `channelView`, `signatureTargetFor`, `modifierView`, …). In dev they are deep-frozen: mutating one throws a `TypeError`.
+- Views are **fresh plain objects** built by projections in `app/utils/extensions/scope-views.ts` (`fixtureView`, `channelView`, `signatureTargetFor`, `modifierView`, …). In dev they are deep-frozen: mutating one throws a `TypeError`. Views are re-projected on model ticks (every drag frame); unchanged parts keep their identity: `fixtureView` reuses the channel / beam view arrays of its last projection while every view is equal to a fresh one, and the root `project` scope returns its previous (frozen) object while no field or fixture summary changed (`stableFixtureSummaries`), so scale projects neither rebuild nor re-freeze views of every fixture per frame.
 - Projections are lazy (`computed`): they only run when something reads the scope, e.g. a slot contribution with a `when` predicate.
 - For `v-for` items use `<ScopeProvider name="preset" :get="() => presetView(p)">` (no DOM).
 - A component cannot inject what it provides itself; to capture its own scopes (e.g. for a context menu) pass them: `useScopeSnapshot({ fixture: fixtureScopeRef })`.

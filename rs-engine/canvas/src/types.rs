@@ -259,6 +259,10 @@ pub struct FixtureCanvasData {
     /// Id of the focused handle (highlight ring; Delete target).
     #[serde(rename = "focusedHandle", default)]
     pub focused_handle: Option<String>,
+
+    /// Record key of the scene payload (`sync_scene`; 0 for JSON syncs).
+    #[serde(skip)]
+    pub key: u32,
 }
 
 /// Serde default of `FixtureCanvasData::transform`.

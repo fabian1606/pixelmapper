@@ -1,6 +1,6 @@
 <script setup lang="ts">
 defineOptions({ inheritAttrs: false });
-import { ref, computed, watch, watchEffect, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, watchEffect, onMounted, onBeforeUnmount, toRaw } from 'vue';
 import { storeToRefs } from 'pinia';
 import type { Fixture } from '~/utils/engine/core/fixture';
 import { FixtureGroup, type SceneNode } from '~/utils/engine/core/group';
@@ -14,6 +14,7 @@ import { useSwapHandles } from './composables/use-swap-handles';
 import { useCanvasSceneDrop } from './composables/use-canvas-scene-drop';
 import { useHistory } from './composables/use-history';
 import { useEngineStore } from '~/stores/engine-store';
+import { createFixtureListLookup } from '~/utils/engine/live-fixture-lookup';
 import { MoveFixtureCommand } from './commands/move-fixture-command';
 import { RotateFixtureCommand } from './commands/rotate-fixture-command';
 import { SetFixtureKindConfigCommand } from './commands/set-fixture-kind-config-command';
@@ -26,6 +27,8 @@ import { useCanvasHoverStore } from '~/stores/canvas-hover-store';
 import { useEffectEditorStore } from '~/stores/effect-editor-store';
 import { useEffectMembership } from '~/composables/effects/use-effect-membership';
 import EffectCanvasOverlay from './canvas-tools/EffectCanvasOverlay.vue';
+import SelectionFrameOverlay from './selection-frame/SelectionFrameOverlay.vue';
+import { handleCursor, type FrameHandle } from './selection-frame/selection-frame-geometry';
 import { overlayCapturesPointer } from './canvas-tools/canvas-gating';
 import { overlayClickSelection } from './canvas-tools/fixture-click';
 import { resolveCanvasFeatures, selectionGestures, type CanvasFeatures } from './canvas-features';
@@ -99,6 +102,8 @@ const { editorWidth, editorHeight } = useEditorViewport(
 const { camera, viewportToWorld, worldToViewport, onWheel, centerOn, fitAll } = useCamera();
 const history = useHistory();
 const engineStore = useEngineStore();
+/** Id lookups over `props.fixtures` (the store's fixture index for the live list; scans otherwise). */
+const fixtureLookup = createFixtureListLookup(() => props.fixtures, engineStore);
 
 // Effect editor gating (rule 13): in the Motion / Texture tab — and in the
 // Steps tab while the Gradient tool is armed — the effect overlay owns the
@@ -121,7 +126,7 @@ const effectMembership = useEffectMembership();
  * (the panel stays open on it), empty canvas clears it (the panel closes).
  */
 function onOverlayFixtureClick(id: string | number | null, additive: boolean) {
-  const fixture = id === null ? null : props.fixtures.find(f => String(f.id) === String(id)) ?? null;
+  const fixture = id === null ? null : fixtureLookup.byStringId(id) ?? null;
   const next = overlayClickSelection(fixture as unknown as SceneNode | null, selectedIdsModel.value, additive);
   if (next) selectedIdsModel.value = next;
 }
@@ -195,7 +200,7 @@ watch([() => effectMembership.outlines.value, fixtureCanvas], ([outlines, canvas
   if (features.value.effectOverlay) canvas?.syncEffectFocus(outlines);
 }, { immediate: true });
 
-const { selectedIds, editingId, focusedHandle, interaction, alignmentGuides, onViewportMouseDown, onMouseMove, onMouseUp, tryDeleteHandleAt, deleteFocusedHandle } =
+const { selectedIds, editingId, focusedHandle, interaction, alignmentGuides, selectionFrame, onFrameHandleStart, onViewportMouseDown, onMouseMove, onMouseUp, tryDeleteHandleAt, deleteFocusedHandle } =
   useSelection(
     () => props.fixtures,
     () => WORLD_WIDTH,
@@ -232,14 +237,18 @@ const { handles: swapHandles, ghosts: swapGhosts, swapDrag, isOverHandle: isOver
   getFace: () => canvasView.face,
   // Hidden while another interaction owns the pointer.
   isAvailable: () => features.value.swap && interaction.value.type === 'idle' && !effectOwnsPointer.value,
-  onLayoutChange: () => {
-    engineStore.triggerCanvasSync();
-    fixtureCanvas.value?.sync();
+  // Swap drags write positions only: the moved fixtures are synced as a
+  // move (no value compare, no full sync over every fixture).
+  onLayoutChange: (moved) => {
+    engineStore.triggerCanvasSync(moved, true);
+    fixtureCanvas.value?.sync(moved);
   },
   onSwap: (before, after) => {
     history.execute(new MoveFixtureCommand(props.fixtures, before, after));
-    engineStore.triggerCanvasSync();
-    fixtureCanvas.value?.sync();
+    const ids = new Set(after.map(s => s.id));
+    const moved = props.fixtures.filter(f => ids.has(f.id));
+    engineStore.triggerCanvasSync(moved, true);
+    fixtureCanvas.value?.sync(moved);
   },
 });
 
@@ -372,6 +381,17 @@ function rect(): DOMRect {
   return viewportEl.value!.getBoundingClientRect();
 }
 
+// ─── Selection frame (Figma-style box with handles; a handle drag spreads / squeezes positions) ───
+/** Handles are offered when the canvas may move fixtures and nothing else owns the pointer. */
+const frameInteractive = computed(() =>
+  features.value.move && features.value.selection === 'multi' && !effectOwnsPointer.value && !swapDrag.value);
+
+/** A frame handle was pressed: the selection composable runs the drag from here. */
+function onFrameHandleDown(handle: FrameHandle) {
+  onFrameHandleStart(handle);
+  cursor.value = handleCursor(handle);
+}
+
 // ─── Cursor ───────────────────────────────────────────────────────────────────
 const cursor = ref('default');
 
@@ -381,7 +401,7 @@ function pickableAt(e: MouseEvent): string | number | null {
   const r = rect();
   const ids = fixtureCanvas.value?.hitTestStack(e.clientX - r.left, e.clientY - r.top) ?? [];
   for (const hit of ids) {
-    const f = props.fixtures.find(x => String(x.id) === hit);
+    const f = fixtureLookup.byStringId(hit);
     if (f && props.pickable(f.id)) return f.id;
   }
   return null;
@@ -396,6 +416,7 @@ function updateCursor(e: MouseEvent) {
   const t = interaction.value.type;
   if (swapDrag.value) { cursor.value = 'grabbing'; return; }
   if (t === 'drag') { cursor.value = 'grabbing'; return; }
+  if (t === 'scale') { const iv = interaction.value; if (iv.type === 'scale') cursor.value = handleCursor(iv.handle); return; }
   if (t === 'kind-handle') { cursor.value = 'grabbing'; return; }
   if (t === 'line') { cursor.value = 'crosshair'; return; }
   // Shift held (before/without a drag) previews the line-select tool.
@@ -407,7 +428,7 @@ function updateCursor(e: MouseEvent) {
   if (t === 'idle' && isOverSwapHandle(vx, vy)) { cursor.value = 'grab'; return; }
   const handleHit = features.value.kindHandles ? fixtureCanvas.value?.hitTestHandle?.(vx, vy) : undefined;
   if (handleHit) {
-    const role = props.fixtures.find(f => String(f.id) === handleHit.fixtureId)?.kind?.compiled?.handles.find(h => h.id === handleHit.handleId)?.role;
+    const role = fixtureLookup.byStringId(handleHit.fixtureId)?.kind?.compiled?.handles.find(h => h.id === handleHit.handleId)?.role;
     cursor.value = role === 'midpoint' ? 'copy' : 'grab';
   } else if (features.value.rotate && fixtureCanvas.value?.hitTestRotationZone(vx, vy)) {
     cursor.value = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\' viewBox=\'0 0 20 20\'%3E%3Cpath d=\'M10 2 A8 8 0 1 1 2 10\' fill=\'none\' stroke=\'white\' stroke-width=\'2\' stroke-linecap=\'round\'/%3E%3Cpolygon points=\'10,0 7,4 13,4\' fill=\'white\'/%3E%3C/svg%3E") 10 10, alias';
@@ -470,7 +491,7 @@ function handleContextMenu(e: MouseEvent) {
   }
   // Report the target (embedded views build their own menu from it).
   const hit = fixtureCanvas.value?.hitTestStack(vx, vy)[0];
-  const fixture = hit ? props.fixtures.find(f => String(f.id) === hit) : undefined;
+  const fixture = hit ? fixtureLookup.byStringId(hit) : undefined;
   const world = viewportToWorld(vx, vy);
   emit('canvas-context', {
     id: fixture?.id ?? null,
@@ -538,6 +559,8 @@ function updateHoveredFixture(e: MouseEvent) {
 onBeforeUnmount(() => canvasHover.setHovered(null));
 
 function handleMouseMove(e: MouseEvent) {
+  /** Fixtures a drag move changed (list order), for the collaboration broadcast. */
+  let dragged: readonly Fixture[] | undefined;
   // Swap state first, so the hover reflects this move's partner.
   if (onSwapMouseMove(e, rect())) { updateHoveredFixture(e); updateCursor(e); return; }
   if (effectOwnsPointer.value) {
@@ -546,9 +569,11 @@ function handleMouseMove(e: MouseEvent) {
     cursor.value = 'default';
   } else {
     updateHoveredFixture(e);
-    onMouseMove(e, rect());
+    const changed = onMouseMove(e, rect());
     const t = interaction.value.type;
-    if (t === 'drag' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync();
+    if (t === 'drag' || t === 'scale') dragged = changed;
+    // Only the fixtures this move changed are re-encoded.
+    if (t === 'drag' || t === 'scale' || t === 'rotate' || t === 'kind-handle') fixtureCanvas.value?.sync(changed);
     updateCursor(e);
   }
 
@@ -558,15 +583,11 @@ function handleMouseMove(e: MouseEvent) {
   const world = viewportToWorld(e.clientX - r.left, e.clientY - r.top);
   liveBus.dispatch('cursor.move', { wx: world.x, wy: world.y, context: 'editor' });
 
-  // Broadcast live drag positions if dragging
-  if (interaction.value.type === 'drag') {
-    const iv = interaction.value;
+  // Broadcast live drag positions if dragging: the fixtures this move
+  // changed are the dragged ones in list order (a scan of every fixture found the same).
+  if ((interaction.value.type === 'drag' || interaction.value.type === 'scale') && dragged) {
     const fixtures: Array<{ id: string | number; x: number; y: number }> = [];
-    for (const f of props.fixtures) {
-      if (iv.startPositions.has(f.id)) {
-        fixtures.push({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
-      }
-    }
+    for (const f of dragged) fixtures.push({ id: f.id, x: f.fixturePosition.x, y: f.fixturePosition.y });
     if (fixtures.length > 0) liveBus.dispatch('fixture.drag', { fixtures });
   }
 }
@@ -581,7 +602,7 @@ function handleMouseUp(e?: MouseEvent) {
     return;
   }
   const t = interaction.value.type;
-  const wasInteracting = t === 'drag' || t === 'rotate';
+  const wasInteracting = t === 'drag' || t === 'scale' || t === 'rotate';
   onMouseUp();
   if (wasInteracting) fixtureCanvas.value?.sync();
   if (e) updateCursor(e); else cursor.value = 'default';
@@ -688,6 +709,15 @@ function handleMouseUp(e?: MouseEvent) {
         >{{ gap.label }}</text>
       </g>
     </svg>
+
+    <!-- Selection frame: box around the selected fixtures; its handles spread / squeeze their positions -->
+    <SelectionFrameOverlay
+      v-if="features.selection === 'multi'"
+      :frame="effectOwnsPointer ? null : selectionFrame"
+      :world-to-viewport="worldToViewport"
+      :interactive="frameInteractive"
+      @handle-down="onFrameHandleDown"
+    />
 
     <!-- Swap handles: a center dot per selected fixture (multi-selection only).
          While dragging one over a partner, ghost outlines show where both would land. -->

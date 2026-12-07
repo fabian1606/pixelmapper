@@ -1,9 +1,8 @@
 import type { ChannelType, SpatialVector } from '../types';
 import type { Channel } from './channel';
 import type { MotionRange } from './motion-range';
-import { buildBeamPhotometry, resolvePhotometricColor, type BeamPhotometry } from './photometry';
+import { buildBeamPhotometries, buildBeamPhotometry, resolvePhotometricColor, type BeamPhotometry } from './photometry';
 import { Beam } from './beam';
-import { reactive } from 'vue';
 import type { OflFixture } from '~/utils/ofl/types';
 
 export interface FixturePosition {
@@ -158,6 +157,8 @@ export class Fixture {
   photometryCache: Map<string, BeamPhotometry> | null = null;
   photometryChannelsRef: Channel[] | null = null;
   photometryStartAddress = -1;
+  /** True once the cache holds every beam of `beams` (filled in one pass). */
+  photometryBeamsFilled = false;
 
   getPhotometry(beamId?: string): BeamPhotometry {
     if (
@@ -168,9 +169,19 @@ export class Fixture {
       this.photometryCache = new Map();
       this.photometryChannelsRef = this.channels;
       this.photometryStartAddress = this.startAddress;
+      this.photometryBeamsFilled = false;
     }
     const key = beamId ?? '';
     let bp = this.photometryCache.get(key);
+    if (!bp && key && this.beams.length > 1 && !this.photometryBeamsFilled) {
+      // First beam asked for: every beam in one pass over the channels
+      // (same descriptors as beam by beam, see `buildBeamPhotometries`).
+      this.photometryBeamsFilled = true;
+      for (const [id, beamBp] of buildBeamPhotometries(this, this.beams.map(b => b.id))) {
+        if (!this.photometryCache.has(id)) this.photometryCache.set(id, beamBp);
+      }
+      bp = this.photometryCache.get(key);
+    }
     if (!bp) {
       bp = buildBeamPhotometry(this, beamId);
       this.photometryCache.set(key, bp);
@@ -188,7 +199,8 @@ export class Fixture {
    * Maps to OFL fixture "generic/drgb-fader".
    */
   static createRGBFixture(id: number | string): Fixture {
-    const makeChaser = (defaultVal: number): import('./channel').Channel['chaserConfig'] => reactive({
+    // Plain chaser config (not reactive): UI re-reads via engineStore.channelValuesTick.
+    const makeChaser = (defaultVal: number): import('./channel').Channel['chaserConfig'] => ({
       stepValues: [defaultVal],
       stepsCount: 1,
       activeEditStep: 0,
