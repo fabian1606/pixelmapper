@@ -4,7 +4,7 @@
  * unknown dirs there), resolved by alias only, and modules from a parent
  * checkout's node_modules are refused.
  */
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -31,9 +31,13 @@ describe('engine package paths', () => {
   });
 
   it('app start and builds ensure a current engine build', () => {
-    for (const name of ['dev', 'dev:nuxt', 'build', 'generate'] as const) {
+    for (const name of ['dev:nuxt', 'build', 'generate'] as const) {
       expect(pkg.scripts[name], name).toMatch(/ensure:wasm/);
     }
+    // `dev` delegates to scripts/dev.ts, which runs ensure:wasm as its first step.
+    expect(pkg.scripts.dev).toMatch(/scripts\/dev\.ts/);
+    const devScript = readFileSync(new URL('./dev.ts', import.meta.url), 'utf8');
+    expect(devScript).toMatch(/'ensure:wasm'/);
   });
 });
 

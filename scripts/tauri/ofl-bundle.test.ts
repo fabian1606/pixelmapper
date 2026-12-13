@@ -60,10 +60,11 @@ describe('buildOflBundle', () => {
   it('overlays the own library and indexes its RDM IDs', async () => {
     outDir = await mkdtemp(join(tmpdir(), 'ofl-bundle-'));
     const stats = await buildOflBundle([join(outDir, 'missing-ofl'), OWN_LIBRARY], outDir);
-    expect(stats?.fixtures).toBe(2);
+    // Two X-Tubes plus the Eurolite LED TMH-H90 (no RDM IDs).
+    expect(stats?.fixtures).toBe(3);
 
     const index = JSON.parse(await readFile(join(outDir, 'ofl', 'index.json'), 'utf8')) as OflLibraryIndex;
-    expect(index.manufacturers.map(m => m.key)).toEqual(['botex-xb']);
+    expect(index.manufacturers.map(m => m.key).sort()).toEqual(['botex-xb', 'eurolite']);
     expect(index.rdm).toEqual([
       { manufacturerId: XB_MANUFACTURER_ID, modelId: 0xb0, key: 'botex-xb/x-tube-1000' },
       { manufacturerId: XB_MANUFACTURER_ID, modelId: 0x50, key: 'botex-xb/x-tube-500' },
